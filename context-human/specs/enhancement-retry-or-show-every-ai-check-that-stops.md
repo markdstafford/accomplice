@@ -7,27 +7,29 @@ specced_by: autocatalyst
 ---
 # Enhancement: Retry or show every AI check that stops
 
-**Scope: upper end of M; confirm at spec review.** This includes a deterministic migration, one read-only Settings endpoint, and small opt-in changes to Jobs: give fresh AI work precedence at destination grant, start the remote call guard at grant rather than while queued, and return expired AI capacity waits without spending a job attempt. The timed wake is one AI-owned job using the existing deadline mechanism, not a new Jobs scheduler. These changes keep a recovery backlog from delaying new messages or stopping checks before they send. Keep the Settings read and screen in this release: stopping visibly is part of the fix. If the hooks cannot stay AI-specific after #213, stop for the owner's decision before broadening Jobs or splitting delivery; do not ship a runtime-only fix that still hides stops.
+**Scope: M.** Keep Jobs queue order, attempt limits, and expiry policy. An admitted AI check owns its retry schedule independently of its Jobs row. If lease recovery exhausts that row, the AI producer can enqueue one guarded successor at the saved retry time without reviving the old row or resetting the input budget. Release recovery work two checks at a time per endpoint. Start the remote destination timer at grant and use the existing `defer` if capacity is unavailable. A waiting reply check keeps its retry record but does not hold up checks for new requests or attention. Bring any need for broader Jobs changes back to the owner before building.
 
-Build only after #213 merges. Recheck producer, access, view publication, and migration assumptions against that main; do not choose a migration number now. Land this before the full AI-enabled import. Also out of scope: daily spending limit and cost display (#108), changing how much conversation material is sent, re-driving #86 upgrade holds, changing Done or list ordering, and Browse backup restore. Stop for the owner's decision if the work needs any of these or a general job system.
+Build after #213 merges. Recheck producer, access, publication and migration assumptions on that main; do not choose a migration number now. Land before the full AI-enabled import. Stop for the owner's decision if this requires a general job system, a daily spending limit or cost display (#108), or changing how much conversation material is sent. Do not re-drive #86 upgrade holds, change Done or list ordering, or work on Browse backup restore. Recovery without restart covers AI save failures while the writer can still finalize Jobs. A database-wide failure that takes down the worker uses the existing service exit and restart path.
+
+**Settings copy exceptions:** For lease loss while Accomplice is running, use “This check stopped before the answer arrived.” If a profile has no editable output limit, use “To check it, choose a profile that allows longer answers.” Once local writes recover and a regular probe is pending, use “Accomplice couldn't save the answer. Accomplice will try again when the AI provider is available.” rather than saying the app is still trying to save.
 
 ## Parent feature
 
-[AI provider configuration](feature-ai-provider-configuration.md) selects a provider and profile for each task, validates results, and records usage. This spec changes the recovery and Settings behavior in [Let model work settle, stop, and recover](enhancement-model-work-churn-provider-failures-invalid-output.md). It retains the [durable jobs](feature-change-log-durable-jobs-worker.md) and [Done and mute](feature-mark-items-done-or-muted.md) contracts.
+[AI provider configuration](feature-ai-provider-configuration.md) selects a profile for each task, validates results, and records usage. This spec changes recovery and Settings behavior in [Let model work settle, stop, and recover](enhancement-model-work-churn-provider-failures-invalid-output.md). Keep the [durable jobs](feature-change-log-durable-jobs-worker.md) and [Done and mute](feature-mark-items-done-or-muted.md) contracts.
 
 ## What
 
-Keep checking when a provider gives no answer. When it gives an answer Accomplice cannot use, try again only as specified below or stop and explain why. Settings shows incomplete checks, including checks still waiting to retry. A failed check is not a negative result. A Done conversation stays Done unless a later valid check finds a new direct request for the user.
+Keep checking when a provider gives no answer. Retry unusable answers only as specified below, then show why the check stopped. Settings also shows checks waiting for another try. A waiting or stopped reply check does not prevent Accomplice from looking for a new request. A failure is not a finding: a Done conversation returns only when a valid check finds a new direct request for the user.
 
 ## Why
 
-After repeated outages, slow replies, or local interruptions, an AI check can stop quietly. A new request in a Done conversation can then stay hidden until another message arrives. Recovery should not depend on a new message or a restart, and a check that could not finish should not look like one that found nothing.
+Repeated outages, slow replies, or interruptions can quietly end a check. A reply check can also leave later messages waiting behind it. In either case a new request in a Done conversation can stay hidden. Recovery should not depend on another message, and a check that could not finish should not look like one that found nothing.
 
 ## User stories
 
 - The owner can leave AI work running through an outage, sleep, or restart without re-queuing checks by hand.
 - The owner can see which accessible conversations could not be checked, why, and whether Accomplice will try again.
-- The owner can keep a conversation Done through a failed check or a routine reply and see it return when a later valid check finds a new request.
+- The owner can keep a conversation Done through a failed check or a routine reply and see it return on a later valid new request, even if an earlier reply check could not finish.
 - The owner can keep checking new messages while older checks catch up or one conversation repeatedly times out.
 
 ## Design changes
@@ -36,59 +38,95 @@ After repeated outages, slow replies, or local interruptions, an AI check can st
 
 ### Placement and navigation
 
-In `apps/mac/src/ai/settings.tsx`, add **Incomplete checks** below **Task routes** on **Settings › AI › Routing**. Do not add a tab or show this in the first-run setup wizard. Keep provider-wide messages in the existing route and endpoint notices. Keep the existing **Review Claude Team** action when the applicable recovery controls are in that tab.
+In `apps/mac/src/ai/settings.tsx`, add **Incomplete checks** below **Task routes** on **Settings › AI › Routing**. Do not add a tab or show it in first-run setup. Keep provider notices in existing route and endpoint locations.
 
 ```mermaid
 flowchart TD
     A[Open Settings › AI › Routing] --> B{Read incomplete checks}
-    B -->|None| C[No incomplete AI checks.]
+    B -->|None| C[No incomplete checks.]
     B -->|One or more| D[Show stopped and waiting checks]
-    B -->|Unavailable| E[Show unavailable message and Try again]
+    B -->|Unavailable| E[Show error and Try again]
     D -->|Next or Previous| B
     D -->|Open conversation| F{Still accessible?}
     F -->|Yes| G[Open the existing reader]
     F -->|No| B
 ```
 
-Use shared Settings headings, table, status text, and buttons; no new styles. Table headers are **Conversation**, **Check**, and **Status**. In the first cell show the current permission-checked display label, or “Conversation” if the row is authorized but a title cannot be shown safely. Below that label put a shared text button labeled **Open conversation**, with the display label included in its accessible description. It opens the existing reader without altering Done. Do not show a message excerpt or provider text. Use the following exact **Check** labels:
+Use shared Settings headings, table, status text, and buttons. Columns are **Conversation**, **Check**, and **Status**. Show the current permission-checked display label, or “Conversation” if the row is authorized but its title cannot be shown safely. Put an **Open conversation** button below the label and include the label in its accessible description. Open the existing reader without altering Done. Never show an excerpt or provider text.
 
 | Work | Check |
 | --- | --- |
 | Ask generation | New requests |
-| Reply check | Reply check |
-| Attention judgment | Needs your attention |
-| Grouping judgment | Conversation grouping |
-| Embedding work with one authorized conversation owner | Search and matching |
-| Topic assignment | Topic assignment |
-| Generated properties, including titles | Conversation details |
-| Generated summary or brief | Conversation summary |
-| Outcome evidence | Conversation outcome |
+| Reply check | Answered requests |
+| Attention | Attention |
+| Grouping | Grouping |
+| Embeddings | Search |
+| Topics | Topics |
+| Generated properties | Details |
+| Summary or brief | Summary |
+| Outcome | Outcome |
 
-Show stopped rows first, newest stop first; then waiting rows, newest change to the reason or retry state first. For ties, use the Check order in the table above, then stable conversation and check IDs. Ordinary polling and unchanged writes do not affect recency. One entry uses the same layout as many. Show up to 25 conversation rows per page with **Previous** and **Next** where applicable. Replace, do not append, the current page. Do not show a total. If a page becomes empty after refresh, return to the first page. Use “Loading incomplete AI checks…” on initial read, “No incomplete AI checks.” when both the list and Other AI work are empty, and “Incomplete AI checks are unavailable.” with **Try again** on error. **Try again** rereads Settings; it does not send AI work. Read anew when Routing is shown, refresh on the existing visible Settings cadence, on focus, reconnect, configuration save, and access invalidation. Do not restore a cached page from another visit or session.
+Show stopped rows first, newest stop first, then waiting rows, newest reason or retry-state change first. Break ties by Check order above, then stable conversation and check IDs. Polling and unchanged writes do not change recency. Use the same layout for one entry as for many. Show up to 25 conversation rows per page, replacing pages with **Previous** and **Next** as applicable. Show no total. If a refresh empties the page, return to the first page. Read when Routing is shown and refresh on the existing visible Settings cadence, focus, reconnect, configuration save and access invalidation. Do not reuse a page from another visit or session.
 
-### Status and provider copy for approval
+- Loading: “Loading incomplete checks…”
+- Empty, when neither list has visible work: “No incomplete checks.”
+- Error: “Accomplice couldn't load incomplete checks.” with **Try again**. It rereads Settings; it does not send an AI request.
 
-Start with the reason sentence in the outcome table. Then show one of the following:
+### Status copy for approval
 
-- Dated retry that is not blocked: “Will try again on {local date} at {local time}.” If it is already eligible but waiting for capacity: “Waiting for another try.”
-- Waiting for the provider, including an overdue retry whose provider is paused: “Will try again when the provider is ready.” For a rejected key: “Will try again after you fix the API key or its access.” Do not promise a time while the necessary recovery has not happened.
-- Waiting for storage: “Will continue when Accomplice can save results again.” Waiting for the first timeout diagnostic: “Will try again after Accomplice checks the provider.”
-- Stopped, including exhausted work or a known unsaved answer: “Will try again only if the input or AI profile changes.” For too-long input: “Will not retry this input with the current AI profile.” For explicit output truncation: “Check the output limit in Profiles. Accomplice won’t retry with the current limit.” An ambiguous Claude Team check uses its complete message below instead of a retry sentence.
+Show one reason and one next-step sentence. Use the current blocker rather than a dated promise when a pause prevents a send. Substitute the actual local date and time in the dated example.
 
-Keep the existing **Model work paused** notice and rate, quota, server, and connection messages in `RuntimeNotice`. For a rejected key use “The provider rejected the API key or its access. Check the key in Endpoints and credentials.” For an explicit model or static settings rejection use “The provider rejected this AI profile. Check the model and settings in Profiles.” For storage use “AI checks are paused because Accomplice couldn’t save a result. Accomplice will try saving again automatically.” For a health-read failure use the existing “AI settings are unavailable.” and suppress stale ready states. Keep existing “Checking…” and “Next check: {local time}” only when a provider check is actually running or scheduled. After an outage use “The provider is answering again. Waiting checks will resume automatically.” while its recovery cohort still has eligible work.
+| Reason | Text |
+| --- | --- |
+| Connection error or 5xx | The AI provider didn't answer. |
+| Timeout | The AI provider took too long to answer. |
+| Rate limit | The AI provider is limiting requests. |
+| Quota or billing | Your AI account reached its usage or spending limit. |
+| Key or access | The AI provider rejected the API key or its permissions. |
+| Model or static settings | The AI provider rejected this profile's model or settings. |
+| Other rejection | The AI provider rejected this check. |
+| Refusal | The AI provider declined to answer. |
+| Unreadable | Accomplice couldn't read the AI provider's answer. |
+| Too long | This conversation is too long for the current AI profile. |
+| Cut off | The answer is longer than this AI profile allows. |
+| Service stopped | Accomplice stopped before the answer arrived. |
+| Storage | Accomplice couldn't save the answer. |
+| Attempts used up | Accomplice couldn't finish this check. |
 
-Put **Other AI work** below the conversation table and pager when there is authorized work without a single conversation owner. Use the labels “Grouping conversations,” “Updating search and matching,” and “Assigning topics,” in that order. Show one summary per kind, reason, and waiting condition or stop, with no names, links, inputs, or totals. For scheduled work in a summary, show the earliest eligible retry among authorized items in that summary: “Next retry on {local date} at {local time}.” If any such item is already eligible, use “Waiting for another try.” Keep blocked summaries separate from dated ones and use their provider, storage, or Team wording rather than a time for an unrelated item. No date for a stop. Include only authorized work; if permission cannot be proved for mixed-source work, omit it. Hidden work does not influence a label, date, total, empty state, or pagination hint.
+| Next step | Text |
+| --- | --- |
+| Dated retry | Accomplice will try again on Dec 24 at 10:40 PM. |
+| Due now, including waiting in a recovery batch | Accomplice will try again soon. |
+| Waiting for the provider | Accomplice will try again when the AI provider is available. |
+| Waiting for a key | Check the key in Endpoints and credentials. |
+| Rejected model or settings | Check the model and settings in Profiles. |
+| Waiting for storage | Accomplice will continue when it can save again. |
+| Waiting for the timeout test | Accomplice will try again after it tests the connection. |
+| Stopped | Accomplice will try again when this conversation or the AI profile changes. |
+| Too long | To check it, choose a profile that accepts longer conversations. |
+| Cut off | To check it, raise the output limit in Profiles. |
+
+Put **Other incomplete checks** below the table and pager when authorized work has no single conversation owner. Use “Grouping conversations”, “Updating search”, and “Assigning topics”, in that order. Show one summary per kind, reason and waiting condition or stop. Use “This content” instead of “This conversation”, and “when the content or the AI profile changes” for a stop. A dated summary uses the earliest eligible time among authorized items in that summary; if any is due, use due-now copy. Keep blocked items in separate summaries. Show no names, links, inputs or totals. Omit mixed-source work whose authorization cannot be proved. Hidden work does not affect labels, dates, empty states or pagination hints.
+
+Use these notices in existing locations:
+
+- Storage: “Accomplice paused AI checks because it couldn't save an answer. It will keep trying to save.”
+- After an outage, while checks still wait: “The AI provider is available again. Accomplice is catching up on waiting checks.”
+- Claude Team, owner action needed: “Review Claude Team settings to continue this check.” with **Review Claude Team**.
+- Claude Team, unknown delivery: “Accomplice can't tell whether Claude received this check, so it won't send it again.” This replaces the normal reason and next-step pair for that hold.
+
+On generic health-read failure use the existing “AI settings are unavailable.” and suppress cached ready statuses. Show a probe time only for a scheduled probe. Show the catch-up notice only when the provider is available and its cohort still has waiting checks. A reply check waiting for a later turn shows its status in Settings, not a conversation-level indicator that blocks new work.
 
 ## Technical changes
 
 ### Affected files
 
-- `apps/service/src/{ai-runtime,ai-jobs,ai-broker,ai-worker-port}.ts` — classify, admit, settle, recover, and cancel remote calls.
-- `packages/ai/src/clients/{transport,anthropic,openai-compatible}.ts`, `packages/ai/src/{provider,outcomes,schema}.ts`, and the next store migration — typed failure evidence, per-call deadlines, and durable retry records.
-- `packages/jobs/src/{queue,worker,destinations,types}.ts` — narrow, opt-in AI grant and expiry hooks. Keep every other destination's pacing and attempt policy unchanged.
-- `apps/service/src/{ai-http,ai-writer,database-worker,database-client,database-protocol,ai-subscription,claude-runtime}.ts`, typed contract and SDK — health/status reads, recovery, and Team projection.
-- Producers in `packages/{attention,conversations,embeddings,topics,lifecycle}/src/` and `apps/service/src/embeddings-worker.ts` — retain access and publication guards, pass actual owner references, and propagate waits without publishing a negative result.
-- `apps/mac/src/ai/settings.tsx`, focused tests, `context-agent/wiki/{ai,code-map}.md`, and `context-agent/decisions/` — presentation, verification, and agent notes.
+- `apps/service/src/{ai-runtime,ai-jobs,ai-broker,ai-worker-port}.ts` — classify, admit and settle calls, maintain durable retry and diagnostic records, release batches, and recover failed writes.
+- `packages/ai/src/clients/{transport,anthropic,openai-compatible}.ts`, `packages/ai/src/{provider,outcomes,schema}.ts`, and the next store migration — typed evidence, deadlines and durable AI state.
+- `packages/jobs/src/{worker,destinations,types}.ts` — opt-in remote AI pre-grant wait and grant-started guard. Expose the committed terminal cause through a narrow read-only Jobs helper if no equivalent exists after #213. Do not change callback signatures, queue order, finalization, claim counts, expiry, or generic attempt limits.
+- `packages/attention/src/asks/{coordinator,view-read}.ts`, `packages/attention/src/judgments.ts`, and producer paths in `packages/{conversations,embeddings,topics,lifecycle}/src/` and `apps/service/src/embeddings-worker.ts` — separate reply retry ownership from downstream holds, propagate owner references and dispositions, and reissue interrupted work through existing producer enqueue paths.
+- `apps/service/src/{ai-http,ai-writer,database-worker,database-client,database-protocol,ai-subscription,claude-runtime}.ts`, typed contract, SDK, and `apps/mac/src/ai/settings.tsx` — authoritative health and status reads, Team projection and presentation.
+- Focused tests, `context-agent/wiki/{ai,code-map}.md`, and `context-agent/decisions/` — verification and agent notes.
 
 ### Changes
 
@@ -96,185 +134,222 @@ Put **Other AI work** below the conversation table and pager when there is autho
 
 #### Baseline and invariants
 
-At `b50ce93`, `reserve` adds a reservation before dispatch. `knownFree` releases only the listed HTTP statuses; a network failure, timeout, 5xx, or interrupted call can leave two reservations and an input wait with no stop reason. `AiDispatch.dispatch` sets the in-memory `#unsettled` gate when settling throws; nothing recovers it without restart. `streakFull` shares the endpoint pause reason; early returns for obsolete or invalid results miss the capacity wake. Per-input stops have no Settings projection. Both SDK clients use a 15-second timeout and zero SDK retries. The issue reproductions are on `ea8b021`; neither real response times nor the live Claude Team path were measured. Closed PR #93 is a sketch, not a patch to port.
+At code baseline `b50ce93`, `reserve` increments the input reservation before dispatch; `knownFree` releases only listed HTTP statuses. Network errors, timeouts, 5xx and interruptions can leave two reservations and an unwakeable wait. Dispatch sets `#unsettled` on settlement error without local recovery. `streakFull` shares the endpoint pause reason and misses wakes on invalid or obsolete outcomes. Settings does not read input stops. Both SDKs use 15-second timeouts and zero SDK retries; the embedding caller passes zero immediate repairs. Jobs counts each claim, and its lease recovery can exhaust the row. `onDead` receives the ID and trigger sequence, not the terminal cause. The reply coordinator holds ask generation on `pendingGeneration`; attention separately holds on `asksChecking` or unavailable admitted ask evidence. A peer message can refresh generation without clearing that reply hold. The issue reproductions were on `ea8b021`; neither live timing nor Team behavior was measured. #93 is a sketch, not a patch to port.
 
-Follow [ADR-004](../adrs/adr-004-persistence.md), [ADR-005](../adrs/adr-005-api-and-live-updates.md), [ADR-006](../adrs/adr-006-ai-provider-configuration.md), [ADR-009](../adrs/adr-009-background-work.md), and the Team admission rules in [ADR-016](../adrs/adr-016-claude-team-submission-admission.md). The sole writer owns admission, retry state, and usage; the broker owns credentials and network calls. No writer transaction or publication permit spans provider I/O. Keep the exact recipe basis, execution pin, authorization, source and publication fences. Failure cannot replace the last safe result, advance an accepted checkpoint, become “nothing found,” or clear Done.
+Follow [ADR-004](../adrs/adr-004-persistence.md), [ADR-005](../adrs/adr-005-api-and-live-updates.md), [ADR-006](../adrs/adr-006-ai-provider-configuration.md), [ADR-009](../adrs/adr-009-background-work.md), and [ADR-016](../adrs/adr-016-claude-team-submission-admission.md). The writer owns admission, retries and usage; the broker owns credentials and network calls. Do not hold a transaction or publication permit across provider I/O. Preserve recipe identity, execution pins, authorization, source and publication fences. Only guarded publication changes accepted ask evidence or Done. A validated empty finding is usable; failure is never “nothing found.”
 
-#### Classify before scheduling
+#### Outcomes, accounting and next action
 
-Apply cancellation and obsolescence fences first. Use positive authentication, quota, rate, and configuration evidence before generic 4xx classification. A validated result of “no new request” is usable. Count every admitted possible send in the existing usage ledger without assuming it was billed; identify proved pre-send cancellations separately. Count probes separately. A scheduled wait is not an inference attempt.
+Fence obsolete and unauthorized work first. Honor positive auth, quota, rate and configuration evidence before generic HTTP fallbacks. Record each admitted possible send in usage without assuming billing. Count probes separately; a queued wait or proved pre-send cancellation is not an inference.
 
-| Outcome | Class and next action | Count and Settings reason |
+| Outcome | Class and next action | What counts; Settings reason |
 | --- | --- | --- |
-| DNS, connection error, or HTTP 5xx | No answer. Pause the endpoint on current evidence, use its shared probe, and follow the no-answer schedule. | One inference; no unusable-answer allowance spent. “The AI provider couldn’t answer.” |
-| Inference deadline, SDK timeout, or bare HTTP 408 | No answer. Diagnose the first timeout as specified below. A healthy or inconclusive diagnosis without endpoint-wide evidence allows the one prompt recovery retry without pausing the endpoint. | One inference. “The AI check took too long.” |
-| HTTP 429 or recognized rate code; HTTP 402 or recognized quota/billing code, even on a 400 or 429 | Provider problem. Use one shared pause and probe, honoring a valid Retry-After. Affected unanswered sends follow their existing slot; parked but unsent work has not used one. | One request; no unusable-answer allowance spent. “The provider is limiting requests.” or “The provider’s quota or spending limit was reached.” |
-| Bad key or access rejected (401/403 or explicit authentication evidence) | Provider problem. Do not poll with a rejected key. After binding repair or an explicit successful credential recheck, use one inference probe to confirm readiness on the binding that will run. A model-list result alone does not clear the pause. | One request. “The provider rejected the API key or its access.” |
-| Explicit model or static settings rejection | Profile problem. Preserve the generation-checked setup handling; no other automatic call on the invalid profile. Do not invalidate unrelated routes. | One request. “The provider rejected this AI profile.” |
-| Other 4xx, including bare 400, 404, 409, and 422 | No usable answer. Stop this basis once. Only fresh distinct generic rejections can escalate through the shared guard; endpoint recovery alone does not reopen stops. | One request even if known free. “The provider rejected this request.” |
-| Explicit refusal, including policy refusal | No usable answer. One next-day slot; stop on another unusable answer. | One allowance per unusable answer. “The AI provider declined to answer.” |
-| Blank, unreadable, invalid shape or content | No usable answer. Same next-day rule for language and remote embeddings; remove immediate remote structured-output repair. | One allowance per unusable answer. “Accomplice couldn’t read the AI answer.” |
-| Too-long request (including 413); explicit output truncation | Too long. Stop immediately for this input and effective profile. Do not resend or increase the output cap. | One request. “This input is too long for the current AI profile.” or “The AI answer was cut off.” |
-| Obsolete result or permission withdrawn | Not a failure of the current obligation. Settle usage, release capacity, and do not recreate a stop or retry for the obsolete obligation. Any successor belongs to the current producer. | Count any admitted send. No obsolete or unauthorized row. |
-| Service stop, crash mid-call, or lease loss after admission | No answer when no result was durably recorded. Resume at the appropriate slot when local execution and destination admission are available; do not pause a provider for a local interruption. | One possible send if admitted. “The AI check was interrupted.” |
-| Storage error while settling or saving | Local provider gate. Repair storage first and resolve the original outcome; no provider call to test local storage. | Existing send only. “Accomplice couldn’t save the AI result.” |
-| Job attempts exhausted for another execution failure | Explicit current stop, not a provider result. No automatic send. Capacity waits and policy retries do not exhaust generic attempts; #86 legacy holds are not re-driven. | No extra call. “Accomplice couldn’t finish this AI check.” |
+| DNS, connection error or 5xx without stronger evidence | No answer. Pause the endpoint, run the ordinary shared probe and use the saved no-answer slot on recovery. | One possible send; no answer allowance. Connection error or 5xx. |
+| Inference deadline or SDK transport timeout | No answer. Use the first-time diagnostic below and the saved no-answer slot. An isolated timeout does not pause the endpoint. | One possible send. Timeout. |
+| 429 or recognized rate code; 402 or recognized quota/billing code, including on 400 or 429 | Provider problem. Keep ordinary pause and probe with valid Retry-After. Unsent work has not used a slot. | One request, no answer allowance. Rate limit or Quota or billing. |
+| Bad key or rejected access, including 401/403 | Provider problem. Do not poll a known rejected binding. Repair or explicitly recheck credentials, then confirm with one ordinary inference probe. Discovery alone is not readiness. | One request. Key or access. |
+| Explicit model or static settings error, including known `model_not_found` on 404 | Profile problem. Keep generation-checked setup handling; do not invalidate unrelated routes or automatically resend on the invalid profile. | One request. Model or static settings. |
+| Bare 400/422 or other explicit request rejection | No usable answer. Stop the basis. Fresh distinct rejections can contribute to escalation; a matching healthy probe reopens only escalated members once. | One request even if known free; at most one escalation repeat. Other rejection. |
+| Bare 404, 408, 409 or other unrecognized status mapped to `provider-rejected` today | Provider problem. Keep ordinary pause/probe on first result. Matching proof authorizes a single repeat for its triggering basis; a repeat rejection stops without re-pausing. HTTP 408 is not a local deadline. | Each request once; probe separately. Other rejection, with provider wait while paused. |
+| Explicit refusal, including policy refusal | No usable answer. One next-day attempt, no immediate repair after refusal. | At most two sends in a refusal-only sequence. Refusal. |
+| Blank, unreadable, invalid shape or content | No usable answer. Keep one immediate API language repair where supported, then one next-day slot if still unusable. Remote vectors skip immediate repair and get only the next-day slot. | At most three sends for unreadable language or two for invalid vectors when every send answers. Unreadable. |
+| Too-long input, including 413; explicit output truncation | Too long. Stop on exact input and effective profile, including during repair. Do not resend or auto-increase limits. | Existing request only. Too long or Cut off. |
+| Obsolete result or lost access | Not a failure of the current obligation. Settle usage and release capacity; do not publish or change current retry state. | Any admitted send counts; no obsolete or unauthorized row. |
+| Service stop, crash mid-call or lease loss after admission | No answer if no outcome survived. Recover the send and saved slot even if Jobs exhausted its carrier. Local interruption alone does not pause the provider. | One possible send. Service stopped or the lease-loss exception. |
+| Storage error settling or saving | Treat unsaved work as interrupted. Repair the local write, then use ordinary pause/probe and the saved no-answer slot. | Preserve original usage and count the scheduled resend. Storage. |
+| Attempts exhausted for a genuine execution failure | Stop current authorized work visibly; do not fabricate a result or resend. An admitted interruption with a surviving retry obligation is not this case. | No extra send. Attempts used up. |
 
-Bare 404 or 409 can indicate a route problem or a transient conflict, but status alone does not identify either reliably across compatible gateways. An immediate retry would add an unapproved send for a generic rejection; invalidating a profile on one ambiguous response could block unrelated work. Prefer the visible per-check stop for a single ambiguous rejection. Positive model, authentication, limit, or other recognized evidence still takes precedence. Five distinct fresh generic rejections, including bare 404s or 409s, trigger shared diagnosis rather than an indefinite stream of silent stops. A healthy probe means the endpoint can answer; it does not make a previously rejected input valid. Test isolated and repeated bare errors, plus explicit `model_not_found` on 404.
+For OpenAI-compatible inputs recognize 413 or allowlisted structured codes `context_length_exceeded`, `input_too_large`, `request_too_large`, `prompt_too_long`, and `input_length_exceeded` in nested or normalized SDK fields. For Anthropic use 413, `request_too_large`, or explicit length codes. An Anthropic 400 with generic `invalid_request_error` counts as length only for the bounded, anchored `prompt is too long: <digits> tokens > <digits> maximum` format. Emit only the closed outcome, not the text. Unknown 400 remains request-rejected. Recognize documented `max_tokens` or `length` completion stops, not token totals or malformed JSON.
 
-For OpenAI-compatible responses, use 413 or an allowlisted structured length code: `context_length_exceeded`, `input_too_large`, `request_too_large`, `prompt_too_long`, or `input_length_exceeded`; inspect nested provider codes as well as the SDK-normalized code. For Anthropic, use 413, `request_too_large`, or an explicit length code. Anthropic can place length evidence in a generic 400 `invalid_request_error`; match only its bounded, anchored `prompt is too long: <digits> tokens > <digits> maximum` format at the adapter and emit the closed length outcome. Never store the matched text, construct a diagnostic code from it, or classify arbitrary mentions of tokens or length. An unknown 400 remains a generic rejection. Use the documented `max_tokens` or `length` completion stop fields for truncation, not token totals or malformed JSON. Test positive and negative cases on both adapters, including quota on 400 and echoed request text resembling a length error.
+#### Durable slots and dispatch
 
-#### Durable schedule and single admission
+Keep `ai_input_budgets` at **0–2**. Initial and immediate language repair use that allowance; a next-day send uses a separate durable slot rather than a third reservation. An unanswered send remains in usage, including possible billing, but does not permanently spend an answer allowance. Team counters stay separate.
 
-Keep `ai_input_budgets` for exact-basis identity and the bounded answer allowance; do not raise the 0–2 constraint or repurpose Team counters. Keep unanswered API sends in usage and in the active-send lifecycle, not as permanently consumed answer allowances. Add `ai_check_retry` keyed by basis ID with a foreign key to the budget. Store canonical job/trigger identity, endpoint binding and recovery generation where applicable, viewer/source and optional authorized single-owner conversation address, closed disposition/reason, no-answer phase, nullable UTC deadline (integer milliseconds), nullable active call and claim identity with send time, and disposition-change time. Task, revision, and space are available through the budget; distinguish recipes sharing a route. Index ready deadlines, matching recovery generations, and the current owner/sort seek. Enforce one active send per exact basis across the live and background attention lanes, and one current status per canonical obligation. Retain old limits only where existing replay/retirement fences require them; do not list old bases. Project a current job that dies before basis capture from its terminal job and verified owner, not from a fabricated inference result. Use one deterministic additive migration, no SQL clock or random values, no backfill or compatibility layer for #86 holds, and bounded retention.
+Add `ai_check_retry` keyed by exact basis ID. Persist producer obligation and trigger identity, Jobs carrier, recipe/profile/space and binding/recovery generation, authorized viewer/source and optional conversation owner, closed disposition and reason, no-answer phase, immediate-repair and next-day state, eligible UTC deadline in integer milliseconds, active call/claim and send time, diagnostic reference and completed diagnosis for the binding, released batch membership and disposition-change time. Keep enough proved reply trigger identity to revalidate a stopped check after a genuine profile or material input change; it is not a pending-generation hold. Index deadlines, binding/generation, active recovery and authorized status seek. Use one deterministic additive migration, no SQL clock or random values, no migration or compatibility layer for old holds, and bounded retirement. Do not store request or answer text.
 
-1. **No answer:** Persist a one-time first recovery slot, then the hourly slot, then the daily phase. The first recovery slot is eligible as soon as matching provider recovery is proved, a first isolated timeout diagnosis completes without endpoint-wide evidence, or local interruption recovery closes the old call and finds the destination available. This includes the first eligible turn after restart; it does not wait an hour just because there was no provider pause. Consume that slot when admitted, not when woken. If it gets no answer, the next slot is one hour from its admitted send. If the hourly send gets no answer, the next slot is 24 hours from that send; repeat at 24-hour intervals from subsequent admitted sends. A call must be closed or safe to reclaim before another send. If a provider is down at a timed deadline, make that slot eligible once at recovery, not a timed send plus another recovery send. A later outage or restart does not reset the phase. An admitted, unanswered sibling can join the matching recovery generation; unsent work is not a retry.
-2. **No usable answer:** First refusal or unreadable reply sets one next-day slot 24 hours after settlement; no inline repair. Stop on another unusable answer. Too-long and generic rejection stop immediately. If the next-day send itself gets no answer, consume the next-day slot but not a second answer allowance. Continue the no-answer schedule from its saved phase (start at first recovery only if that phase has not already been used). Do not create another next-day slot. A usable result ends retries when the producer accepts it.
-3. **Wake and claim:** Register one AI-only due drain using Jobs' existing durable deadline API. It wakes up to 25 due bases per turn, yields, and reschedules from the earliest remaining indexed deadline. Record released rows so a due row cannot monopolize the drain while awaiting its handler; boot repairs missing timer or wake obligations. The due wake makes a row eligible for consideration, not for transmission. Before pacing and again at writer `begin`, check phase, deadline, current basis, active call, access, binding and lease. In one transaction consume the slot, set active call/claim identity, and record usage start. A proved pre-send cancellation restores the same slot; an uncertain send follows the saved phase. Reconcile started calls before renewed admission at boot. An unchanged trigger, duplicate wake, restart, or missed Mac sleep deadline does not manufacture another slot. Make one overdue attempt, not one per missed day.
-4. **Clear or supersede:** Guarded publication clears the visible entry. A material recipe-input or profile/route change can select a different basis and retire the previous visible obligation. Preserve the limit if the exact old basis recurs. Re-select unfinished pinned work via the existing guarded handoff; cosmetics and successful setup tests do not reset an input stop. Withdrawn owners and obsolete triggers clear without sending. If a known usable response settled but the process lost it before guarded publication, do not resend to disguise the loss: report the save stop if work is still current and publication did not commit.
+1. **No answer:** One prompt recovery slot, then one hourly slot, then daily. The prompt slot becomes eligible on matching provider proof, a completed isolated timeout test or local interruption reconciliation with the destination available, including at restart. If that send gets no answer, schedule one hour from admission. After an unanswered hourly send, schedule 24 hours from admission and continue daily from actual sends. An outage or sleeping Mac can make one slot overdue, not reset the phase or add missed sends. Unsent work has not consumed a retry.
+2. **No usable answer:** A first unreadable API language reply permits its existing immediate repair. If still unreadable or refused, schedule one separate next-day slot 24 hours after settlement. A first refusal or invalid remote vector goes directly to the next-day slot. Another unusable answer at that stage stops. Length or terminal rejection overrides any slot. If a repair or next-day send gets no answer, continue that outstanding stage under the saved no-answer schedule; do not grant another repair or next-day allowance.
+3. **Probe repeat:** Keep the binding/generation check for the unrecognized-rejection trigger and escalated members. Usable matching proof reopens only these current obligations once. Mark the repeat at admission; another generic rejection stops without growing a streak or pausing again. An unanswered repeat follows its saved no-answer phase and retains the repeat guard. A probe does not refill an allowance or reset a timed phase.
+4. **Park timed work rather than delaying a Jobs row:** An hourly, daily or next-day wait returns existing `blocked` on `modelInputWait(canonicalLogicalKey)` (`ai-failed-input:<logicalKey>`). The deadline lives in AI state. The drain emits a scoped wake only when the saved slot is due and released. Existing changed-input and route wakes can release the job earlier, including a wake racing a late park. Retire superseded retry eligibility with the producer transition; admission checks the basis again. Use producer-job `defer` only for the short pre-grant capacity wait, not a retry clock.
+5. **Admit once:** Recheck current basis, producer trigger, access, binding, lease, due time and batch membership before waiting and at writer admission. Consume the slot, write active call/claim and record usage start in one transaction. Fence one active send per basis across attention lanes. Proved pre-send cancellation leaves the slot available; an indeterminate send follows the saved phase. Guarded publication clears the entry. Material changes may select a new basis through existing handoff rules. Unchanged triggers and cosmetics do not reset the original budget; withdrawal and supersession retire without sending.
+
+#### Reply-check ownership is not a hold on new requests
+
+Keep two meanings separate in the asks coordinator. `pendingGeneration` and trigger ownership identify an unresolved reply that can still be retried. The existing `asksChecking` projection identifies an actively progressing check that temporarily holds other work. Initial live execution and an immediate repair may use the short hold. A retry parked on a deadline, provider, diagnostic, storage or setup wait, a capacity defer, or a fenced interruption releases it. A terminal check records its stop and clears pending reply ownership as well. Keeping a retry record or a Settings stop must never set `asksChecking` by itself.
+
+On a guarded transition out of active checking, project `asksChecking = false` and wake `attention-check-active:<address>` in the same writer transaction; use the existing Properties observer in Judgments to wake `attention-rules-reply-check:<address>` and reconsider attention on the committed ask inputs. A parked or stopped reply must release both holds even if there is no newer message. Check the active marker, not merely `pendingGeneration`, in ask generation's capture and publication guards. Retain the independent attention prerequisite that admitted ask evidence must actually be available: if it is unknown, reconsider when ask publication or withdrawal changes the evidence, never substitute an empty ask set. Clearing the marker is bookkeeping, not a changed recipe by itself and not permission to spend an extra unchanged-input call. A retry that resumes in the background does not reacquire the conversation-wide hold. Guard any reply and generation publication with current producer identity and accepted ask revision so they cannot overwrite a newer ledger.
+
+In the existing accepted-message reconcile path, a **new, admitted, live message from another author** in the conversation supersedes an older unresolved reply check that has not published. Identify the author and current conversation through the existing authorized source/projection path. Do not treat duplicate delivery, replay, a reaction, an unchanged body, or a metadata-only update as a new message. If a reconcile slice has multiple accepted messages, use their existing source/trigger ordering: do not cancel a newer own-reply generation on account of an older peer message in that slice. Retire the older reply carrier and its timed/batch slot, clear its active marker and pending trigger if present, and enqueue normal new-request detection from the changed input in the same producer transaction. If the prior check was already stopped, there is no pending owner to clear; supersede its old visible stop when the input changes and enqueue normal detection. An admitted old call may finish usage accounting but cannot publish or recreate its wait. Preserve ask handling records and Done: only a subsequent valid publication may establish a new direct request or mark an ask handled. An unchanged “Thanks!” finding no new request cannot reopen Done. Apply existing access and provider-readiness gates to the fresh check; bypass the local reply hold, not a genuine provider pause or Team authorization hold.
+
+#### Interrupted sends outlive exhausted Jobs rows
+
+The AI record is authoritative for an admitted send; a Jobs claim is its carrier. Persist the exact claim link at admission. Reconcile after existing Jobs lease cleanup at boot and before new provider admission. While running, the AI drain rechecks indexed active records at lease recheck time, follows live renewals, and resolves a missing claim only after the old send is fenced and locally owned I/O has settled or been cancelled. Mark the call indeterminate once, close it and record the next slot. Release any reply-check active hold at that transition. If a recovered Jobs carrier is still below its limit, it must obey that slot and park until eligible.
+
+If lease expiry exhausts a Jobs row, keep the row and history unchanged. At release use the producer's existing same-key enqueue path for one current, authorized, unanswered obligation. Atomically adopt the successor and its batch membership, or adopt an already queued carrier for that exact obligation. Do not replace newer work or replay a stored prompt. Rebuild from current domain records and preserve the effective revision through the guarded pin/handoff check. Supersession, publication, withdrawal or a retired space closes the old record instead. Genuine pre-admission failure and invalid payload do not qualify.
+
+**Terminal cause lookup:** Jobs writes the terminal row and its `lastError` before invoking `onDead` in the same transaction. Use a read-only Jobs lookup scoped to the callback's job ID and trigger sequence: require `state = dead`, `lastError = lease-expired`, a matching durable admitted AI record and the current owner. Recheck this seam after #213. If the current status helper still exposes only state, extend the read surface, not the callback or failure policy. For a recoverable reply check, the callback releases the active marker and both downstream holds but retains pending generation and trigger evidence. Leave ordinary terminal cleanup intact for genuine exhaustion. While the durable AI record owns the wait, `#recoverCheck` must not enqueue early because its carrier is dead. At the saved release rebind `triggerJobId` atomically with the existing producer enqueue, retaining the validated reply generation. A peer-message supersession as above prevents rebind and send.
 
 ```mermaid
 sequenceDiagram
-    participant J as Durable job
-    participant W as SQLite writer
+    participant J as Jobs carrier
+    participant W as SQLite writer and AI drain
     participant B as Credential broker
-    J->>W: Recheck current obligation and due slot
-    W->>B: Grant after durable admission and usage start
-    B-->>W: Outcome and usage evidence
-    W->>W: Settle slot, schedule or stop, and wake released waits
-    W-->>J: Park, or return a result for guarded publication
+    J->>W: Request admission for current due slot
+    W->>B: Grant after persisting call and claim identity
+    alt Known outcome
+        B-->>W: Result and usage evidence
+        W-->>J: Guarded result or existing disposition
+    else Lease expiry or service interruption
+        W->>W: Fence old call, release dependent holds, save next slot
+        W->>W: At release adopt a carrier or enqueue one guarded successor
+    end
 ```
 
-#### Timing, timeouts, and backlog
+#### Deadline, durable timeout test and small batches
 
-Use a fixed **45-second remote inference deadline** for language and remote embeddings, measured from broker transmission after credential and final writer admission. This triples the current window without estimating tokens or indefinitely tying up a slot. It does not grow with request size. Keep probes at **10 seconds**, SDK retries off, and configuration/discovery limits unchanged. Remove the 15-second SDK inference cutoff; distinguish the broker's inference deadline from caller cancellation. The Jobs lease is 30 seconds, renewed every 10 seconds, including while waiting and while the broker works. Start the existing 60-second destination guard at grant for remote AI only; otherwise time in the FIFO would cut into the inference window. Keep the five-minute handler limit, two-second abort grace, and three-second worker drain policy. Abort on lost ownership or shutdown; keep the send fenced until the existing cancellation/expiry boundary. Shutdown does not wait for the remote deadline.
+Use one named `REMOTE_INFERENCE_TIMEOUT_MS = 45_000` constant for API-backed language and vector inference, from transmission after credentials and final admission. It does not grow with request size. It triples today's window while limiting how long two slow calls occupy both slots. Real answer times are unmeasured. Remove the earlier SDK cutoff, keep zero SDK retries, preserve the 10-second probe and existing configuration/discovery and Team limits. Keep Jobs' 30-second lease, 10-second renewal, five-minute handler limit, two-second abort grace and three-second drain. Renew while waiting or running, and abort broker work on shutdown or lost ownership. Shutdown does not wait for a 45-second reply.
 
-**Capacity expiry is not a failure.** Jobs increments its handler counter at claim today and normally processes expiry as failure. When an otherwise healthy remote AI handler expires or is cancelled solely while queued for destination capacity, finish the claim with a capacity-yield outcome and restore that claim's generic attempt increment in the same writer transition. Do not retire the obligation, consume its retry slot, write usage, or reset its place among the waiting cohort. Resume on capacity admission; do not repeatedly claim behind the same full destination. Persist or recover this distinction for an expired lease using the claim's capacity-wait marker and absence of durable send admission. A genuine execution error before reaching the destination wait still follows ordinary Jobs failure rules; absence of a send alone does not exempt it. After admission an interruption uses the AI no-answer lifecycle, not ordinary Jobs exhaustion. Non-AI expiry semantics stay the same.
+For remote AI start the 60-second destination guard at grant. Use a cancellable **150-second pre-grant wait** in existing FIFO. Shorten it to leave 65 seconds of handler headroom for the granted guard and finalization; defer before joining if there is no headroom. On timeout remove only that waiter and return existing `defer` for one second later or a later known readiness deadline. A grant/timeout race has one winner; a timed-out waiter cannot send. Existing finalization refunds the attempt of that deferred claim only. No new Jobs outcome, attempt restoration, or queue order.
 
-**A timeout is not by itself a provider outage.** The first timeout of a basis on a binding requests one short synthetic diagnosis for that binding and operation, shared by simultaneous suspects. A usable matching inference started after the timeout may satisfy the diagnosis before sending the probe. Pending diagnosis does not pause unrelated work. A usable probe isolates the failure to the request; an inconclusive but returned reply with no endpoint-wide evidence also leaves the endpoint open. Both allow the prompt recovery slot if unused. A diagnostic with no answer, or positive endpoint-wide evidence, opens the normal pause if still current. Persist the completed diagnostic or its matching pause, so later timeouts of the same basis on that binding do not schedule another diagnostic. Independent network, server, quota, or rate failures can still pause the endpoint. For a permanently slow input with a healthy diagnostic: initial inference, one diagnostic, one prompt recovery inference, one inference an hour after that, then one per elapsed day. There are no later probes or pauses solely because of that input. On a real outage keep the existing 15-second first probe delay, doubling to five minutes with existing flap behavior and any later valid Retry-After. Clear the pause only on usable matching inference proof, not an earlier sibling response.
+Persist the first timeout diagnostic in `ai_timeout_diagnostics`, coalesced by endpoint binding, operation and runtime generation. Record round ID, due time, pending/admitted/completed state, admission/call identity and closed result; link suspects to the round in the timeout settlement. An AI diagnostic job uses the existing deadlines and shared destination while the endpoint stays ready. A usable matching inference begun after the timeout can satisfy the test before admission. A usable test or an inconclusive received reply without endpoint-wide evidence (such as invalid JSON or a request-specific rejection of the synthetic input) closes the round without pausing the provider. A test with a transport timeout, connection failure, 5xx or positive provider-wide evidence starts the normal pause and transfers suspects to that wait.
 
-**Bound recovery at destination grant.** Keep `ai:<endpointId>` shared by remote tasks and probes: two in flight, burst two, refill two per second. Two already-granted slow sends can hold both slots for 45 seconds; do not add a third or preempt either. At the next grant serve a due provider probe if recovery requires one, then fresh interactive/live checks and checks triggered by new messages, then the old cohort by eligible time and stable job ID. Give eligible old work one grant after four fresh grants when both are waiting, unless a live check is already waiting; preserve the existing live admission lane. Do not rely on worker claim order alone: current destination waiters are FIFO. Use the existing bounded admission slots and the same order when advancing outage, hourly, and daily backlogs; do not fill them with hundreds of waiters. A released old job remains old even if previously unsent. Releasing a cohort does not contribute to rejection streaks, and generic rejection, invalid output, or an isolated timeout in that cohort cannot itself re-pause the endpoint. New positive endpoint-wide evidence still pauses it.
+At boot restore a pending diagnostic's job and deadline. An admitted but ambiguous diagnostic is not resent: fence it, close it as interrupted/inconclusive and release the suspect's saved slot without inventing an outage. Proved pre-send cancellation may return it to pending. Retire a round on binding withdrawal and revalidate suspects. Keep completed diagnosis per basis/binding so the same daily timeout cannot trigger another probe by itself. A permanently slow input with a healthy test makes the initial call, one diagnostic, one prompt retry, one retry an hour later, then one per elapsed day; it does not pause unrelated conversations. Actual outages keep the ordinary probe path: first after 15 seconds, then backoff doubling to five minutes, honoring later valid Retry-After and existing flap behavior. Only usable matching proof clears the pause.
 
-#### Storage recovery and wake ownership
+**Release two waiting checks per endpoint per batch** after recovery and when hourly, daily or next-day slots coincide. Use the AI-owned drain on existing Jobs deadlines, oldest eligible wait/deadline first then stable job ID. Release another batch only once both members settle that turn, repark for another dependency, or retire. A capacity defer keeps its place; an immediate repair is part of its member. Reconcile released members at restart. Do not bulk-unblock endpoint or escalated-streak waits. Late parkers still need a place; a changed recipe is fresh work. Within Jobs keep FIFO, live lanes, two in flight, burst two, and refill two per second.
 
-If settlement or a required save fails, set a writer-local quarantine for that binding before releasing capacity or admitting another call. The failed transaction cannot persist its own pause. Try a separate short transaction to record the storage pause. If SQLite still cannot write, retain the quarantine and affected call IDs in memory along with at most the already admitted results for that binding, behind their original publication guards. Run one local write recovery turn per quarantined binding with backoff from one second up to 30 seconds. Do not probe the provider to test SQLite. Health reads for Routes, Endpoints and Readiness use the writer's status projection: show the quarantine over a stored ready row, or report unavailable if the writer cannot answer. Do not block unrelated destinations on this binding's quarantine.
+A fresh FIFO entrant waits behind at most two released recovery checks: one extra two-slot wave, up to the 60-second granted guard. Two unrelated calls already running can add one more wave: **up to 120 seconds from FIFO entry** with no other ordinary waiters ahead, no new pause and healthy worker and storage. Later batches join behind the fresh waiter. This bounds the backlog's contribution, not time from message ingestion; ordinary contention can lead to capacity defer. A release does not grow a rejection streak. Preserve pauses for actual provider-wide failures or a newly observed unrecognized status, not for isolated timeouts, unreadable replies, or a rejection of a probe-authorized repeat.
 
-Once local writes work, idempotently account for each call ID and restore its durable wait or stop. Publish the saved answer only if the original guarded continuation can still accept it. A known answer that cannot be saved stops visibly; an unanswered or indeterminate send follows its saved interruption phase. Do not resend solely because storage failed. Wake and clear the quarantine after the writer commits repair of all affected obligations; preserve any real provider pause. On crash before a storage pause could be written, reconcile the surviving pre-send record before reporting ready; without durable answer evidence that send is indeterminate, not known free. A persisted storage pause uses the same local recovery path on boot. No second database or sidecar.
+#### Storage recovery and wake owners
 
-Keep the three-distinct-rejection/five-total admission threshold and five-distinct-rejection escalation for fresh work only. Use a distinct capacity wait instead of an endpoint pause reason. Re-evaluate and emit the scoped wake on **every** in-flight release: usable, unreadable, stopped, obsolete, cancelled, or recovered after a crash. Unreadable and obsolete results do not grow the streak. Usable current results or a matching healthy probe reset the relevant streak. If the endpoint is truly paused, an awakened waiter moves to the provider wait without a send. A healthy probe no longer clears terminal generic rejections.
+On failed AI settlement or result save, set `#unsettled` before releasing the affected endpoint's capacity. Keep only call/claim identifiers and binding/operation metadata. Discard the unsaved answer. If Jobs bookkeeping still works, return an existing `blocked` disposition for the storage dependency rather than throwing, which lets Jobs finalize without spending that claim's generic attempt. Release the reply hold when that blocked transition can be committed; preserve the saved reply obligation. Use the reason-matched wake watermark so repair just before finalization cannot strand it. Retry a short local write with backoff from one to 30 seconds. While the gate is active, authoritative writer-backed AI health reports storage recovery rather than a ready snapshot. Suppress cached ready statuses and do not bypass the gate via HTTP's committed-read fast path. Unrelated endpoints may still dispatch.
 
-Today `ai-failed-input` is woken by `wakeChangedModelInput` from asks, attention, grouping, embeddings, generated properties and outcome evidence, plus the queue's `wakeOnInputChange` used by topics; `AiRuntime.routeChanged` on revision retirement, including its legacy fallback; `finishProbe` for escalated rejection-streak members; and `SubscriptionWriter.configurationChanged` for stopped Team split work moved to a remote route. `pruneAiState` performs a final `retireWake` after retiring an embedding obligation, not a retry. Keep producer and retirement fences; replace the streak stop-reset wake with the new admission wake. Verified input/route changes can supersede both scheduled and stopped work. Preserve the reason-matched wake watermark so a late park cannot lose its wake; all wakes still recheck the basis before sending.
+On the first successful write, preserve known usage or mark the possible send indeterminate. Record interruption, the saved retry slot, and the ordinary endpoint pause/probe in the same transaction; preserve stronger existing pause/key/Retry-After evidence. Clear the gate after commit. Ordinary probe recovery releases eligible checks in batches. Do not send a probe to test local storage. Permit the scheduled resend of an unsaved result, never a repeat of committed publication or an extra storage-specific retry. Do not override Team possible-send rules. If database-wide failure prevents required finalization or renewal and the worker exits, report unavailable, use the existing exit/restart behavior, and reconcile admitted records on the next successful boot. No durable evidence of the answer means indeterminate, not known free. Do not promise in-place recovery for that failure.
+
+Keep the rejection guard's three-distinct-rejection/five-total admission gate and five-distinct-rejection escalation for fresh work. Separate the capacity wait from endpoint pause. Re-evaluate and wake on every occupying call release, including unreadable, obsolete, cancelled, expired or crashed calls. Invalid and obsolete replies do not grow the streak. Preserve `finishProbe` reopening matching escalated stops with its one-repeat guard.
+
+Today `ai-failed-input` wakes through `wakeChangedModelInput` from asks, attention, grouping, embeddings, generated properties and outcome evidence; `wakeOnInputChange` in the queue for topics; `AiRuntime.routeChanged`, including the retired-revision legacy lookup; `finishProbe` for escalated rejections; and `SubscriptionWriter.configurationChanged` for stopped Team split work moved to a remote route. `pruneAiState` uses a final `retireWake` on embedding retirement, not to retry. Keep these paths and the late-park wake watermark. Time-only wakes do not reselect a profile.
 
 | Wait | Wake or retirement | Owner |
 | --- | --- | --- |
-| `ai-failed-input:<logicalKey>` or current execution stop | Verified new input/profile/route or retirement. No clock wake; Team guards still apply. | Recipe producer, AI configuration writer, Jobs terminalization |
-| Timed basis wait | Due drain, material input/profile change, or retirement. | AI runtime and recipe producer |
-| First recovery after local interruption or initial diagnostic | Reconciliation/cancellation releases old ownership and the destination is available; or current diagnosis completes. Move to provider wait if it opens a pause. | AI dispatch/runtime and Jobs recovery |
-| `ai-endpoint-paused:<id>` | Matching inference proof or retired binding and guarded reselect. A repaired key reopens the probe, not the input directly. Recover missing probe deadlines at boot. | AI runtime and configuration writer |
-| Destination or rejection capacity wait | Matching slot release, streak reset, binding retirement or startup reconciliation. | Jobs destination and AI runtime |
-| `ai-input-in-flight:<callId>` | Settlement, cancellation/expiry fence or boot reconciliation, then final retirement. | AI dispatch and Jobs |
-| Storage quarantine | Successful local recovery commit or safe retirement, never a provider probe. | AI writer |
-| `needs-setup:route:<task>`, `needs-setup:space:<id>`, embedding startup hold | Committed key/route/model readiness, embedding startup or space readiness, or withdrawal/retirement. | AI configuration, Keychain reconciliation, embedding worker |
-| Team possible send, ambiguous input, grant/runtime/quota waits | Known settlement releases a duplicate wait. Existing explicit recovery and affirmative non-consumption rules apply; route change alone cannot replay a held send. | Team writer and runtime |
-| Producer prerequisites: Slack access, gap/session, import, projection, vectors, other domain evidence | Matching committed readiness or withdrawal. No clock freshness wake or AI retry while the prerequisite holds. | Existing source and producer writers |
-| #86 legacy upgrade hold | Existing retirement/route rules only; no #95 wake or resend. | Existing upgrade path |
+| `ai-failed-input:<logicalKey>` — timed or terminal | Timed: saved deadline and scoped batch release. Either: verified input/profile/route change or retirement. Terminal: no clock wake; matching healthy probe reopens only escalated members once. | AI drain, recipe producer and configuration writer |
+| Admitted send with expired or exhausted carrier | Fence and reconcile once, then resume or rebind at saved release. Publication, supersession or withdrawal retires it. | AI drain/startup recovery and recipe producer |
+| `attention-check-active:<address>` — new-request generation | Reply checking marker clears on park/defer, interruption, success, terminal stop, supersession or withdrawal. Fresh peer-message supersession also enqueues generation. | Asks coordinator |
+| `attention-rules-reply-check:<address>` — attention rules | Committed `asksChecking` release wakes through the `asks`/`asksChecking` observer; if admitted ask evidence is still unknown, wake again on the existing evidence publication/withdrawal transition. Holding for a retry deadline is not an attention prerequisite. | Attention Judgments via the Asks Properties observer |
+| Scoped timeout diagnostic | Matching live or test result. Restore pending test at boot; close ambiguous admitted test without another send. Transfer to provider wait on confirmed failure. | AI diagnostic job and startup recovery |
+| `ai-endpoint-paused:<id>` | Matching usable proof then scoped batch release, or guarded binding retirement. Key repair enables a probe. Restore missing probe deadlines at boot. | AI runtime and configuration writer |
+| Released recovery batch | Completed, reparked or retired members free the next batch; reconcile membership on boot. | AI due drain |
+| Destination FIFO / pre-grant defer | Existing grant or short future defer deadline. | Jobs destination and AI handler |
+| Rejection capacity wait | Every occupying call release, relevant reset or binding retirement, including boot reconciliation. | AI dispatch and runtime |
+| `ai-input-in-flight:<callId>` | Settlement, safe cancellation/expiry or boot reconciliation, then retirement. | AI dispatch and Jobs |
+| Storage dependency | Successful local interruption/pause write clears the gate; ordinary probe releases eligible endpoint waits. Startup takes over after a worker failure. | AI writer and runtime |
+| `needs-setup:route:<task>`, `needs-setup:space:<id>`, embedding startup | Committed key, route, model or space readiness, or withdrawal/retirement. | Configuration, Keychain reconciliation and embedding worker |
+| Team possible send, ambiguous input, grant/runtime/quota waits | Existing settlement, owner recovery and affirmative non-consumption rules. Route change alone cannot resend held input. | Team writer and runtime |
+| Slack access/gap/session, import, projection, vector and other producer prerequisites | Matching committed readiness or withdrawal; not clock ticks alone. | Source and domain writers |
+| #86 legacy upgrade hold | Existing route and retirement rules only; no #95 wake or resend. | Existing upgrade path |
 
 #### Work covered and Claude Team
 
-The same remote outcome, timing, accounting, and wait rules apply to all callers of remote dispatch. Do not infer a conversation from an opaque job key. Local embeddings keep their local-model readiness, installation and bounded compute behavior; local terminal or save problems use the incomplete search and matching status, not a provider outage or key warning.
+Apply remote policies across API-backed producers, with the vector repair limit above. Use a proved owner reference, not a parsed opaque key. Local embeddings keep local installation, readiness and bounded compute; a terminal or save failure is incomplete search work, not an HTTP outage or key warning.
 
-| Work | Preserve on wait or stop; update only on guarded success |
+| Work | Preserve on wait or stop |
 | --- | --- |
-| Ask generation and reply check | Keep prior ask evidence and the current pending check. Do not mark an ask handled, infer a negative result, or clear Done. Keep the reply check's live priority. A later valid new direct ask and a later “Thanks!” still follow existing attention rules. |
-| Attention judgment | Keep last authorized judgment and existing rule behavior. No synthetic empty judgment or Done change. |
-| Grouping pair and split judgments | Preserve permitted grouping. A missing answer does not authorize a merge, split, or negative match. List one conversation only if it owns the check. |
-| Embeddings | Preserve space and batch identity, authorized vectors and fallback. Do not mark the index caught up. Show work with no single owner under Other AI work. |
-| Topic assignment | Keep existing memberships and rules. Do not publish an empty assignment from failure; only list a conversation when proved. |
-| Generated properties, summaries and outcome evidence | Preserve safe values, provenance and lifecycle evidence; no synthetic negative result. |
+| Ask generation and reply check | Keep authorized ask evidence and the current retry obligation, with pending reply generation only while retryable. Keep the existing live lane. Release the separate active hold as specified; failure does not mark asks handled or change Done. |
+| Attention | Keep last authorized judgment and current rules; reconsider on hold release without treating unknown asks as absent. |
+| Grouping pairs and splits | Keep permitted grouping. A missing answer does not authorize a merge, split or negative match; show a conversation only with a proved single owner. |
+| Embeddings | Keep batch and space identity, authorized vectors and fallback. Do not mark the index caught up. Show ownerless work under Other incomplete checks. |
+| Topics | Keep existing memberships; do not publish an empty assignment on failure. |
+| Generated properties, summaries and outcome | Keep safe values, provenance and lifecycle evidence, not a synthetic negative result. |
 
-Team uses the same display and publication rules, not the API-key exception for potentially billed no-answers. Keep grant, route, identity, billing and runtime capability gates. A proved pre-send refusal or withdrawal can resume on existing readiness or owner recovery with no consumed submission. If owner action is required show “Review Claude Team settings before this check can continue.” with **Review Claude Team**. For possible handoff with no trustworthy result, including timeout, service stop or crash, retain the hold across restart and route changes: “Accomplice couldn’t confirm whether Claude received this check. It won’t resend this input automatically.” Keep existing Team quota, restart and authorization recovery, without synthetic API probes, fallback or a longer Team deadline. Keep one submission per unchanged regular split scan and the two-reservation ceiling and repair eligibility for other recipes. A conclusively empty/unreadable reply eligible for existing repair uses the next-day slot only if current gates and allowance permit it; no extra or immediate send. Refusal, truncation, non-repairable replies and exhausted splits stop with the applicable reason. These stricter rules preserve the existing submission and ambiguity guarantee; the app cannot count or bound upstream Team calls or workspace billing. Test the fake Team runtime only; do not expand enabled recipes.
+Team uses the same presentation and publication rules and releases local reply holds, but does not use the API-backed exception for possibly billed no-answers. Keep grant, identity, billing, route and runtime capability gates. Proved pre-send withdrawal can resume under existing readiness or owner recovery. Ambiguous handoff, including timeout, service stop or crash, stays held across restart and route changes; use the approved unknown-delivery notice. Keep existing Team quota, restart and authorization recovery. Do not add a synthetic probe, fallback, deadline or enabled recipe. Keep the single submission for unchanged regular split scans and current two-reservation and immediate-repair eligibility for other Team recipes. No third or next-day Team send. Accomplice cannot count or cap upstream Team calls or billing; a local hold release never authorizes a Team replay. Test fake handoffs only.
 
-#### Status read, access, and diagnostics
+#### Status read, access and diagnostics
 
-Add authenticated `GET /v1/ai/incomplete-checks` to the typed REST/SDK catalog. Accept opaque `after` and integer `limit` in 1–25 (default 25). Return conversation items with an authorized reference, permission-checked label, display kind, closed reason/condition, waiting or stopped state, and nullable eligible `retryAtMs`. Return `next` and fixed-size ownerless summaries with their earliest authorized eligible retry. Use an indexed seek on the display order: stopped/waiting rank, disposition-change time descending, Check rank, stable owner/check keys. Bind the token to the current session/viewer; keep previous-page anchors client-side and discard them when that binding changes. Return 400 for invalid query/token, the existing authentication error for lack of service access, and 503 when storage or current authorization cannot be established. No raw IDs from internal budgets, prompts, proofs, secrets, or provider text in the reply.
+Add authenticated `GET /v1/ai/incomplete-checks` to the typed REST/SDK catalog. Accept opaque `after` and `limit` 1–25 (default 25). Return authorized conversation reference and label, Check kind, closed reason and wait or stop condition, nullable `retryAtMs`, `next`, and fixed-size authorized ownerless summaries. Seek by stopped/waiting rank, disposition-change time descending, Check rank and stable owner/check keys. Bind cursors to viewer and session and discard earlier anchors on access invalidation. Use existing auth errors, 400 on invalid query or cursor, and 503 if current authorization or storage cannot be established. Do not return job/budget IDs, proofs, prompts, secrets or provider text.
 
-Filter by current conversation/source/place access **before** ordering, page limit, lookahead, or summary deadline calculation. Projected-row presence is not proof of access. Use indexed current-state and access joins or existence checks rather than assembling timelines. Read at most 26 visible conversation rows including lookahead; use indexed minimum-deadline reads over the fixed authorized summary categories, with no unbounded Jobs or usage history scan. Check the query plan with hundreds of checks and rows hidden by permissions. Revalidate current row access and label proof at reply admission; drop any stale page after session or access invalidation and hide it until the current read succeeds. The reader independently rechecks on open. Do not cache pages on disk, extend general list streams, or wait for provider or Keychain network I/O to display status.
+Filter by current conversation, source and place authorization **before** ordering, limit, lookahead or calculating an ownerless earliest date. A projected row is not access proof. Use indexed current-state/access predicates and at most 26 visible rows including lookahead, plus bounded ownerless summaries. Inspect query plans with hundreds of visible and hidden items; do not build the page by scanning Jobs or usage history. Revalidate row access and title proof at reply admission. Drop stale replies after access invalidation and hide the old page while access is unverified. The reader rechecks access on open. No disk cache, unrelated stream changes or provider/Keychain I/O for the status read.
 
-Log closed outcome, phase, wait, stop, and recovery metadata with existing usage and worker logs. No source text, names, prompts, provider messages, or credentials. #108 could reuse the scoped pause, persisted eligibility, waiting/stopped projection, and usage accounting; add no spending or display policy here.
+Log closed reason, phase, wake and recovery metadata alongside existing usage; no conversation names, messages, prompts, secrets or provider text. #108 could reuse the scoped pause, saved next-eligible time, incomplete-check projection and usage ledger. Build no spending or cost-display policy here.
 
 #### Verification and tradeoffs
 
-Use a controlled clock, fake provider adapters and Team handoffs, a file-backed database, synthetic conversations, and commit/admission barriers. Assert exact inference and probe counts separately for every issue reproduction: one outage/5xx or slow answer, quota recovery, two failures or interruptions on one check, refusal, length, unreadable replies, settlement failure, and a waiting fifth check after four rejections. Check a response arriving after 15 seconds but within the new deadline, and a true timeout followed by prompt recovery and successful retry. On restart, show one immediate eligible retry for the first interrupted call; interrupt that retry and show no second immediate retry, then advance the saved hour and day slots. Force missed days, recovery after a timed deadline, and a restart with a claimed slot. Assert the permanently slow check's scheduled counts and no recurring probes, with other checks still succeeding. Include a refused or unreadable reply whose next-day send receives no answer, and prove that recovery does not create a second next-day slot.
+Drive clocks, grant barriers, commit barriers and fake providers with synthetic data. Assert inference and diagnostic/ordinary probe counts separately for every issue reproduction. Cover a response after 15 seconds but within the new limit, permanently slow input through simulated days with no recurring diagnostic, single and repeated outages, quota clearance, and exact counts for all-unreadable language (three), invalid remote vectors (two, not immediate), refusals (two), and length or truncation (one). Verify both SDK length classifiers and fallback-status behavior. Restore a diagnostic pending at restart; reconcile a possibly sent diagnostic without repeating it; exercise an inconclusive response. Cover mixed invalid/no-answer replies, guarded repeats after five escalated rejections, and rejection-capacity wakes on unreadable, obsolete and crashed endings.
 
-For the hundreds-of-checks outage, hourly and daily cases, hold older work in the destination queue and force handler expiry, including the lease recovery path. Verify unchanged generic attempt allowance, preserved due slots, no sends from expired capacity waits, and eventual progress without stopped rows caused by backlog alone. Show newer checks take precedence, at most two sends are in flight, and the release itself does not grow a streak or pause the endpoint. Separately inject actual endpoint failure during the wave and verify the shared pause. Exercise invalid, obsolete, cancelled, and crashed endings of the occupying call in the rejection-guard fixture.
+Use a file database and interrupt the same reply check after admission more than four times, through prompt, hourly and daily slots. Verify the actual terminal row cause is visible in the callback's transaction, pending reply identity survives but the active hold does not, one valid successor is bound at release, and no phase restarts. Cover the three-attempt generated-property path, and prove genuine non-lease exhaustion performs ordinary cleanup without reissue. Test missed dates and a new message replacing a parked timed basis without using its old slot.
 
-Test a Done conversation through failure, restart and later new direct ask; a later “Thanks!” must leave it Done. Cover a saved result cleared from Settings, one and hundreds of entries, display order and seek, ownerless earliest retry, and revocation both before reply submission and between the reply and client display. For storage force failure before a pause row can be written and observe unavailable or quarantined, never ready; restore writes and verify recovery without a new inference for a known answer. Verify deterministic migration with the existing test seam, not changes to Browse backup restore. Use focused unit and in-process tests: no sleeps, paid calls, new slow shard tests, shard moves, or longer CI budgets (shard 1 has reached 556 of 600 seconds). Run `pnpm verify` at implementation completion and report any unrun group. This authoring step did not run implementation checks.
+**Reply-hold regression:** Start each fixture with a Done conversation, outstanding ask evidence and a reply from the user. In one case interrupt the reply check through its prompt and hourly retries until it is parked for the daily slot; in the other stop the reply check on a too-long result. Observe both new-request and attention holds release, including an attention waiter parked before the transition. Accept a new peer request while the old retry deadline is still in the future, or while the old stop is still visible. With provider ready, verify the new-request check sends at its normal live/recipe timing without advancing to the old deadline. It must publish the valid new direct ask and bring the row back, not mark the earlier ask handled from the failed reply. Advance the old deadline and deliver an obsolete old reply result; assert neither an old send nor an old ledger write. Repeat with a peer “Thanks!” that yields no new ask and leaves the row Done. Also cover an already-accepted peer message racing old park/finalization and a duplicate or metadata-only event that must not create work.
 
-Raising the budget only postpones the stop. Retrying every queued job immediately would amplify outages and bury new messages. This design accepts possible remote billing for an unanswered send under the owner's approved schedule; it bounds contention with deadlines and grant order, and makes a lost known answer visible instead of buying another. No product concept edit is required; attention already says only a new direct ask reopens Done.
+For hundreds of outage and same-deadline waits assert two released members per endpoint, two in flight, existing FIFO, fresh work ahead of later batches, and no pause merely from release. Force pre-grant timeout and a grant race: verify `defer`, no send and unchanged attempt allowance. Fail AI save and at least one recovery write while permitting Jobs finalization and renewal. Assert blocked finalization, storage notice instead of ready, and one ordinary probe plus one scheduled resend after repair, without restart. Separately force a worker-fatal bookkeeping write and verify unavailable health and durable recovery at restart. An already committed publication never repeats. Test Settings read bounds, order, ownerless earliest dates, access loss before reply admission and before display, and entry removal after success.
+
+Use focused unit and in-process tests and the existing deterministic migration seam. No sleeps, paid calls, slow shard additions, shard moves or longer CI budgets; shard 1 reached 556 of 600 seconds. Run `pnpm verify` after implementation and report unrun groups. No implementation checks ran during authoring. Small batches trade catch-up throughput for limited delay to fresh work. A known unsaved result can cost a scheduled resend. Reply-hold release changes local scheduling, not the Done concept or the conditions for marking an ask handled.
 
 ## Task list
 
 *(Added by task decomposition stage. Planning only; does not authorize implementation.)*
 
-- [ ] **Story: Classify each check and make its next action durable**
+- [ ] **Story: Retry or stop each check durably**
   - [ ] **Task: Recheck main after #213**
-    - **Description**: Recheck producer, access, publication, migration, and Jobs seams on post-#213 main. Bring scope changes back to review before broadening the hooks.
+    - **Description**: Confirm producer ownership, reply holds, the committed terminal-cause read, access, publication and migration seams. Bring any need to change Jobs policy back to review.
     - **Acceptance criteria**:
-      - [ ] Build waits for #213, uses the next migration slot, and does not change list ordering.
+      - [ ] Build waits for #213 and does not choose a migration number or change conversation list ordering before that recheck.
     - **Dependencies**: None
-  - [ ] **Task: Classify outcomes and enforce remote deadlines**
-    - **Description**: Add closed adapter evidence and distinguish remote timeout from cancellation. Limit each granted call without changing configuration, discovery or Team deadlines.
+  - [ ] **Task: Classify outcomes and name the deadline**
+    - **Description**: Add closed adapter evidence and the named remote deadline while retaining ordinary fallback-status, probe, discovery and Team limits.
     - **Acceptance criteria**:
-      - [ ] Both fake SDK paths distinguish input length, truncation, quota, explicit invalid profile, generic 4xx, refusal, unreadable output and timeout without retaining provider text.
-      - [ ] Long calls get the specified window; probes remain short; SDK retries stay off and shutdown does not wait for inference.
+      - [ ] Fake SDK tests distinguish length, refusal, transport timeout, explicit profile errors, quota and unrecognized statuses without recording provider text.
+      - [ ] Remote calls use the named deadline, probes stay short and shutdown does not wait out inference.
     - **Dependencies**: Recheck main after #213
-  - [ ] **Task: Persist and claim scheduled sends**
-    - **Description**: Add the deterministic migration, AI due drain, retry phases, and writer admission fence. Keep usage and answer allowance distinct.
+  - [ ] **Task: Persist slots and park timed work**
+    - **Description**: Add deterministic retry state and scoped timed waits; enforce writer admission and distinct language and vector repair limits.
     - **Acceptance criteria**:
-      - [ ] File-backed recovery permits the first prompt retry once, preserves timed slots through restart and sleep, and never replays an unchanged terminal stop.
-      - [ ] Fake provider send counts match the policy for outage, interruption, refusal, length and invalid output; obsolete results cannot create current stops.
-    - **Dependencies**: Classify outcomes and enforce remote deadlines
-- [ ] **Story: Recover without blocking unaffected work**
-  - [ ] **Task: Diagnose slow checks and wake rejection waiters**
-    - **Description**: Coalesce first-timeout diagnostics and give rejection capacity its own scoped release wake.
+      - [ ] Restart and missed deadlines preserve one due slot; fresh input does not wait on or send the superseded daily slot.
+      - [ ] Counted cases permit three answered unreadable language sends, two invalid-vector sends and two refusals, with no unchanged length repeat.
+    - **Dependencies**: Classify outcomes and name the deadline
+  - [ ] **Task: Release reply holds without losing retry ownership**
+    - **Description**: Separate the active marker from pending generation; wire both reason-matched wakes and guarded peer-message supersession into asks and attention.
     - **Acceptance criteria**:
-      - [ ] A permanently slow input uses one healthy diagnostic and only its scheduled sends; unrelated checks continue.
-      - [ ] The rejection waiter progresses after unreadable, obsolete, cancelled, or crashed occupying work; an isolated bare 404/409 stops visibly and five distinct fresh generic rejections trigger diagnosis.
-    - **Dependencies**: Persist and claim scheduled sends
-  - [ ] **Task: Pace recovery and return expired capacity waits**
-    - **Description**: Apply the AI-only destination grant order and bounded admission; restore the attempt count on a verified pre-admission capacity expiry.
+      - [ ] Daily-wait and permanent-stop reply checks release new-request and attention holds. A fresh peer request is checked before the old deadline and a valid new ask reopens Done in both fixtures.
+      - [ ] An obsolete reply cannot publish, resend, mark an ask handled or reopen Done; a valid no-new-ask result keeps Done.
+    - **Dependencies**: Persist slots and park timed work
+  - [ ] **Task: Recover admitted work after Jobs exhaustion**
+    - **Description**: Read the committed lease-expired cause in the existing callback transaction, reconcile fenced sends and rebind due producer-owned carriers without changing Jobs limits.
     - **Acceptance criteria**:
-      - [ ] Outage and common-deadline backlog fixtures honor the two-call cap and fresh-work precedence, without triggering a pause by release alone.
-      - [ ] Forced capacity expiry and lease recovery preserve the queued check and its allowance, record no send, and do not turn it into a terminal stop.
-    - **Dependencies**: Diagnose slow checks and wake rejection waiters
-  - [ ] **Task: Recover failed writes without additional sends**
-    - **Description**: Quarantine the binding on settlement failure, overlay live health, and repair settlement and waits after local writes succeed.
+      - [ ] File-backed interruptions beyond the tested types' attempt limits preserve the AI schedule and pending reply identity without holding downstream work or duplicating sends.
+      - [ ] A genuine non-lease failure or superseded owner gets no successor.
+    - **Dependencies**: Release reply holds without losing retry ownership
+- [ ] **Story: Recover without flooding the provider**
+  - [ ] **Task: Release small batches using existing Jobs**
+    - **Description**: Release two waiting checks per endpoint per batch, start the destination guard at grant, and return existing defer on capacity timeout.
     - **Acceptance criteria**:
-      - [ ] Failed writes show paused or unavailable, not stale ready; local recovery resumes without restart and does not buy another known answer.
-      - [ ] Startup reconciles interrupted calls before admission; unsafe-to-publish known answers stop visibly.
-    - **Dependencies**: Persist and claim scheduled sends
-  - [ ] **Task: Preserve Team and producer publication rules**
-    - **Description**: Attach producer ownership/status, retain Team admission gates, and check Done behavior against the post-#213 projection.
+      - [ ] Recovery and timed cohorts honor FIFO, the two-call cap and the stated backlog delay bound.
+      - [ ] A timed-out waiter cannot send, and capacity defer spends no generic attempt.
+    - **Dependencies**: Recover admitted work after Jobs exhaustion
+  - [ ] **Task: Persist timeout tests and wake rejection waiters**
+    - **Description**: Store and restore diagnostic rounds; reconcile ambiguous sends and keep the separate rejection-capacity and healthy-probe repeat wakes.
     - **Acceptance criteria**:
-      - [ ] Fake Team tests preserve ambiguous holds, split limits and repair eligibility; no fallback provider runs.
-      - [ ] After failure and restart only a valid new direct ask reopens Done; “Thanks!” does not. Other producers retain safe prior values on failure.
-    - **Dependencies**: Persist and claim scheduled sends, Recover failed writes without additional sends
+      - [ ] Boot restores a pending test but does not resend an ambiguous admitted one; the timed-out check resumes without recurring diagnostics for the same basis and binding.
+      - [ ] Matching escalated checks reopen once and unreadable, obsolete or crashed occupying calls release their waiters.
+    - **Dependencies**: Release small batches using existing Jobs
+  - [ ] **Task: Recover failed saves through the ordinary probe**
+    - **Description**: Keep the in-memory gate, finalize blocked if Jobs writes work, then record interruption and the ordinary pause before clearing the gate.
+    - **Acceptance criteria**:
+      - [ ] Isolated save failure reports storage recovery and recovers without restart or buffering the answer; worker-fatal write failure reports unavailable and reconciles on startup.
+    - **Dependencies**: Recover admitted work after Jobs exhaustion, Release small batches using existing Jobs
 - [ ] **Story: Show incomplete work in Settings**
-  - [ ] **Task: Read authorized check status**
-    - **Description**: Add the typed seek read and health projection with current access checks, reply admission, and bounded ownerless summaries.
+  - [ ] **Task: Read authorized statuses and preserve Team holds**
+    - **Description**: Add writer-backed health, typed seek read, ownerless summaries and Team status mapping without loosening submission or ambiguity gates.
     - **Acceptance criteria**:
-      - [ ] Pages use the specified display order and visible lookahead; hidden work affects no name, link, date, or pagination hint.
-      - [ ] Successful retry clears the entry; revoked and unavailable reads do not surface stale ready or conversation data.
-    - **Dependencies**: Recover failed writes without additional sends, Preserve Team and producer publication rules
-  - [ ] **Task: Present the approved Routing screen**
-    - **Description**: Add the exact labels, open action, status copy, paging, and read-only refresh using shared components.
+      - [ ] Access precedes lookahead and summary dates. Revoked rows and successful checks disappear; no stale ready state survives a failed health read.
+      - [ ] Fake Team tests preserve repair eligibility, split caps and cross-route holds without a new send or fallback.
+    - **Dependencies**: Persist timeout tests and wake rejection waiters, Recover failed saves through the ordinary probe
+  - [ ] **Task: Present the approved Routing copy**
+    - **Description**: Use approved labels, reason and next-step sentences, notices and listed exceptions in shared Settings components.
     - **Acceptance criteria**:
-      - [ ] Empty, waiting, stopped, unavailable, Team and ownerless cases use the approved copy; the ownerless date reflects the earliest eligible authorized retry.
-      - [ ] Stale or revoked replies cannot show a title or action, and the screen meets design-system keyboard, theme, density and motion checks without new styles.
-    - **Dependencies**: Read authorized check status
+      - [ ] Empty, waiting, stopped, storage, Team and ownerless cases match the approved copy; stale access cannot render a label or action.
+      - [ ] Keyboard, theme, density and motion checks require no one-off style.
+    - **Dependencies**: Read authorized statuses and preserve Team holds
   - [ ] **Task: Record decisions and verify release readiness**
-    - **Description**: Update the AI wiki and code map, record retry, timeout and storage decisions, and run focused checks and repository verification before the full AI import.
+    - **Description**: Update the AI wiki and code map, record decisions, and run verification before the full AI import.
     - **Acceptance criteria**:
-      - [ ] `context-agent/wiki/ai.md`, `context-agent/wiki/code-map.md`, and the decision records document implemented behavior; no other human docs are changed.
-      - [ ] Verification lists actual results and any unrun groups, with no paid calls or shard or budget changes.
-    - **Dependencies**: Present the approved Routing screen, Pace recovery and return expired capacity waits
+      - [ ] `context-agent/wiki/ai.md`, `context-agent/wiki/code-map.md` and agent decisions document the behavior, with no other human docs changed.
+      - [ ] Verification reports actual results and unrun groups without paid calls, slow shard additions or budget changes.
+    - **Dependencies**: Present the approved Routing copy, Release small batches using existing Jobs

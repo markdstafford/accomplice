@@ -2053,8 +2053,11 @@ test('Catch up keeps the opened reader through successive settings snapshots', a
     await open(page, 'light', 'compact', 'inter');
     await page.evaluate(() => window.viewFixture.watch(1));
     await button(page, 'All conversations').click();
-    await button(page, 'Catch up').click();
-    const list = page.getByRole('listbox', { name: 'Catch up' });
+    await page
+      .getByRole('navigation', { name: 'Conversation views' })
+      .getByRole('button', { name: /^Catch up/ })
+      .click();
+    const list = page.getByRole('listbox', { name: 'Conversations' });
     const chosen = list.getByRole('option').filter({
       has: page.getByText('Read rollout digest', { exact: true }),
     });

@@ -16,6 +16,9 @@
   its accessible name can start with `Unread:` and change after it is opened.
   It centers the option before clicking to establish a nonzero list offset even if the row
   is already fully visible.
+  The Catch up continuity case finds its chip within Conversation views by name prefix
+  because the unread badge contributes to its accessible name. The listbox is named
+  Conversations, not after the active view.
   Browse checks the message clock's `datetime` inside the Messages list, not the timeline's
   civil date. The Appearance sample compares clock geometry in Settings content coordinates:
   Tab can scroll the clock into view without moving it in the layout.

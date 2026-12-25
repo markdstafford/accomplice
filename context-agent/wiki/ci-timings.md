@@ -189,3 +189,9 @@ the wait only catches a hang. Two ways to make it faster were measured and dropp
 `liveGapFixture` now waits for the first scheduled reconciliation read before it stops the service. On a
 slow runner that read used to land after the restart and be counted as a retry (#222, run 51682942348).
 Do the same in any fixture that counts provider reads after a restart.
+
+`view-read-populated` failed twice on this change's first run (51702122082): its setup gave the first
+fill of 1,500 rows 30 s. Since #213, list values are saved when a conversation is first placed, not when
+a list is opened, so on the owner's Mac that fill went from 3.2 s to 11.8 s (three runs each, `b6a425a`
+against `70bc6c0`). #213 chose this, and its whole-import measurements did not get slower. The setup wait
+is now 120 s. The 25 ms read budgets the test checks are unchanged.

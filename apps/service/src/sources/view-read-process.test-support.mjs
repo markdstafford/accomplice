@@ -179,7 +179,9 @@ try {
   jobs.start();
   const viewId = 'local-all';
   async function waitForRows(count) {
-    const until = performance.now() + 30_000;
+    // Setup only: filling 1,500 rows saves each one's list values first (#213).
+    // About 12 s on a Mac and over 30 s on hosted runners, so this catches a hang.
+    const until = performance.now() + 120_000;
     while (
       !db.read(
         (db) =>

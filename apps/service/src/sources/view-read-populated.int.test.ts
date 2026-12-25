@@ -31,7 +31,7 @@ test('emitted Browse serves 1,500 rows and complete counts across real prefix re
   );
   const result = await run(process.execPath, [child, '1500'], {
     env,
-    timeout: 120_000,
+    timeout: 240_000,
   }).catch((error: Error & { stdout?: string; stderr?: string }) => {
     throw new Error(error.message + '\n' + error.stdout + '\n' + error.stderr, {
       cause: error,
@@ -79,4 +79,4 @@ test('emitted Browse serves 1,500 rows and complete counts across real prefix re
       samples,
     }),
   );
-}, 130_000);
+}, 250_000);

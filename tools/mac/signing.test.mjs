@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
 import { test } from 'node:test';
-import { imageFilename, signingIdentity } from './package.mjs';
+import {
+  imageFilename,
+  imageTempDirectory,
+  signingIdentity,
+} from './package.mjs';
+
+test('image mount uses the OS temp directory without either override', () => {
+  assert.equal(imageTempDirectory({}), tmpdir());
+});
+
+test('image mount prefers the explicit override to the runner temp directory', () => {
+  const runner = { RUNNER_TEMP: '/scratch/runner' };
+  assert.equal(imageTempDirectory(runner), '/scratch/runner');
+  assert.equal(
+    imageTempDirectory({ ...runner, ACCOMPLICE_IMAGE_TEMP: '/scratch/image' }),
+    '/scratch/image',
+  );
+});
 
 test('an absent identity selects the labeled ad hoc image without reading Keychain', () => {
   const signing = signingIdentity({}, () =>

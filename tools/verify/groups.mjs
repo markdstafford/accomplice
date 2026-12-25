@@ -206,10 +206,11 @@ async function staticUnit({ root, comparison, rt, select, setup }) {
   await everyCheck([
     () => rt.nx('Format', ['format:check', '--all']),
     () =>
-      rt.node('Mac packaging script fixtures', [
-        '--test',
-        'tools/mac/*.test.mjs',
-      ]),
+      rt.node(
+        'Mac packaging script fixtures',
+        ['--test', 'tools/mac/*.test.mjs'],
+        { extraEnv: { ACCOMPLICE_HELPER_BASE: comparison.packageBase ?? '' } },
+      ),
     () =>
       rt.node('Generated local-service settings', [
         'tools/generate-local-service-settings.mjs',

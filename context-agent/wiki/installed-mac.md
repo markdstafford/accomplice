@@ -44,8 +44,9 @@ packages only. Our own compiled files are trimmed by suffix alone, so a source f
 called `coverage.ts` or `fixtures.ts`.
 The packaging tools must not discard a command's stderr: `ci-package.sh`, `signCode` and the
 smoke test each failed silently on first run (a 66-character certificate CN; a
-`--requirements` value without the `=` that marks inline text; the missing manifest). The
-Linux fixtures cover selection, staging and policy but not real signing or mounting.
+`--requirements` value without the `=` that marks inline text; the missing manifest). Helper
+continuity checks are the exception: they report fixed messages without paths or identities.
+The Linux fixtures cover selection, staging and policy but not real signing or mounting.
 
 ### Verification
 
@@ -65,8 +66,31 @@ Linux fixtures cover selection, staging and policy but not real signing or mount
   `MACOS_RUNNER` overrides it; it is set to the owner's Mac (see [commands](commands.md)). For the implementation PR, the selected
   **macOS native checks** job must pass before merge; its disposable signing,
   mounted-image signature verification, and authenticated service smoke are the
-  packaging evidence. No successful CI smoke has been recorded here. A pass on 15
+  packaging evidence. The operator reported the pre-#228 CI smoke passed on 2026-12-25.
+  The changed signing lane has not been run in the implementation workspace. A pass on 15
   does not establish runtime support on Sonoma; check the oldest supported OS separately.
+
+### #228 isolated verification
+
+The old source plist flags broke the file-backed Worker fixture, and the old
+package selector skipped the installed entry. With the new source plist, the
+relocatable eval starts the file-backed fixture. Main's status mapping for
+SMAppService result 3 did not reach its registration branch; the native fake
+suite covers both unregistered results without calling SMAppService.
+
+The `pnpm verify --only static-unit` group passed. The focused Node cases for
+launch arguments, selection, continuity and import passed, as did the 32 Browse
+preparation cases and the 15 connection tests in each Rust feature configuration.
+The source-plist arguments also reached emitted installed boot in a relocated
+scratch fixture, where a held boot exited before creating data or logs.
+Objective-C production and disposable probe sources passed syntax checks only;
+they were not executed here. Browser
+verification could not bind IPv4 loopback in this workspace. Do not run the
+combined integration or native-Mac groups here: the existing native smoke
+includes a development invocation configured with the reserved installed port.
+The changed packaging lane and real login-Keychain or GUI checks were not run.
+The signing job logs probe duration for CI measurement; no Mac CI duration
+for the changes is claimed here.
 
 ### Reviewer-only host probe (#79)
 
@@ -109,10 +133,9 @@ backup. Import that same identity (certificate **and** key) into the new build M
 login Keychain if moving build machines. Never commit the backup or use the owner's key in
 PR CI.
 
-```sh
-security find-identity -p codesigning
-ACCOMPLICE_SIGN_IDENTITY='<certificate SHA-1 fingerprint>' pnpm nx run mac:package
-```
+For signed packaging, the app to preserve is an explicit, read-only `--installed-app <path>`
+input. `--no-earlier-install` declares there is no earlier install; it is never an
+implicit fallback. These options go to the package runner, not to the app.
 
 A dedicated trusted build Keychain can be selected with `ACCOMPLICE_SIGN_KEYCHAIN`.
 A configured invalid or ambiguous identity fails the build. With no identity, the output is
@@ -125,7 +148,11 @@ reports success for `security list-keychains -s` but saves nothing, and `codesig
 It rewrites and restores the runner's search list and detaches job-owned mounts on catchable
 exit. A private `HOME` does not isolate that search-list change on a developer Mac.
 The image smoke uses only the app's Node, relocates the app, and uses synthetic account paths
-and credentials. It checks the loader without model weights and never installs an agent.
+and credentials. It parses the shipped plist, substitutes only a scratch import target, checks
+authenticated startup after a forced crash, and verifies a held exit before
+opening resources. It checks the loader without model weights and never installs
+an agent. The relocatable launch eval uses CommonJS and dynamic import; the
+installed file-backed database worker gets its own explicit Node flags.
 It also re-signs Node without each entitlement and expects macOS to block it. GitHub's Mac runners
 disable System Integrity Protection, so macOS enforces neither limit there and the smoke logs that
 it skipped this part. CI therefore no longer proves the entitlements are needed. Use a Mac with
@@ -147,18 +174,44 @@ account lock and model files are outside the app. Find private structured logs a
 
 ### Keychain
 
-The signed helper creates the bearer under `com.accomplice.service / local-access` in
-the login Keychain. The bearer ACL trusts the exact signed client and helper. Managed source
-and AI items use helper-only ACLs in `com.accomplice.service.slots`; activation and retirement
-still go through ADR-011's private pipes and slot fence. A missing or locked login Keychain,
-or a denied read, is not an instruction to rotate credentials. Do not print passwords.
+The installed helper has its own source, `packages/store/src/installed-keychain-helper.m`.
+The development helper, `keychain-helper.m`, must keep compiling to the same program: saved
+development items trust that exact program, so a code change locks the development app out of
+its password and tokens. A fixture pins its source.
 
-A pre-existing development item may not allow the signed code. In Keychain Access, unlock
-the login Keychain and inspect that item's Access Control. Add the installed client and
-helper for the bearer, and only the helper for other Accomplice items, as needed. Locate
-the helper under `Accomplice.app/Contents/Resources/service/deps/` in the store package's
-`dist/`. Don't use **Allow all applications**. This is a one-time dev migration, not
-evidence of prompt-free signed-to-signed replacement.
+The installed helper maps logical names to `com.accomplice.service.installed.v<N>`
+(bearer account `local-access`) and its `.slots` companion. It leaves development and
+previous generations untouched. The only trusted application for installed items is
+the helper. Reads disable interaction and explicitly open the effective account's
+login Keychain. Only item absence permits creation; a concurrent creator is not
+overwritten. Activation and retirement still use ADR-011's private pipes and slot fence.
+
+The one signed executable is at `Contents/Resources/service/bin/keychain-helper`.
+The store's staged helper entry is a relative link to that file. The window's
+`connection_info` and maintenance readiness probe validate the contained helper
+and read only its fixed bearer over a bounded private pipe. The Terminal script
+uses the same fixed operation. The WebView has no generic helper command, managed
+credential access or persistent bearer storage; another native program running as
+the owner can still invoke the helper.
+
+A matching valid earlier app supplies the exact signed helper bytes, even if a newer
+compiler or SDK has already produced different bytes in staging. Packaging skips
+re-signing those bytes and compares the CodeDirectory hash in the mounted image
+before publication. The generation number and append-only source digest ledger live
+in `tools/mac/`; PR verification compares that ledger against main. A different helper
+policy, source or signing identity requires a fresh generation. An unverified or
+incompatible earlier app stops packaging with a credential reset warning.
+`--accept-credential-reset` allows a new helper only with a later known generation;
+if the earlier generation is unknown, `--unused-helper-generation` must match the
+checked-in generation that the owner declares unused. Do not fall back to or delete
+old items to simulate continuity.
+
+Only the workflow's existing disposable signing job may run `smoke-keychain.mjs`.
+It compiles probes with its throwaway file embedded, exercises two window builds and
+checks ACLs, and mounts a tiny fabricated image for exact-helper continuity. It
+reports any negative ACL case the throwaway file did not enforce as an evidence gap.
+Actual login-Keychain behavior is a spare-account check, not simulated by private
+`HOME`. Never run the signing script or host packaging probe for #228 in this workspace.
 
 ## Manual replacement
 
@@ -179,9 +232,11 @@ doesn't resume or register the held service.
 "/Applications/Accomplice.app/Contents/MacOS/accomplice-mac" background-service start-after-replacement
 ```
 
-The command checks the existing enabled registration. It releases the hold, requests a
-non-forcing start, and waits for authenticated readiness. A timeout after release doesn't
-mean the service stopped. The open app notices when the hold clears and reconnects.
+The command checks preparation and development conflict while held. If unregistered
+it registers and rechecks before releasing the hold; failure or pending approval
+leaves the hold in place. Enabled registration permits release, non-forcing start,
+and an authenticated readiness wait. A start failure after release does not restore
+the hold. The open app notices when the hold clears and reconnects.
 
 ## Remove or restore
 
@@ -201,9 +256,9 @@ after an incomplete setup. Keychain and Login Items approvals are separate.
 Optional data deletion: after confirmed removal, quit and delete the app. In Finder
 remove `~/Library/Application Support/Accomplice/` (database, model, and off intent)
 and `~/Library/Logs/Accomplice/` if you no longer need them. In Keychain Access delete
-only the retained Accomplice items in `com.accomplice.service` and
-`com.accomplice.service.slots`. Deleting Application Support alone resets the local
-removal choice; do not do it with an app you want to remain off.
+only the retained installed Accomplice items with the generation-scoped
+`com.accomplice.service.installed.v` prefix, not development items. Deleting
+Application Support alone resets the local removal choice.
 
 ## Acceptance still required
 

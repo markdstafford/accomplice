@@ -1,6 +1,9 @@
 import {
   chmodSync,
   cpSync,
+  existsSync,
+  readdirSync,
+  unlinkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -298,7 +301,10 @@ test('interruption preserves a verified backup and preparation resumes under the
   const record = join(account, 'browse-routing-preparation/verified.json');
   const original = readFileSync(record, 'utf8');
   await prepareBrowseRouting({ accountHome: home });
-  expect(readFileSync(record, 'utf8')).toBe(original);
+  expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual({
+    ...JSON.parse(original),
+    finished: true,
+  });
   expect(installedBrowseAllowed(account, path)).toBe(true);
 });
 
@@ -472,4 +478,245 @@ test('publication position and same-position permission have separate read fence
   } finally {
     db.close();
   }
+});
+
+const oldTarget = { targetSchema: 46 };
+const preparationFolder = 'browse-routing-preparation';
+
+async function firstUpdate() {
+  const fixture = legacyStore(45);
+  const { home, account, path, hold } = fixture;
+  hold();
+  await prepareBrowseRouting({ accountHome: home, fixture: oldTarget });
+  // Committed protected rows written in normal use of A, before stopping for B.
+  const db = new ApplicationDatabase(path);
+  try {
+    db.transaction(({ db }) => {
+      db.run(sql`UPDATE lifecycle_rows SET topology = 9 WHERE address = 'row'`);
+      db.run(
+        sql`UPDATE view_read_fence SET revision = revision + 1 WHERE id = 1`,
+      );
+    });
+  } finally {
+    db.close();
+  }
+  const current = join(account, preparationFolder);
+  return {
+    ...fixture,
+    current,
+    previous: current + '.previous',
+    record: join(current, 'verified.json'),
+  };
+}
+
+function protectedState(path: string) {
+  const db = new ApplicationDatabase(path, Date.now, { readonly: true });
+  try {
+    const { index } = db.assertCompatibleSchema(45, 46);
+    return {
+      index,
+      row: db.readCommitted((db) =>
+        db.get(sql`SELECT * FROM lifecycle_rows WHERE address = 'row'`),
+      ),
+      fence: db.readCommitted(readViewReadFence),
+      certified: db.readCommitted(browseRoutingCertified),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+test('consecutive updates preserve the latest held basis and the earlier build can prepare again', async () => {
+  const { home, account, path, current, previous, record } =
+    await firstUpdate();
+  const a = readFileSync(record, 'utf8');
+  const preB = protectedState(path);
+  await prepareBrowseRouting({ accountHome: home });
+  const b = readFileSync(record, 'utf8');
+  expect(JSON.parse(b)).toMatchObject({ finished: true });
+  expect(b).not.toBe(a);
+  expect(existsSync(previous)).toBe(false);
+  expect(protectedState(path).index).toBe(47);
+  const abort = new AbortController();
+  await expect(
+    restoreBrowseRoutingBackup({
+      accountHome: home,
+      signal: abort.signal,
+      report(progress) {
+        if ('phase' in progress && progress.phase === 'restore-before-swap')
+          abort.abort();
+      },
+    }),
+  ).rejects.toThrow('interrupted');
+  expect(protectedState(path).index).toBe(47);
+  expect(readFileSync(record, 'utf8')).toBe(b);
+
+  await restoreBrowseRoutingBackup({ accountHome: home });
+  expect(protectedState(path)).toEqual(preB);
+  expect(
+    readdirSync(current).some((name) => name.startsWith('failed-store-')),
+  ).toBe(true);
+  expect(existsSync(join(account, 'browse-preparation.json'))).toBe(true);
+  await prepareBrowseRouting({ accountHome: home, fixture: oldTarget });
+  expect(protectedState(path)).toEqual(preB);
+  expect(existsSync(join(account, 'browse-preparation.json'))).toBe(false);
+  expect(readFileSync(record, 'utf8')).toBe(b);
+  await prepareBrowseRouting({ accountHome: home });
+  expect(protectedState(path).index).toBe(47);
+  expect(
+    readdirSync(current).some((name) => name.startsWith('failed-store-')),
+  ).toBe(false);
+});
+
+test.each([
+  'before-rotation',
+  'rotated',
+  'published',
+  'routing',
+  'certified-before-finish',
+])('B safely retries after a fault at %s', async (phase) => {
+  const { home, account, path, record, previous } = await firstUpdate();
+  const first = readFileSync(record, 'utf8');
+  const before = protectedState(path);
+  const abort = new AbortController();
+  await expect(
+    prepareBrowseRouting({
+      accountHome: home,
+      signal: abort.signal,
+      report(progress) {
+        if ('phase' in progress && progress.phase === phase) abort.abort();
+      },
+    }),
+  ).rejects.toThrow('interrupted');
+  expect(existsSync(join(account, 'browse-preparation.json'))).toBe(true);
+  if (
+    phase === 'before-rotation' ||
+    phase === 'rotated' ||
+    phase === 'published'
+  )
+    expect(protectedState(path)).toEqual(before);
+  if (phase === 'rotated') {
+    expect(existsSync(record)).toBe(false);
+    expect(readFileSync(join(previous, 'verified.json'), 'utf8')).toBe(first);
+    await expect(
+      restoreBrowseRoutingBackup({ accountHome: home }),
+    ).rejects.toThrow('current_backup_missing');
+    await prepareBrowseRouting({ accountHome: home, fixture: oldTarget });
+    expect(existsSync(join(account, 'browse-preparation.json'))).toBe(false);
+    expect(protectedState(path)).toEqual(before);
+  }
+  const partial =
+    existsSync(record) && JSON.parse(readFileSync(record, 'utf8'));
+  await prepareBrowseRouting({ accountHome: home });
+  const finished = JSON.parse(readFileSync(record, 'utf8'));
+  expect(protectedState(path)).toEqual({ ...before, index: 47 });
+  expect(finished.finished).toBe(true);
+  if (partial && !partial.finished)
+    expect(finished).toEqual({ ...partial, finished: true });
+  expect(existsSync(previous)).toBe(false);
+  expect(existsSync(join(account, 'browse-preparation.json'))).toBe(false);
+});
+
+test.each([true, false])(
+  'interrupted B restores and can retry (A prepared first: %s)',
+  async (useA) => {
+    const { home, path, record } = await firstUpdate();
+    const before = protectedState(path);
+    const abort = new AbortController();
+    await expect(
+      prepareBrowseRouting({
+        accountHome: home,
+        signal: abort.signal,
+        report(progress) {
+          if (
+            'phase' in progress &&
+            progress.phase === 'certified-before-finish'
+          )
+            abort.abort();
+        },
+      }),
+    ).rejects.toThrow('interrupted');
+    const interrupted = JSON.parse(readFileSync(record, 'utf8'));
+    expect(interrupted.finished).toBe(false);
+    await restoreBrowseRoutingBackup({ accountHome: home });
+    expect(protectedState(path)).toEqual(before);
+    if (useA) {
+      await prepareBrowseRouting({ accountHome: home, fixture: oldTarget });
+      expect(protectedState(path)).toEqual(before);
+      expect(JSON.parse(readFileSync(record, 'utf8')).finished).toBe(true);
+    }
+    await prepareBrowseRouting({ accountHome: home });
+    expect(protectedState(path)).toEqual({ ...before, index: 47 });
+    expect(JSON.parse(readFileSync(record, 'utf8'))).toMatchObject({
+      ...interrupted,
+      finished: true,
+    });
+  },
+);
+
+test('low free space does not rotate the only verified pair', async () => {
+  const { home, path, record, previous } = await firstUpdate();
+  const a = readFileSync(record, 'utf8');
+  const before = protectedState(path);
+  await expect(
+    prepareBrowseRouting({ accountHome: home, fixture: { availableBytes: 0 } }),
+  ).rejects.toThrow('insufficient_space');
+  expect(protectedState(path)).toEqual(before);
+  expect(readFileSync(record, 'utf8')).toBe(a);
+  expect(existsSync(previous)).toBe(false);
+});
+
+test('an interrupted live replay retains its cursor and verified backup', async () => {
+  const { home, account, path, hold } = legacyStore();
+  hold();
+  const abort = new AbortController();
+  await expect(
+    prepareBrowseRouting({
+      accountHome: home,
+      fixture: {},
+      signal: abort.signal,
+      report(progress) {
+        if ('phase' in progress && progress.phase === 'routing-batch')
+          abort.abort();
+      },
+    }),
+  ).rejects.toThrow('interrupted');
+  const record = join(account, preparationFolder, 'verified.json');
+  const before = JSON.parse(readFileSync(record, 'utf8'));
+  expect(before.finished).toBe(false);
+  const db = new ApplicationDatabase(path);
+  try {
+    expect(db.readCommitted(browseCoverage)?.pending).not.toBeNull();
+  } finally {
+    db.close();
+  }
+  await prepareBrowseRouting({ accountHome: home });
+  expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual({
+    ...before,
+    finished: true,
+  });
+  expect(installedBrowseAllowed(account, path)).toBe(true);
+});
+
+test('a damaged current pair does not prune the aside or mutate the database', async () => {
+  const { home, current, previous, path, record } = await firstUpdate();
+  const before = protectedState(path);
+  const abort = new AbortController();
+  await expect(
+    prepareBrowseRouting({
+      accountHome: home,
+      signal: abort.signal,
+      report(progress) {
+        if ('phase' in progress && progress.phase === 'published')
+          abort.abort();
+      },
+    }),
+  ).rejects.toThrow('interrupted');
+  expect(existsSync(previous)).toBe(true);
+  const old = readFileSync(join(previous, 'verified.json'), 'utf8');
+  unlinkSync(join(current, 'backup.sqlite'));
+  await expect(prepareBrowseRouting({ accountHome: home })).rejects.toThrow();
+  expect(existsSync(record)).toBe(true);
+  expect(readFileSync(join(previous, 'verified.json'), 'utf8')).toBe(old);
+  expect(protectedState(path)).toEqual(before);
 });

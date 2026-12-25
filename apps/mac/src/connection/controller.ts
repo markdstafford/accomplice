@@ -6,11 +6,12 @@ import { ApiError, createClient, TransportError } from '@accomplice/sdk';
 import type { LiveView, Session } from '../live/use-live-view.js';
 import { AttentionActions } from '../live/attention-actions.js';
 import { bounded, Deadline, delay, paintStarting, wait } from './async.js';
-import type {
-  BackgroundStatus,
-  ConnectionInfo,
-  NativeClient,
-  PowerEvent,
+import {
+  registrationFailureMessage,
+  type BackgroundStatus,
+  type ConnectionInfo,
+  type NativeClient,
+  type PowerEvent,
 } from './native.js';
 import { State } from './state.js';
 
@@ -338,16 +339,18 @@ export class ConnectionController {
         error === 'keychain-unavailable'
           ? !this.#background || this.#background === 'development'
             ? 'Allow Accomplice to read its local access item in Keychain, then retry.'
-            : 'Unlock your login Keychain or allow access to the local access item, then retry.'
-          : error === 'registration-failed'
-            ? 'Could not register the background service. Check Login Items, then retry.'
-            : error === 'invalid-background-intent'
-              ? 'The background service record is invalid or inaccessible. It was not changed.'
-              : error === 'dev-agent-present'
-                ? 'Stop the Accomplice development agent before using the installed app.'
-                : error === 'invalid-account'
-                  ? 'Open Accomplice in your own macOS login session.'
-                  : undefined,
+            : 'Unlock your login Keychain, then retry.'
+          : error === 'invalid-credential'
+            ? 'The local access password is invalid. Retry to check it again.'
+            : error === 'registration-failed'
+              ? registrationFailureMessage
+              : error === 'invalid-background-intent'
+                ? 'The background service record is invalid or inaccessible. It was not changed.'
+                : error === 'dev-agent-present'
+                  ? 'Stop the Accomplice development agent before using the installed app.'
+                  : error === 'invalid-account'
+                    ? 'Open Accomplice in your own macOS login session.'
+                    : undefined,
       );
     }
   }

@@ -1926,6 +1926,240 @@ test('matching Team inspection allows one real trial without a manual Resume', a
   await server.stop();
 }, 30_000);
 
+test.each([false, true])(
+  'moving the only Team task to API preserves its late retry slot (owner hold: %s)',
+  async (ownerHold) => {
+    seedTeamSource();
+    const server = await launch(undefined, false, false, undefined, true);
+    const { client } = server;
+    const { attest, scope } = await configureTeam(server, 'included');
+    const api = await client.updateAiProfile({
+      params: { id: 'stronger' },
+      body: {
+        name: 'Synthetic API summary',
+        kind: 'language',
+        model: 'claude-sonnet-4-6',
+        settings: {},
+        expectedRevisionId: 'stronger:1',
+        target: { kind: 'remote', endpointId: 'anthropic-default' },
+      },
+    });
+    await connect(client, providerKey);
+    await server.state({ mode: 'ambiguous' });
+    const { address } = await postTeamMessage(server);
+    await client.updateAiSubscription({
+      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+    });
+    const hour = 3_600_000;
+    const saved = () =>
+      db((reader) =>
+        reader
+          .prepare<
+            [],
+            {
+              job_id: number;
+              destination: string;
+              phase: number;
+              sent_at: number;
+              due_at: number;
+              state: string;
+              jobState: string;
+              blocked_reason: string | null;
+            }
+          >(
+            `SELECT r.job_id, r.destination, r.phase, r.sent_at, r.due_at, r.state,
+            j.state AS jobState, j.blocked_reason
+          FROM ai_check_retry r JOIN jobs j ON j.id = r.job_id
+          WHERE r.check_kind = 'summary'`,
+          )
+          .get(),
+      );
+    const slot = await waitFor(
+      async () => {
+        await server.state({ advance: 5000 });
+        const row = saved();
+        return row?.phase === 2 && row.jobState === 'blocked' ? row : undefined;
+      },
+      {
+        description: 'Team prompt retry settled',
+        deadlineMs: 5000,
+        intervalMs: 25,
+      },
+    );
+    expect(slot.due_at - slot.sent_at).toBe(hour);
+    let before = slot;
+    for (const phase of [3, 4, 5, 6]) {
+      await server.state({ advance: before.due_at - before.sent_at + 5000 });
+      before = await waitFor(
+        () => {
+          const row = saved();
+          return row?.phase === phase && row.jobState === 'blocked'
+            ? row
+            : undefined;
+        },
+        {
+          description: `Team retry phase ${phase}`,
+          deadlineMs: 5000,
+          intervalMs: 25,
+        },
+      );
+    }
+    expect(before).toMatchObject({
+      state: 'waiting',
+      destination: 'subscription:claude-team',
+      blocked_reason: expect.stringMatching(/^ai-failed-input:/),
+    });
+    expect(before.due_at - before.sent_at).toBe(16 * hour);
+    if (ownerHold) {
+      const current = await client.getAiSubscription({});
+      const denied = await client.updateAiSubscription({
+        body: {
+          action: 'attest',
+          binding: scope.binding,
+          expectedVersion: current.version,
+          policy: {
+            permissionSource: 'workspace-admin',
+            permissionObservedAt: Date.now(),
+            source: 'workspace-admin',
+            observedAt: Date.now(),
+            permission: false,
+            allowance: 'available',
+            extraUsage: 'disabled',
+            usesCredits: false,
+          },
+        },
+      });
+      expect(denied.pause?.reason).toBe('permission');
+      expect(await client.listAiIncompleteChecks({ query: {} })).toMatchObject({
+        items: [
+          { check: 'summary', condition: 'team-review', retryAtMs: null },
+        ],
+      });
+    }
+
+    await server.state({ mode: 'fail-once' });
+    const route = await client.updateAiRoute({
+      params: { task: 'conversation-summary' },
+      body: {
+        profileId: api.id,
+        expectedVersion: scope.selections[0]!.routeVersion,
+      },
+    });
+    const team = await client.getAiSubscription({});
+    expect(team.enabled).toEqual([]);
+    expect(team.pause?.reason ?? null).toBe(ownerHold ? 'permission' : null);
+    expect(await client.listAiIncompleteChecks({ query: {} })).toMatchObject({
+      items: [
+        {
+          check: 'summary',
+          condition: 'dated',
+          retryAtMs: before.due_at,
+          team: false,
+        },
+      ],
+    });
+    expect(saved()).toMatchObject({
+      job_id: before.job_id,
+      phase: 6,
+      due_at: before.due_at,
+      destination: 'anthropic-default',
+    });
+    const wire = async () => {
+      const state = await server.state();
+      return {
+        api: state.calls.filter(({ model }) => model).map(({ model }) => model),
+        team: state.teamCalls.length,
+      };
+    };
+    await server.state({ advance: 15 * hour });
+    expect(await wire()).toEqual({ api: [], team: 6 });
+
+    await server.state({ advance: hour + 5000 });
+    const continued = await waitFor(
+      () => {
+        const row = saved();
+        return row?.jobState === 'pending' && row.job_id !== before.job_id
+          ? row
+          : undefined;
+      },
+      {
+        description: 'retry now belongs to the API continuation',
+        deadlineMs: 5000,
+        intervalMs: 25,
+      },
+    );
+    expect(continued).toMatchObject({
+      phase: 6,
+      due_at: before.due_at,
+      state: 'released',
+    });
+    expect(
+      db((reader) =>
+        reader
+          .prepare('SELECT state FROM jobs WHERE id = ?')
+          .pluck()
+          .get(before.job_id),
+      ),
+    ).toBe('done');
+    await server.state({ advance: 60_000 }); // Normal summary-job debounce.
+    const after = await waitFor(
+      () => {
+        const row = saved();
+        return row && row.job_id !== before.job_id && row.jobState === 'blocked'
+          ? row
+          : undefined;
+      },
+      {
+        description: 'API continuation settled its first unanswered send',
+        deadlineMs: 5000,
+        intervalMs: 25,
+      },
+    );
+    expect(after).toMatchObject({
+      phase: 6,
+      state: 'waiting',
+      destination: 'anthropic-default',
+    });
+    expect(after.sent_at).toBeGreaterThanOrEqual(before.due_at);
+    expect(after.due_at - after.sent_at).toBe(24 * hour);
+    expect(await wire()).toEqual({ api: ['claude-sonnet-4-6'], team: 6 });
+
+    await server.state({ mode: 'route-summary', advance: 24 * hour + 5000 });
+    await vi.waitFor(
+      async () => {
+        expect(await server.conversationRead(address)).toMatchObject({
+          row: {
+            properties: {
+              summary: { state: 'set', value: 'Synthetic API summary.' },
+            },
+          },
+        });
+      },
+      { timeout: 5000, interval: 25 },
+    );
+    expect(await wire()).toEqual({
+      api: Array(3).fill('claude-sonnet-4-6'),
+      team: 6,
+    });
+    expect(
+      db((reader) =>
+        reader
+          .prepare(
+            `SELECT attempt_kind AS kind, count(*) AS n
+        FROM ai_usage WHERE profile_revision_id = ? GROUP BY attempt_kind ORDER BY attempt_kind`,
+          )
+          .all(route.revisionId),
+      ),
+    ).toEqual([
+      { kind: 'job', n: 2 },
+      { kind: 'probe', n: 1 },
+    ]);
+    expect(saved()).toBeUndefined();
+    await server.stop();
+  },
+  40_000,
+);
+
 test.each([
   ['invalid', 'schema-mismatch', 2],
   ['refused', 'refusal', 1],

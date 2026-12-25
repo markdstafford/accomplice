@@ -268,8 +268,32 @@ export class AiRuntime {
     replacement?: Revision,
     routeOnly = false,
   ) {
+    const target =
+      routeOnly &&
+      replacement?.target.kind === 'remote' &&
+      dispatchTarget(tx.db, replacement);
+    const runtime =
+      target && target.kind === 'remote'
+        ? activeRuntime(tx.db, target)
+        : undefined;
     const pinned = replacement
-      ? this.retries.changeRoute(tx, task, retiredRevision, routeOnly)
+      ? this.retries.changeRoute(
+          tx,
+          task,
+          retiredRevision,
+          routeOnly,
+          routeOnly && replacement.target.kind === 'remote'
+            ? {
+                revision: replacement.id,
+                destination: replacement.target.endpointId,
+                binding:
+                  target && target.kind === 'remote'
+                    ? bindingOf(target, runtime)
+                    : replacement.id,
+                generation: runtime?.generation ?? 0,
+              }
+            : undefined,
+        )
       : undefined;
     const stopped = tx.db
       .select({ logicalKey: aiInputBudgets.logicalKey })

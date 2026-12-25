@@ -686,6 +686,8 @@ async function start({
     }));
     dispatch.runtime.retries.rebindReply = (tx, key, jobId) =>
       asks.rebindInterruptedReply(tx, key, jobId);
+    dispatch.runtime.retries.transferReply = (tx, key, oldJobId, newJobId) =>
+      asks.transferReplyCarrier(tx, key, oldJobId, newJobId);
     dispatch.runtime.retries.releaseReply = (tx, key, jobId) =>
       asks.releaseInterruptedReply(tx, key, jobId);
     const topics = (personalTopics = new Topics(db, properties, jobs, {

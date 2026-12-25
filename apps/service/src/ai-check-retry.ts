@@ -45,6 +45,10 @@ function carrier(db: ReadDatabase, id: number) {
 }
 export type RetryReason = NonNullable<Row['reason']>;
 type Basis = { logicalKey: string; id: string; input?: string };
+type RouteDestination = Pick<
+  Row,
+  'revision' | 'destination' | 'binding' | 'generation'
+>;
 
 // Named aliases for status/retention reads; the primary-key join is always
 // r.job_id = j.id. Never read a historical Jobs payload.
@@ -87,6 +91,12 @@ export class AiCheckRetries {
     key: string,
     retiredJob: number,
   ) => number | undefined;
+  transferReply?: (
+    tx: DatabaseTransaction,
+    key: string,
+    oldJobId: number,
+    newJobId: number,
+  ) => void;
   releaseReply?: (tx: DatabaseTransaction, key: string, job: number) => void;
   teamTrialInterrupted?: (tx: DatabaseTransaction) => void;
   rebindProducer?: (
@@ -495,6 +505,7 @@ export class AiCheckRetries {
     task: Task,
     previousRevision: string,
     routeOnly: boolean,
+    replacement?: RouteDestination,
   ) {
     const rows = tx.db
       .select()
@@ -508,6 +519,33 @@ export class AiCheckRetries {
       .all();
     const pinned = new Set<string>();
     for (const row of rows) {
+      if (
+        routeOnly &&
+        replacement &&
+        row.destination === teamDestination &&
+        (row.state === 'waiting' || row.state === 'released')
+      ) {
+        // Team's grant no longer covers this task. Keep the deadline and
+        // phase, but take a new place in the API endpoint's recovery batch.
+        this.#save(tx, {
+          ...row,
+          ...replacement,
+          state: 'waiting',
+          batch: false,
+          diagnostic: null,
+          reason:
+            row.reason === 'team-review' ||
+            row.reason === 'team-permission' ||
+            row.reason === 'session'
+              ? 'connection'
+              : row.reason,
+          changedAt: this.now(),
+        });
+        this.wake(tx, row.destination);
+        this.wake(tx, replacement.destination);
+        pinned.add(row.logicalKey);
+        continue;
+      }
       if (row.state === 'sending' || (routeOnly && row.state !== 'stopped')) {
         // A continuing carrier owns its pin. The replacement route may only
         // be selected after a guarded withdrawal or producer rebind.
@@ -526,6 +564,45 @@ export class AiCheckRetries {
       }
     }
     return pinned;
+  }
+
+  continueRoute(
+    tx: DatabaseTransaction,
+    job: CallRequest['job'],
+    payload: unknown,
+  ) {
+    const row = this.#row(tx.db, logicalKeyFor(job.key));
+    if (
+      row?.jobId !== job.id ||
+      row.trigger !== job.lastTriggerSeq ||
+      row.destination === teamDestination ||
+      (row.state !== 'waiting' && row.state !== 'released')
+    )
+      return false;
+    const prior = tx.db.get<{ type: string; priority: number }>(sql`
+      SELECT type, base_priority AS priority FROM jobs WHERE id = ${job.id}
+    `);
+    if (!prior) return false;
+    // Keep any newer handler's payload and park. Otherwise enqueue from the
+    // current guarded capture, never from the old job's stored payload.
+    const waiting = tx.db.get<Pick<Carrier, 'id' | 'trigger'>>(sql`
+      SELECT id, last_trigger_seq AS trigger FROM jobs
+      WHERE key = ${job.key} AND execution_mode = 'handler' AND state IN ('pending', 'blocked')
+    `);
+    const next =
+      waiting ??
+      carrier(
+        tx.db,
+        this.jobs.enqueue(tx, {
+          ...prior,
+          key: job.key,
+          payload,
+        }),
+      )!;
+    this.transferReply?.(tx, job.key, job.id, next.id);
+    this.#save(tx, { ...row, jobId: next.id, trigger: next.trigger });
+    this.wake(tx, row.destination);
+    return true;
   }
 
   stoppedCarrier(db: ReadDatabase, key: string, jobId: number) {

@@ -20,6 +20,10 @@ lease, claim limit, priority, or defer policy.
 - Record authorized execution before admission. Ordinary Jobs exhaustion stops that
   basis; it does not reissue or erase an admitted lease interruption. Completion
   and retirement of the carrier hide its row while bounded cleanup runs.
+- Moving a task off Team moves its waiting slot to the API endpoint without
+  moving the deadline. The old Team pin stays in history. The guarded route
+  continuation takes over the slot and any reply owner in the same commit
+  that finishes the old carrier, so retention never sees the slot as finished.
 
 **Constraints:** Never write a property just to advance a deadline or a batch. Incomplete status
 projects current conversation, source and place proof; omit ownerless work whose complete proof

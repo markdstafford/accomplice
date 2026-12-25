@@ -1080,7 +1080,7 @@ export class AiJobs {
           );
         })
       )
-        return this.#refreshSelection(ctx, guards, payload);
+        return this.#refreshSelection(ctx, guards, payload, true);
       const basis = callBasis(
         ctx.job,
         task,
@@ -1767,8 +1767,21 @@ export class AiJobs {
     // rather than deferring an old target or pin by the clock.
     return this.#refreshSelection(ctx, guards, payload);
   }
-  #refreshSelection(ctx: JobContext, guards: DomainGuards, payload: unknown) {
-    ctx.commitIfCurrent(guards, () => continueWith(payload));
+  #refreshSelection(
+    ctx: JobContext,
+    guards: DomainGuards,
+    payload: unknown,
+    teamRouteChanged = false,
+  ) {
+    ctx.commitIfCurrent(guards, (tx, { stale }) => {
+      if (
+        teamRouteChanged &&
+        !stale &&
+        this.dispatch.runtime.retries.continueRoute(tx, ctx.job, payload)
+      )
+        return;
+      return continueWith(payload);
+    });
     return { kind: 'finished' } as const;
   }
   #finishRestricted(ctx: JobContext, guards: DomainGuards): boolean {

@@ -529,6 +529,26 @@ export class Attention {
       this.#releaseChecking(tx, owner);
   }
 
+  transferReplyCarrier(
+    tx: DatabaseTransaction,
+    key: string,
+    oldJobId: number,
+    newJobId: number,
+  ) {
+    if (!key.startsWith(check + ':')) return;
+    const owner = this.#ownerForJob(
+      tx.db,
+      key.slice(check.length + 1),
+      oldJobId,
+    );
+    if (!owner) return;
+    tx.db
+      .update(states)
+      .set({ triggerJobId: newJobId })
+      .where(stateKey(owner.viewerId, owner.address))
+      .run();
+  }
+
   rebindInterruptedReply(tx: DatabaseTransaction, key: string, jobId: number) {
     if (!key.startsWith(check + ':')) return;
     const address = key.slice(check.length + 1);

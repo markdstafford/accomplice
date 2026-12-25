@@ -79,6 +79,11 @@
   (Asks, Attention, Grouping, Embeddings, Topics, Generated Properties or Lifecycle)
   to enqueue from current records. The new carrier inherits the slot and its
   trigger fence, not the terminal Jobs payload.
+  A Team-to-API route change moves the waiting slot to the new endpoint before
+  the deadline, so Team permission and availability no longer gate it. At
+  release the pinned Team carrier attaches the slot to the guarded continuation
+  before finishing. The continuation checks the captured input before using
+  the saved phase; a different input starts its own schedule.
 - A deferred destination wait never takes capacity. API and Team opt in to
   grant-started guards, with shorter pre-grant waits when the handler has less
   headroom. The reply coordinator releases the AI marker on block or defer,

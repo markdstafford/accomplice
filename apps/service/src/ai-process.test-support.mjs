@@ -178,7 +178,9 @@ process.once('message', async (init) => {
         ? JSON.stringify({ same: key })
         : mode === 'invalid' || mode === 'invalid-once'
           ? '{"same":"not boolean"}'
-          : '{"same":true}';
+          : mode === 'route-summary'
+            ? '{"summary":"Synthetic API summary."}'
+            : '{"same":true}';
     const prompt = data?.messages?.find(({ role }) => role === 'user')?.content;
     const output =
       mode === 'split-remote' &&

@@ -7,9 +7,9 @@ specced_by: autocatalyst
 ---
 # Enhancement: Retry or show every AI check that stops
 
-**Scope: M, including Claude Team recovery and retiring ADR-016.** Keep Jobs queue order, attempt limits and expiry policy. The AI retry record outlives an exhausted Jobs row; a producer can attach one guarded successor at the saved slot. Release recovery work two checks at a time. Use existing `defer` when capacity is unavailable. If post-#213 code requires broader Jobs changes, bring the specific gap back to the owner before building.
+**Scope: M, including Claude Team recovery and retiring ADR-016.** Keep Jobs queue order, attempt limits and expiry policy. The AI retry record outlives an exhausted Jobs row; a producer can attach one guarded successor at the saved slot. Release recovery work two checks at a time. Use existing `defer` when capacity is unavailable. If the code requires broader Jobs changes, bring the specific gap back to the owner before building.
 
-Build after #213 merges. Recheck producer ownership, access, publication and migration assumptions on that main before selecting a migration number. Land before the full AI-enabled import. Stop for the owner's decision if this requires a general job system, #108 spending limits or cost display, or changing how much conversation material is sent, including the Team context envelope. Do not re-drive #86 upgrade holds, change Done or list ordering, or work on Browse backup restore. Isolated AI save failures recover without restart while Jobs bookkeeping can proceed. A database-wide failure that takes down the worker uses the existing restart path.
+#213 merged as `70bc6c0`, and this branch includes it. It changed no AI, Jobs or Attention production code and added no migration, so the next number is 0047. Its property change still notifies observers of `asksChecking`; it only drops the change-log notice for reference values whose IDs and access are unchanged. Keep its rule that view replay stays within 25 ms: a retry deadline, step or batch change writes no property value and invalidates no view. Land before the full AI-enabled import. Stop for the owner's decision if this requires a general job system, #108 spending limits or cost display, or changing how much conversation material is sent, including the Team context envelope. Do not re-drive #86 upgrade holds, change Done or list ordering, or work on Browse backup restore. Isolated AI save failures recover without restart while Jobs bookkeeping can proceed. A database-wide failure that takes down the worker uses the existing restart path.
 
 **Settings copy exceptions:** For a lost lease while Accomplice is still running, use “This check stopped before the answer arrived.” For Team input over the context envelope, use “Accomplice will try again when this conversation or the AI profile changes.” instead of suggesting a longer Team profile. If there is no editable output limit, use “To check it, choose a profile that allows longer answers.” Once local writes recover and provider recovery is pending, use “Accomplice couldn't save the answer. Accomplice will try again when the AI provider is available.” rather than saying the app is still trying to save.
 
@@ -133,7 +133,7 @@ In existing notice locations use “Accomplice paused AI checks because it could
 
 #### Baseline and invariants
 
-At code baseline `b50ce93`, `reserve` increments the budget before send and `knownFree` releases only listed HTTP statuses. Network errors, 5xx, timeouts and interruptions can exhaust the basis without a wake. Dispatch sets `#unsettled` on failed settlement without local recovery. `streakFull` shares endpoint pause and misses invalid/obsolete release wakes. Settings does not read stops. API SDKs use 15 seconds and no retries; embeddings have no immediate repair. Team's 180-second child deadline and 181-second parent wait are cut short by Jobs' 60-second destination timer, which includes queue and preparation. Team ambiguity and `pre-send` can close the generation and abort siblings. The subscription `check` action currently compares a missing session to the binding as if it were a mismatch, and can discard grant and authorization; startup runs that action for a restart pause. The owner measured a 41-second Team reply at 13,295 output tokens for 128 messages; the split cap is 16,384 tokens. API timing is unmeasured. Use no live provider calls for this work and do not port #93.
+At code baseline `70bc6c0`, `reserve` increments the budget before send and `knownFree` releases only listed HTTP statuses. Network errors, 5xx, timeouts and interruptions can exhaust the basis without a wake. Dispatch sets `#unsettled` on failed settlement without local recovery. `streakFull` shares endpoint pause and misses invalid/obsolete release wakes. Settings does not read stops. API SDKs use 15 seconds and no retries; embeddings have no immediate repair. Team's 180-second child deadline and 181-second parent wait are cut short by Jobs' 60-second destination timer, which includes queue and preparation. Team ambiguity and `pre-send` can close the generation and abort siblings. The subscription `check` action currently compares a missing session to the binding as if it were a mismatch, and can discard grant and authorization; startup runs that action for a restart pause. The owner measured a 41-second Team reply at 13,295 output tokens for 128 messages; the split cap is 16,384 tokens. API timing is unmeasured. Use no live provider calls for this work and do not port #93.
 
 Follow ADR-004, ADR-005, ADR-006 and ADR-009. The Team rules in this spec replace ADR-016. The writer owns admission, retry state and accounting; the broker owns credentials and network I/O. Do not hold a writer transaction or publication permit across I/O. Preserve recipe, route, account, permission, source, claim and publication fences. Only guarded publication changes accepted asks or Done. A valid empty finding is usable; failure is not “nothing found.”
 
@@ -289,24 +289,24 @@ Count fake Team sends in these cases:
 
 For hundreds of outage and coincident-deadline waits assert two released members, no more than two sends in flight, fresh work ahead of later batches, and no pause from release alone. Force a pre-grant timeout and grant race. Inject isolated AI save failure with working Jobs writes; observe blocked finalization, paused health and API probe or Team session-plus-real-check recovery without restart. Separately exercise worker-fatal write failure and file-backed startup recovery. A committed answer never repeats. Test bounded pages, authorized ownerless dates, both access-loss races and removal after successful or covering publication.
 
-Use focused unit and in-process tests and the deterministic migration seam. No sleeps, paid calls, slow shard additions, shard moves or longer CI budgets; shard 1 reached 556 of 600 seconds. Run `pnpm verify` after implementation and report unrun groups. No implementation checks ran during authoring. Small batches bound backlog delay at the cost of some catch-up throughput. Retrying indeterminate Team delivery can spend allowance again; it never grants charged-credit permission or permits duplicate publication.
+Use focused unit and in-process tests and the deterministic migration seam. No sleeps, paid calls, slow shard additions, shard moves or longer CI budgets. CI now runs eight integration shards, each limited to 600 seconds. Run `pnpm verify` after implementation and report unrun groups. No implementation checks ran during authoring. Small batches bound backlog delay at the cost of some catch-up throughput. Retrying indeterminate Team delivery can spend allowance again; it never grants charged-credit permission or permits duplicate publication.
 
 ## Task list
 
 *(Added by task decomposition stage. Planning only; does not authorize implementation.)*
 
 - [ ] **Story: Preserve AI checks and their next eligible attempt**
-  - [ ] **Task: Recheck main after #213**
+  - [ ] **Task: Confirm the merged baseline**
     - **Description**: Verify producer ownership, reply holds, terminal-cause lookup, Team admission, publication and migration seams. Escalate any need for wider Jobs changes.
     - **Acceptance criteria**:
-      - [ ] Build waits for #213 and does not change list ordering or choose a migration number before rechecking main.
+      - [ ] The branch contains `70bc6c0`, the migration uses the next free number, and list ordering does not change.
     - **Dependencies**: None
   - [ ] **Task: Classify outcomes and enforce provider deadlines**
     - **Description**: Add closed outcome evidence, grant-started guards and named API and Team deadlines; preserve Team context and earlier expiry.
     - **Acceptance criteria**:
       - [ ] API length and fallback-status classification works without retaining provider text, and probes stay short.
       - [ ] Fake Team results at 80 seconds publish; results past 90 follow no-answer recovery; earlier expiry fences the call and oversized input sends nothing.
-    - **Dependencies**: Recheck main after #213
+    - **Dependencies**: Confirm the merged baseline
   - [ ] **Task: Persist slots and rebind interrupted checks**
     - **Description**: Implement durable admission, timed parking and guarded producer rebind from committed lease-expiry evidence without changing Jobs attempt policy.
     - **Acceptance criteria**:
@@ -360,7 +360,7 @@ Use focused unit and in-process tests and the deterministic migration seam. No s
       - [ ] Outside this spec, no file mentions ADR-016 or links to it, and all relative links in the changed documents resolve.
       - [ ] ADR-006 contains the approved sentence word for word, and the agent decision describes scheduled unanswered sends and current permission checks.
       - [ ] No other human document changes, and no changed document cites an approval, feedback, message or run ID.
-    - **Dependencies**: Recheck main after #213
+    - **Dependencies**: Confirm the merged baseline
   - [ ] **Task: Record runtime decisions and verify release readiness**
     - **Description**: Update the AI wiki and code map, record runtime decisions, and verify before the full AI import.
     - **Acceptance criteria**:

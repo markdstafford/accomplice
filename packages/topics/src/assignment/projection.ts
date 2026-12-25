@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { TopicBasis, TopicDecision } from '@accomplice/contract';
 import {
   rowItemId,
@@ -7,11 +7,14 @@ import {
   conversationProjectedRows as projected,
   conversationProjectedMembers as members,
 } from '@accomplice/conversations';
-import { PropertyAccessError } from '@accomplice/properties';
+import {
+  PropertyAccessError,
+  readLastKnownMaterials,
+} from '@accomplice/properties';
 import { sourceMaterialPermissions } from '@accomplice/sources';
 import type { Properties } from '@accomplice/properties';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
-import type { TopicCatalog, Topic } from '../catalog.js';
+import { topicMaterial, type TopicCatalog, type Topic } from '../catalog.js';
 import {
   mappingProofs,
   mappingReader,
@@ -24,6 +27,7 @@ import {
   personalTopicChoiceMessages as scope,
   personalTopicPublished as published,
   personalTopicMappings as mappings,
+  personalTopics,
 } from '../schema/topics.js';
 import { saveBasis } from './storage.js';
 import { rowPageMembers, rowProof } from './rows.js';
@@ -400,130 +404,231 @@ export class Membership {
         .all();
       if (!rows.length) break;
       cursor = rows.at(-1)!.address;
-      const addresses = rows.map(({ address }) => address);
-      const byAddress = rowPageMembers(db, live, addresses);
-      const visible = new Map(
-        [...byAddress].map(([address, messages]) => [
-          address,
-          new Set(messages.map(({ id }) => id)),
-        ]),
-      );
-      const proofs = mappingInputs(byAddress);
-      const picked = db
-        .select({
-          address: members.address,
-          choice: choices,
-          message: scope.messageId,
-        })
-        .from(members)
-        .innerJoin(
-          scope,
-          and(eq(scope.viewer, viewer), eq(scope.messageId, members.messageId)),
-        )
-        .innerJoin(
-          choices,
-          and(eq(choices.viewer, scope.viewer), eq(choices.id, scope.choiceId)),
-        )
-        .where(
-          and(
-            eq(members.viewer, live.viewer),
-            inArray(members.address, addresses),
-            eq(choices.topicId, topic.topicId),
-          ),
-        )
-        .orderBy(desc(choices.order), scope.messageId)
-        .all();
-      const byRow = new Map<string, typeof picked>();
-      for (const entry of picked) {
-        if (!visible.get(entry.address)?.has(entry.message)) continue;
-        const group = byRow.get(entry.address) ?? [];
-        group.push(entry);
-        byRow.set(entry.address, group);
-      }
-      const models = new Map(
-        db
-          .select()
-          .from(bases)
-          .where(
-            and(
-              eq(bases.viewer, viewer),
-              eq(bases.topicId, topic.topicId),
-              inArray(bases.address, addresses),
-              eq(bases.originKey, 'model'),
-            ),
-          )
-          .all()
-          .map((model) => [model.address, model]),
-      );
-      const topology = rows.flatMap((row) => row.explanations.flat());
-      const material = this.p.lastKnownMaterials(db, [
-        ...topology.map((edge) => edge.materialRef),
-        ...[...proofs.values()].flatMap((items) =>
-          items.flatMap((input) => input.refs),
-        ),
-        ...[...models.values()].flatMap(({ support }) =>
-          support.map(({ materialRef }) => materialRef),
-        ),
-      ]);
-      const admit = lastKnownProofs(db, live.viewer, topology, material);
-      const modelAccess = sourceMaterialPermissions(
+      const byAddress = rowPageMembers(
         db,
         live,
-        [...models.values()].flatMap(({ support }) =>
-          support.map(({ materialRef }) => materialRef),
-        ),
+        rows.map(({ address }) => address),
       );
-      const grants = new Map<string, boolean>();
-      const accessible = (ref: string) => {
-        if (!grants.has(ref)) {
-          try {
-            material.capture(ref);
-            grants.set(ref, true);
-          } catch (error) {
-            if (!(error instanceof PropertyAccessError)) throw error;
-            grants.set(ref, false);
-          }
-        }
-        return grants.get(ref)!;
-      };
-      for (const row of rows) {
-        const messages = byAddress.get(row.address);
-        if (
-          !messages?.length ||
-          !row.explanations.every((bundle) => bundle.every(admit))
-        )
-          continue;
-        const available: TopicBasis[] = [];
-        choiceBases(byRow.get(row.address) ?? [], (_topicId, basis) =>
-          available.push(basis),
-        );
-        for (const input of proofs.get(row.address) ?? [])
-          if (input.refs.every(accessible)) available.push(input.basis);
-        const model = models.get(row.address);
-        if (
-          model?.born === row.born &&
-          model.basis.coveredMessageIds.every((id) =>
-            visible.get(row.address)?.has(id),
-          ) &&
-          model.support.every(
-            (edge) => material.current(edge) && modelAccess(edge.materialRef),
-          )
-        )
-          available.push(publicBasis(model.basis));
-        const decision = reduceBases(available);
-        if (!decision.belongs) continue;
-        const message = messages.find(
-          (m) => !m.deleted && !m.originalMissing && m.text?.trim(),
-        );
-        result.push({
-          address: row.address,
-          label: message?.text?.trim().slice(0, 100) ?? null,
-          decision: { topicId: topic.topicId, ...decision },
-        });
-        if (result.length === limit) break;
-      }
+      result.push(
+        ...assignedPage(
+          db,
+          viewer,
+          topic,
+          live,
+          rows,
+          byAddress,
+          mappingInputs,
+        ).slice(0, limit - result.length),
+      );
       if (rows.length < pageSize) break;
     }
     return result;
   }
+}
+
+function assignedPage(
+  db: ReadDatabase,
+  viewer: string,
+  topic: Topic,
+  live: SourceBinding,
+  rows: readonly (typeof projected.$inferSelect)[],
+  byAddress: ReturnType<typeof rowPageMembers>,
+  mappingInputs: ReturnType<typeof mappingReader>,
+) {
+  const result = [];
+  const addresses = rows.map(({ address }) => address);
+  const visible = new Map(
+    [...byAddress].map(([address, messages]) => [
+      address,
+      new Set(messages.map(({ id }) => id)),
+    ]),
+  );
+  const proofs = mappingInputs(byAddress);
+  const picked = db
+    .select({
+      address: members.address,
+      choice: choices,
+      message: scope.messageId,
+    })
+    .from(members)
+    .innerJoin(
+      scope,
+      and(eq(scope.viewer, viewer), eq(scope.messageId, members.messageId)),
+    )
+    .innerJoin(
+      choices,
+      and(eq(choices.viewer, scope.viewer), eq(choices.id, scope.choiceId)),
+    )
+    .where(
+      and(
+        eq(members.viewer, live.viewer),
+        inArray(members.address, addresses),
+        eq(choices.topicId, topic.topicId),
+      ),
+    )
+    .orderBy(desc(choices.order), scope.messageId)
+    .all();
+  const byRow = new Map<string, typeof picked>();
+  for (const entry of picked) {
+    if (!visible.get(entry.address)?.has(entry.message)) continue;
+    const group = byRow.get(entry.address) ?? [];
+    group.push(entry);
+    byRow.set(entry.address, group);
+  }
+  const models = new Map(
+    db
+      .select()
+      .from(bases)
+      .where(
+        and(
+          eq(bases.viewer, viewer),
+          eq(bases.topicId, topic.topicId),
+          inArray(bases.address, addresses),
+          eq(bases.originKey, 'model'),
+        ),
+      )
+      .all()
+      .map((model) => [model.address, model]),
+  );
+  const topology = rows.flatMap((row) => row.explanations.flat());
+  const material = readLastKnownMaterials(db, [
+    ...topology.map((edge) => edge.materialRef),
+    ...[...proofs.values()].flatMap((items) =>
+      items.flatMap((input) => input.refs),
+    ),
+    ...[...models.values()].flatMap(({ support }) =>
+      support.map(({ materialRef }) => materialRef),
+    ),
+  ]);
+  const admit = lastKnownProofs(db, live.viewer, topology, material);
+  const modelAccess = sourceMaterialPermissions(
+    db,
+    live,
+    [...models.values()].flatMap(({ support }) =>
+      support.map(({ materialRef }) => materialRef),
+    ),
+  );
+  const grants = new Map<string, boolean>();
+  const accessible = (ref: string) => {
+    if (!grants.has(ref)) {
+      try {
+        material.capture(ref);
+        grants.set(ref, true);
+      } catch (error) {
+        if (!(error instanceof PropertyAccessError)) throw error;
+        grants.set(ref, false);
+      }
+    }
+    return grants.get(ref)!;
+  };
+  for (const row of rows) {
+    const messages = byAddress.get(row.address);
+    if (
+      !messages?.some((message) => !message.deleted) ||
+      !row.explanations.every((bundle) => bundle.every(admit))
+    )
+      continue;
+    const available: TopicBasis[] = [];
+    choiceBases(byRow.get(row.address) ?? [], (_topicId, basis) =>
+      available.push(basis),
+    );
+    for (const input of proofs.get(row.address) ?? [])
+      if (input.refs.every(accessible)) available.push(input.basis);
+    const model = models.get(row.address);
+    if (
+      model?.born === row.born &&
+      model.basis.coveredMessageIds.every((id) =>
+        visible.get(row.address)?.has(id),
+      ) &&
+      model.support.every(
+        (edge) => material.current(edge) && modelAccess(edge.materialRef),
+      )
+    )
+      available.push(publicBasis(model.basis));
+    const decision = reduceBases(available);
+    if (!decision.belongs) continue;
+    result.push({
+      address: row.address,
+      decision: { topicId: topic.topicId, ...decision },
+    });
+  }
+  return result;
+}
+
+/** Current owner proof for the wire-only topic labels, not the published
+ * membership digest. No model or Properties writer runs in this read. */
+export function viewTopicNames(
+  db: ReadDatabase,
+  ids: readonly string[],
+  viewer = 'local',
+) {
+  const rows = db
+    .select()
+    .from(personalTopics)
+    .where(
+      and(
+        eq(personalTopics.viewer, viewer),
+        isNull(personalTopics.mergedInto),
+        inArray(personalTopics.topicId, ids),
+      ),
+    )
+    .all();
+  const materials = readLastKnownMaterials(
+    db,
+    rows.map(({ topicId }) => topicMaterial(topicId)),
+  );
+  return rows.flatMap(({ topicId, name }) => {
+    try {
+      materials.capture(topicMaterial(topicId));
+      return [{ id: topicId, name }];
+    } catch (error) {
+      if (!(error instanceof PropertyAccessError)) throw error;
+      return [];
+    }
+  });
+}
+
+export function viewTopicAssignments(
+  db: ReadDatabase,
+  live: SourceBinding,
+  addresses: readonly string[],
+  viewer = 'local',
+) {
+  const results = new Map<string, { itemKind: 'topic'; itemId: string }[]>();
+  const topics = db
+    .select()
+    .from(personalTopics)
+    .where(
+      and(eq(personalTopics.viewer, viewer), isNull(personalTopics.mergedInto)),
+    )
+    .orderBy(personalTopics.topicId)
+    .all();
+  if (!topics.length || !addresses.length) return results;
+  const rows = db
+    .select()
+    .from(projected)
+    .where(
+      and(
+        eq(projected.viewer, live.viewer),
+        inArray(projected.address, addresses),
+      ),
+    )
+    .all();
+  if (!rows.length) return results;
+  const byAddress = rowPageMembers(db, live, addresses);
+  for (const topic of topics)
+    for (const { address } of assignedPage(
+      db,
+      viewer,
+      topic,
+      live,
+      rows,
+      byAddress,
+      mappingReader(db, topic, live),
+    )) {
+      const refs = results.get(address) ?? [];
+      refs.push({ itemKind: 'topic', itemId: topic.topicId });
+      results.set(address, refs);
+    }
+  return results;
 }

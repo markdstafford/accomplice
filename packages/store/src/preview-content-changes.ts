@@ -3,6 +3,7 @@ import type { ApplicationDatabase } from './database.js';
 import type { ChangeRow } from './change-log.js';
 
 export const previewContentChange = 'preview-content-invalidated';
+export const previewWordingChange = 'preview-wording-invalidated';
 export const previewItemPurge = 'preview-item-purge';
 
 // TEMP triggers and tables never write the keys to the database or the log.
@@ -91,8 +92,11 @@ export function trackPreviewContentChanges(
   database: ApplicationDatabase,
   builtInViews: readonly string[],
   itemCoverage: (change: Omit<ChangeRow, 'committedAt'>) => readonly string[],
+  directNamePublication = false,
 ) {
   database.changeLog.registerKind(previewContentChange, {});
+  if (directNamePublication)
+    database.changeLog.registerKind(previewWordingChange, {});
   database.changeLog.registerKind(previewItemPurge, { coveredAt: 'id' });
   database.transaction(({ db }) => {
     db.run(
@@ -136,7 +140,15 @@ export function trackPreviewContentChanges(
       BEFORE DELETE ON main.source_messages
       BEGIN ${mark('OLD.id', '1')} END`),
     );
-    for (const [table, columns, relevant] of definitions) {
+    for (const [table, originalColumns, relevant] of definitions) {
+      const columns =
+        directNamePublication &&
+        (table === 'source_accounts' || table === 'source_places')
+          ? originalColumns
+              .split(' ')
+              .filter((column) => column !== 'name')
+              .join(' ')
+          : originalColumns;
       for (const operation of ['INSERT', 'DELETE', 'UPDATE'] as const) {
         const rows =
           operation === 'INSERT'
@@ -257,7 +269,7 @@ export function trackPreviewContentChanges(
         }
     }
     db.run(sql`DELETE FROM temp.preview_content_changed`);
-    if (notify)
+    if (notify && !entries.some((entry) => entry.kind === previewContentChange))
       tx.recordChange({
         kind: previewContentChange,
         subjectId: 'preview-content',

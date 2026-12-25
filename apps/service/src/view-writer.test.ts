@@ -34,6 +34,7 @@ import { PublicationPermit } from './live/permit.js';
 import { encodeMarker } from './live/marker.js';
 import { RestBody } from './live/rest-body.js';
 import { prepareConversationRead } from './view-rest.js';
+import type { NameDiscoverySample } from './view-label-writes.js';
 
 type FillMeasurement = {
   writerHolds: number[];
@@ -46,7 +47,11 @@ function threadCpuMs(start: ReturnType<typeof process.threadCpuUsage>) {
   return (usage.user + usage.system) / 1000;
 }
 
-function fixture(withParticipants = false, measurement?: FillMeasurement) {
+function fixture(
+  withParticipants = false,
+  measurement?: FillMeasurement,
+  measureNames?: (sample: NameDiscoverySample) => void,
+) {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(Date.UTC(2026, 11, 20));
   const db = new ApplicationDatabase(
@@ -110,6 +115,7 @@ function fixture(withParticipants = false, measurement?: FillMeasurement) {
     onMaterialLost: (tx, refs) => formation.ruleMaterialLost(tx, refs),
   });
   const records = new CommonRecords(db, properties, jobs);
+  let parkFormation = false;
   const participants = withParticipants
     ? new Participants(db, properties, jobs, records)
     : undefined;
@@ -120,6 +126,16 @@ function fixture(withParticipants = false, measurement?: FillMeasurement) {
     );
   const namespaces = new NamespaceRegistry();
   registerConversationTuning(namespaces);
+  const registerProjection = records.onProjectionChange.bind(records);
+  // The scale fixture can measure Sources saves at a fixed Browse generation.
+  // Park only the downstream formation observer during those offered writes.
+  const hook =
+    measureNames &&
+    vi.spyOn(records, 'onProjectionChange').mockImplementation((observe) =>
+      registerProjection((tx, change) => {
+        if (!parkFormation) observe(tx, change);
+      }),
+    );
   const formation = new Conversations(
     db,
     jobs,
@@ -137,17 +153,15 @@ function fixture(withParticipants = false, measurement?: FillMeasurement) {
       },
     },
   );
+  if (hook) hook.mockRestore();
   const legacyMessageCount = properties.registerRuleProjection(
     'conversation',
     'messageCount',
   );
-  const writer = attachConversationViews(
-    db,
-    jobs,
-    formation,
-    records,
-    participants ? { participants } : {},
-  );
+  const writer = attachConversationViews(db, jobs, formation, records, {
+    ...(participants && { participants }),
+    ...(measureNames && { measureNames }),
+  });
   formation.initialize();
   properties.seal();
 
@@ -221,6 +235,14 @@ function fixture(withParticipants = false, measurement?: FillMeasurement) {
     markup,
     legacyMessageCount,
     jobEvents,
+    saveWhileFormationParked<T>(save: () => T) {
+      parkFormation = true;
+      try {
+        return save();
+      } finally {
+        parkFormation = false;
+      }
+    },
     expireCurrentLease: () => (jobOffset += jobs.tuning.leaseMs + 1),
     async close() {
       const stopped = jobs.stop();
@@ -665,7 +687,10 @@ test.each([
         );
         expect(groupReads).toHaveLength(1);
         expect(comparison(replay).replacements).toMatchObject([
-          { label: renamed, count: personId ? size : size - 1 },
+          {
+            label: personId ? renamed : '#' + renamed,
+            count: personId ? size : size - 1,
+          },
         ]);
         await measure(reference + '-rename', before);
 
@@ -1089,3 +1114,294 @@ async function legacyFill() {
     await f.close();
   }
 }
+
+const labelCases = process.env['ACCOMPLICE_MEASURE_LABELS']
+  ? [1_000, 1_500]
+  : [12];
+
+test.each(labelCases)(
+  'name writes publish field IDs in their own commit (%i seeded rows)',
+  async (size) => {
+    const samples: NameDiscoverySample[] = [];
+    const measurements = {
+      writerHolds: [],
+      fillMs: [],
+      reconcileMs: [],
+    } satisfies FillMeasurement;
+    const f = fixture(false, measurements, (sample) => samples.push(sample));
+    const { db, records, viewer, sourceId, place, original, message, markup } =
+      f;
+    const measuring = size > 12;
+    const baseline = process.env['ACCOMPLICE_LABEL_BASELINE'] === '1';
+    const directory = measuring ? 450 : 4;
+    const profiles = measuring ? 300 : 3;
+    const total = directory + profiles;
+    const heads = () => db.read(readLogHead);
+    const address = (i: number) => (i + 1).toString(36).padStart(43, '0');
+    const id = (i: number) => 'r-' + address(i);
+    const providers = new LiveProviders([attentionLive]);
+    let abort = false;
+    db.finalizeChanges(() => {
+      if (abort) throw new Error('Forced after presentation staging');
+    });
+    const account = (
+      tx: DatabaseTransaction,
+      i: number,
+      sequence: number,
+      name?: string,
+      observation?: 'profile',
+      photo?: string,
+    ) =>
+      records.account(
+        tx,
+        {
+          sourceId,
+          identifier: 'UFIX' + i,
+          kind: 'person',
+          sourceVersion: { kind: 'snapshot', sequence },
+          ...(name && { name }),
+          ...(observation && { observation }),
+          ...(photo && { photo }),
+        },
+        Date.now(),
+      );
+    try {
+      db.transaction((tx) => {
+        const keys = Array.from(
+          { length: total },
+          (_, i) => account(tx, i, 1).id,
+        );
+        tx.db.run(
+          sql`UPDATE view_projection_state SET ready = 1, applied_revision = input_revision`,
+        );
+        for (let i = 0; i < size; i++) {
+          const m = message((i + 1) * 600);
+          const index = i % total;
+          const body =
+            '[unused](accomplice://accounts/' +
+            keys[index] +
+            ') reads the draft';
+          const key = 'label-message-' + i;
+          tx.db.run(sql`INSERT INTO source_messages
+          (id, source_id, identifier, source_version, material_version, place_id, timestamp,
+            source_time_ms, text, mentions, links, reactions, attachment_names, deleted, original_missing)
+          VALUES (${key}, ${sourceId}, ${m.identifier}, ${JSON.stringify(original)}, 1,
+            ${place.identifier}, ${m.timestamp}, ${m.sourceTime}, 'Legacy wording', '[]', '[]', '[]', '[]', 0, 0)`);
+          tx.db.run(
+            sql`INSERT INTO source_message_bodies VALUES (${key}, ${body}, '{}')`,
+          );
+          tx.db.run(
+            sql`INSERT INTO conversation_projected_rows VALUES (${viewer}, ${address(i)}, ${i + 1}, '[]')`,
+          );
+          tx.db.run(
+            sql`INSERT INTO conversation_projected_members VALUES (${viewer}, ${key}, ${address(i)}, 0, NULL)`,
+          );
+          tx.db.run(
+            sql`INSERT INTO view_membership VALUES ('local-all', 'conversation', ${id(i)}, ${i}, 1)`,
+          );
+        }
+      });
+      // Fixture setup uses raw committed rows; don't include it in write samples.
+      samples.length = 0;
+      measurements.writerHolds.length = 0;
+      const before = heads();
+      const rename = (name: string) =>
+        db.transaction((tx) => account(tx, 0, 2, name));
+      abort = true;
+      expect(() => rename('Discarded label')).toThrow(
+        'Forced after presentation staging',
+      );
+      abort = false;
+      expect(heads().head).toBe(before.head);
+      const headWords = () =>
+        db.read(
+          (db) =>
+            attentionLive
+              .read(db, () => {})
+              .view('local-all')
+              .snapshot()[0]?.fields.title,
+        );
+      expect(headWords()).toBe(
+        baseline ? 'Legacy wording' : '@someone reads the draft',
+      );
+      const checkpoint = {
+        databaseId: before.databaseId,
+        position: before.head,
+      };
+      rename('Robin');
+      if (!baseline) {
+        const fields = db.read((db) =>
+          readLogRange(db, before.head, readLogHead(db).head).filter(
+            (row) => row.data.event === 'field',
+          ),
+        );
+        const expected = Array.from({ length: size }, (_, i) => i).filter(
+          (i) => i % total === 0,
+        );
+        expect(fields.map((row) => row.subjectId)).toEqual(expected.map(id));
+        expect(JSON.stringify(fields)).not.toContain('Robin');
+        const replay = db.read((db) =>
+          renderBatch(
+            db,
+            providers,
+            new Set(['local-all']),
+            checkpoint,
+            false,
+            1_000,
+            () => {},
+          ),
+        );
+        expect(replay.reason).toBeUndefined();
+        expect(replay.data).toContain('@Robin reads the draft');
+        expect(replay.data).toContain('"soft":true');
+      }
+      const snapshotOpen = performance.now();
+      db.read((db) => {
+        const body = new RestBody();
+        const { databaseId, head } = readLogHead(db);
+        const read = prepareConversationRead(
+          () => db,
+          body,
+          'local-all',
+          encodeMarker(databaseId, head),
+          false,
+        );
+        while (!read.steps.next().done) {
+          /* Drive paced parts. */
+        }
+        const fragments = body.assemble();
+        while (!fragments.next().done) {
+          /* Encode all fragments. */
+        }
+      });
+      const openMs = performance.now() - snapshotOpen;
+
+      const distributions: Record<
+        string,
+        {
+          hold: number[];
+          discovery: NameDiscoverySample[];
+          save: { wait: number; completion: number }[];
+          total: number;
+        }
+      > = {};
+      for (const [shape, count] of [
+        ['page', directory - 1],
+        ['profile', profiles],
+        ['control', 2],
+      ] as const) {
+        const hold: number[] = [];
+        const save: { wait: number; completion: number }[] = [];
+        const started = performance.now();
+        samples.length = 0;
+        const step = shape === 'page' ? 200 : 1;
+        for (let pos = 0; pos < count; pos += step) {
+          let queued: Promise<void> | undefined;
+          {
+            if (measuring && pos % 40 === 0) {
+              const offered = performance.now();
+              // Offer the save at the deterministic start-of-write barrier.
+              // The in-process writer queue cannot run it before this hold ends.
+              queued = Promise.resolve().then(() => {
+                const saving = performance.now();
+                f.saveWhileFormationParked(() =>
+                  db.transaction((tx) =>
+                    records.message(
+                      tx,
+                      {
+                        ...message(
+                          3_000_000 +
+                            save.length * 600 +
+                            (shape === 'page'
+                              ? 0
+                              : shape === 'profile'
+                                ? 30_000
+                                : 60_000),
+                        ),
+                        markup,
+                        sourceVersion: original,
+                      },
+                      Date.now(),
+                      viewer,
+                    ),
+                  ),
+                );
+                save.push({
+                  wait: saving - offered,
+                  completion: performance.now() - offered,
+                });
+              });
+            }
+            const start = performance.now();
+            db.transaction((tx) => {
+              if (shape === 'page') records.markHistoryPage(tx);
+              for (let j = pos; j < Math.min(pos + step, count); j++) {
+                if (shape === 'page') account(tx, 1 + j, 2, 'Directory ' + j);
+                else if (shape === 'profile')
+                  account(tx, directory + j, 1, 'Enriched ' + j, 'profile');
+                else if (j === 0) account(tx, 0, 3, 'Robin');
+                else
+                  account(
+                    tx,
+                    0,
+                    3,
+                    undefined,
+                    'profile',
+                    'https://example.test/new.png',
+                  );
+              }
+            });
+            hold.push(performance.now() - start);
+          }
+          await queued;
+        }
+        if (!baseline) {
+          expect(samples).toHaveLength(
+            shape === 'control' ? 0 : Math.ceil(count / step),
+          );
+          for (const sample of samples) expect(sample.candidates).toBe(size);
+        }
+        distributions[shape] = {
+          hold,
+          discovery: [...samples],
+          save,
+          total: performance.now() - started,
+        };
+      }
+      if (measuring) {
+        const totalMs = (v: number[]) => v.reduce((a, b) => a + b, 0);
+        const summary = Object.fromEntries(
+          Object.entries(distributions).map(
+            ([shape, { hold, discovery, save, total }]) => [
+              shape,
+              {
+                passes: discovery.length,
+                candidates: totalMs(discovery.map((x) => x.candidates)),
+                prefixes: totalMs(discovery.map((x) => x.prefixes)),
+                parsedBytes: totalMs(discovery.map((x) => x.parsedBytes)),
+                fields: totalMs(discovery.map((x) => x.fields)),
+                discoveryMs: totalMs(discovery.map((x) => x.elapsed)),
+                holdMs: totalMs(hold),
+                maxHoldMs: Math.max(...hold),
+                maxSaveWaitMs: Math.max(0, ...save.map((x) => x.wait)),
+                maxSaveCompletionMs: Math.max(
+                  0,
+                  ...save.map((x) => x.completion),
+                ),
+                totalMs: total,
+              },
+            ],
+          ),
+        );
+        console.log(JSON.stringify({ size, baseline, openMs, ...summary }));
+      }
+    } catch (error) {
+      if (measuring && error instanceof Error) console.error(error.stack);
+      throw error;
+    } finally {
+      abort = false;
+      await f.close();
+    }
+  },
+  90_000,
+);

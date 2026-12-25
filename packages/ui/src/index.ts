@@ -54,6 +54,7 @@ export {
   DetailList,
   DetailListItem,
   ListOption,
+  RowPlaceLabel,
   NavItem,
   Panel,
   Row,

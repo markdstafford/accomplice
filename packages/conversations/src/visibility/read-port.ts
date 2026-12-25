@@ -37,6 +37,7 @@ import { rowItemId, rowMaterial } from './properties.js';
 export interface ConversationBinding {
   viewer: string;
   sourceId: string;
+  workspaceId?: string;
   dispatchAllowed(db: ReadDatabase): boolean;
 }
 export const conversationProjectionHold = 'conversation-projection';
@@ -49,6 +50,7 @@ export function currentConversationBinding(
   const sourceId = source.id;
   return {
     viewer: source.identity.slackUserId,
+    workspaceId: source.identity.workspaceId,
     sourceId,
     dispatchAllowed: (db) => slackModelOpen(db, sourceId),
   };
@@ -330,18 +332,9 @@ export function currentConversationViewLookups(
       ),
     )
     .prepare();
-  const firstReadableText = db
-    .select({ text: sourceMessages.text })
-    .from(members)
-    .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
-    .innerJoin(sourcePlaceAccess, placeAccess)
-    .where(and(current, eq(sourceMessages.originalMissing, false)))
-    .orderBy(members.ordinal)
-    .limit(1)
-    .prepare();
+
   return {
     visible: (address: string) => visibleRow.get({ address }) !== undefined,
-    firstText: (address: string) => firstReadableText.get({ address })?.text,
   };
 }
 
@@ -357,13 +350,14 @@ export function conversationViewCandidatePage(
     ordinal: number;
     id: string | null;
     hasText: number | null;
+    place: string | null;
   }>(sql`
     WITH candidates AS MATERIALIZED (
       SELECT ordinal, message_id FROM conversation_projected_members
       WHERE viewer = ${binding.viewer} AND address = ${address} AND ordinal > ${after}
       ORDER BY ordinal LIMIT 32
     )
-    SELECT candidates.ordinal, message.id, message.original_missing = 0 AS hasText
+    SELECT candidates.ordinal, message.id, message.place_id AS place, message.original_missing = 0 AS hasText
     FROM candidates
     LEFT JOIN source_messages AS message
       ON message.id = candidates.message_id
@@ -389,14 +383,6 @@ export function conversationViewHasRow(
       .where(and(eq(rows.viewer, binding.viewer), eq(rows.address, address)))
       .get() !== undefined
   );
-}
-
-export function conversationViewText(db: ReadDatabase, id: string) {
-  return db
-    .select({ text: sourceMessages.text })
-    .from(sourceMessages)
-    .where(eq(sourceMessages.id, id))
-    .get()?.text;
 }
 
 /** An authorized tombstone may outlive its placement. Unlike an inaccessible
@@ -511,6 +497,7 @@ export function currentConversationPlaces(
       id: sourcePlaces.id,
       kind: sourcePlaces.type,
       name: sourcePlaces.name,
+      dmPeer: sourcePlaces.dmPeer,
       identifier: sourcePlaces.identifier,
     })
     .from(sourcePlaces)
@@ -587,4 +574,55 @@ export function conversationMessageAuthor(
       ),
     )
     .get()?.author;
+}
+
+/** Take bounded ordinal blocks before applying permission. Each caller has
+ * already admitted these row identities in its current read or write. */
+export function conversationLeadBlocks(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  cursors: readonly { address: string; after: number }[],
+) {
+  return db.all<{
+    address: string;
+    after: number;
+    count: number;
+    eligible: string | null;
+    firstPlace: string | null;
+  }>(sql`
+    WITH blocks AS MATERIALIZED (
+      SELECT json_extract(input.value, '$.address') AS address, (
+        SELECT json_group_array(json_object('id', message_id, 'ordinal', ordinal))
+        FROM (
+          SELECT message_id, ordinal FROM conversation_projected_members
+          WHERE viewer = ${binding.viewer} AND address = json_extract(input.value, '$.address')
+            AND ordinal > json_extract(input.value, '$.after')
+          ORDER BY ordinal LIMIT 32
+        )
+      ) AS entries
+      FROM json_each(${JSON.stringify(cursors)}) AS input
+      CROSS JOIN conversation_projected_rows AS row
+        ON row.viewer = ${binding.viewer} AND row.address = json_extract(input.value, '$.address')
+    )
+    SELECT address, json_array_length(entries) AS count,
+      coalesce((SELECT max(json_extract(value, '$.ordinal')) FROM json_each(entries)), -1) AS after,
+      (SELECT json_array(message.id, message.place_id)
+       FROM json_each(entries) AS member
+       CROSS JOIN source_messages AS message ON message.id = json_extract(member.value, '$.id')
+       WHERE message.source_id = ${binding.sourceId} AND message.deleted = 0
+         AND message.original_missing = 0 AND EXISTS (
+           SELECT 1 FROM source_place_access AS access
+           WHERE access.source_id = message.source_id AND access.place = message.place_id
+             AND access.viewer = ${binding.viewer} AND access.visible = 1
+         ) LIMIT 1) AS eligible,
+      (SELECT message.place_id
+       FROM json_each(entries) AS member
+       CROSS JOIN source_messages AS message ON message.id = json_extract(member.value, '$.id')
+       WHERE message.source_id = ${binding.sourceId} AND message.deleted = 0 AND EXISTS (
+           SELECT 1 FROM source_place_access AS access
+           WHERE access.source_id = message.source_id AND access.place = message.place_id
+             AND access.viewer = ${binding.viewer} AND access.visible = 1
+         ) LIMIT 1) AS firstPlace
+    FROM blocks
+  `);
 }

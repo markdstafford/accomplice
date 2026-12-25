@@ -1594,6 +1594,19 @@ export class Participants {
     return account && (account.label ?? '@someone');
   }
 
+  readonly #referenceLabelObservers: ((
+    tx: DatabaseTransaction,
+    row: Pick<Account, 'id' | 'sourceId' | 'identifier' | 'handle'>,
+  ) => void)[] = [];
+  beforeReferenceLabelWrite(
+    observe: (
+      tx: DatabaseTransaction,
+      row: Pick<Account, 'id' | 'sourceId' | 'identifier' | 'handle'>,
+    ) => void,
+  ) {
+    this.#referenceLabelObservers.push(observe);
+  }
+
   setAccountReferenceLabel(
     tx: DatabaseTransaction,
     sourceId: string,
@@ -1606,6 +1619,15 @@ export class Participants {
     const label = name.trim();
     if (!label || label.length > 256)
       throw new TypeError('Invalid account label');
+    if (this.#referenceLabelObservers.length) {
+      const row = tx.db
+        .select()
+        .from(sourceAccounts)
+        .where(eq(sourceAccounts.id, id))
+        .get();
+      if (row)
+        for (const observe of this.#referenceLabelObservers) observe(tx, row);
+    }
     this.properties.setUserValue(tx, accountLabel(id), labelProperty, {
       state: 'set',
       value: label,
@@ -2396,4 +2418,34 @@ export function referenceAccountLabels(
     identifier,
     label: (personal.get(id) ?? name)?.trim() || undefined,
   }));
+}
+
+/** Display-only basis. The caller first checks the published participant name
+ * proof; nameAccount is not a fallback search through membership. */
+export function participantDisplayBasis(
+  db: ReadDatabase,
+  sourceId: string,
+  viewer: string,
+  ids: readonly string[],
+) {
+  return db
+    .select({
+      id: participantViews.id,
+      account: participantViews.nameAccount,
+      self: sql<boolean>`EXISTS (
+      SELECT 1 FROM participant_view_accounts AS member
+      JOIN source_accounts AS owner ON owner.id = member.account_id
+      WHERE member.view_id = ${participantViews.id} AND owner.source_id = ${sourceId}
+        AND owner.identifier = ${viewer}
+    )`,
+    })
+    .from(participantViews)
+    .where(
+      and(
+        eq(participantViews.viewer, localViewer),
+        isNull(participantViews.retiredAt),
+        inArray(participantViews.id, ids),
+      ),
+    )
+    .all();
 }

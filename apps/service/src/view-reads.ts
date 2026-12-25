@@ -1,3 +1,18 @@
+import {
+  chunks,
+  displayLabels,
+  displayNames,
+  finish,
+  safeDisplayName,
+} from './display-names.js';
+import {
+  conversationLeads,
+  conversationPresentation,
+  generatedWording,
+  propertyRefs,
+  summaryFallback,
+  type Lead,
+} from './conversation-presentation.js';
 import { readSlackSource } from '@accomplice/sources';
 import { readViewAttention } from '@accomplice/attention';
 import {
@@ -19,8 +34,16 @@ import {
   type PropertyDefinition,
 } from '@accomplice/properties';
 import { lifecycleRuleProperties } from '@accomplice/lifecycle';
-import { conversationTopicProperty, topicMaterial } from '@accomplice/topics';
-import { participantViewMaterial } from '@accomplice/participants';
+import {
+  conversationTopicProperty,
+  topicMaterial,
+  viewTopicAssignments,
+  viewTopicNames,
+} from '@accomplice/topics';
+import {
+  participantDisplayBasis,
+  participantViewMaterial,
+} from '@accomplice/participants';
 import { readConfiguration, type ReadDatabase } from '@accomplice/store';
 import { viewProperty, type ViewDefinition } from '@accomplice/contract';
 import {
@@ -130,11 +153,13 @@ function referenceName(
   ref: ItemRef,
 ) {
   if (!binding) return;
-  if (ref.itemKind === 'source-place')
-    return (
-      currentConversationPlace(db, binding, ref.itemId, 'opaque')?.name ??
-      undefined
-    );
+  if (ref.itemKind === 'source-place') {
+    const names = displayNames(() => db, binding);
+    finish(names.loadPlaces([ref.itemId], 'opaque'));
+    return names.places.get(ref.itemId)?.name;
+  }
+  if (ref.itemKind === 'topic')
+    return safeDisplayName(viewTopicNames(db, [ref.itemId])[0]?.name);
   const def = viewReferenceNames.get(ref.itemKind);
   const result = def && readStoredProperty(db, ref, def, viewMaterial, true);
   if (result?.state === 'set' && typeof result.value === 'string')
@@ -216,7 +241,6 @@ export function conversationViewReads(db: ReadDatabase) {
     cache.set(id, found);
     return found;
   };
-  const firstText = (id: string) => lookups?.firstText(id.slice(2));
   const witness = (id: string) =>
     binding && currentConversationMessage(db, binding, id);
   return {
@@ -225,7 +249,6 @@ export function conversationViewReads(db: ReadDatabase) {
     read,
     messages,
     place,
-    firstText,
     witness,
     referenceName: (ref: ItemRef) => referenceName(db, binding, ref),
   };
@@ -405,36 +428,245 @@ export function* visibleConversationRefs(db: ReadDatabase) {
     after = rows[rows.length - 1]!.address;
   }
 }
-export function viewProperties(
-  names: readonly string[],
-  value: (property: string) => ViewValue,
+export type PropertyDisplay = {
+  displayLabels?: NonNullable<ReturnType<typeof displayLabels>>;
+  fallbackText?: string;
+};
+
+type DisplayedValue = ViewValue | { state: 'set'; stale: boolean; value: null };
+
+export function propertyRecord(
+  property: string,
+  v: DisplayedValue,
+  display?: PropertyDisplay,
 ) {
-  return names.map((property) => {
-    const v = value(property);
-    return viewProperty.parse(
-      v.state === 'pending'
-        ? { property, state: v.state }
-        : v.state === 'empty'
-          ? { property, state: v.state, stale: v.stale }
-          : {
-              property,
-              state: v.state,
-              stale: v.stale,
-              value: v.value,
-            },
-    );
-  });
+  return v.state === 'pending'
+    ? {
+        property,
+        state: v.state,
+        ...(display?.fallbackText && { fallbackText: display.fallbackText }),
+      }
+    : v.state === 'empty'
+      ? {
+          property,
+          state: v.state,
+          stale: v.stale,
+          ...(display?.fallbackText && { fallbackText: display.fallbackText }),
+        }
+      : {
+          property,
+          state: v.state,
+          stale: v.stale,
+          value: v.value,
+          ...display,
+        };
 }
-export function titleFor(
-  ports: ReturnType<typeof conversationViewReads>,
-  itemId: string,
-  value: (name: string) => ViewValue,
+
+export function propertyDisplayNames(
+  db: () => ReadDatabase,
+  binding: NonNullable<ReturnType<typeof currentConversationBinding>>,
+  names: ReturnType<typeof displayNames>,
 ) {
-  const title = value('title');
-  if (title.state === 'set' && typeof title.value === 'string')
-    return title.value;
-  const text = ports.firstText(itemId)?.trim();
-  return text ? text.replace(/\s+/g, ' ').slice(0, 100) : 'Conversation';
+  const resolved = new Map<string, string | undefined>();
+  const key = (ref: ItemRef) => ref.itemKind + ':' + ref.itemId;
+  return {
+    *load(refs: readonly ItemRef[]) {
+      for (const kind of ['source-place', 'participant', 'topic']) {
+        const pending = new Map(
+          refs
+            .filter((ref) => ref.itemKind === kind && !resolved.has(key(ref)))
+            .map((ref) => [ref.itemId, ref]),
+        );
+        for (const batch of chunks(pending.values())) {
+          if (kind === 'source-place') {
+            yield* names.loadPlaces(
+              batch.map((r) => r.itemId),
+              'opaque',
+            );
+            for (const ref of batch)
+              resolved.set(key(ref), names.places.get(ref.itemId)?.name);
+          } else if (kind === 'topic') {
+            const topics = new Map(
+              viewTopicNames(
+                db(),
+                batch.map((ref) => ref.itemId),
+              ).map(({ id, name }) => [id, name]),
+            );
+            for (const ref of batch)
+              resolved.set(key(ref), safeDisplayName(topics.get(ref.itemId)));
+          } else {
+            const values = readStoredProperties(
+              db(),
+              batch,
+              viewReferenceNames.get(kind)!,
+              viewMaterial,
+              true,
+            );
+            yield;
+            const admitted = batch.filter(
+              (ref) => values.get(ref.itemId)?.effective.state === 'set',
+            );
+            if (kind === 'participant' && admitted.length) {
+              const bases = participantDisplayBasis(
+                db(),
+                binding.sourceId,
+                binding.viewer,
+                admitted.map((ref) => ref.itemId),
+              );
+              yield;
+              yield* names.accounts(
+                bases.flatMap((basis) =>
+                  !basis.self && basis.account ? [basis.account] : [],
+                ),
+                'opaque',
+              );
+              for (const basis of bases) {
+                const value = values.get(basis.id)?.effective;
+                const checkedName =
+                  value?.state === 'set' && typeof value.value === 'string'
+                    ? value.value
+                    : undefined;
+                const explicit =
+                  value?.provenance?.origin === 'user'
+                    ? checkedName
+                    : undefined;
+                resolved.set(
+                  'participant:' + basis.id,
+                  !basis.self
+                    ? (safeDisplayName(explicit) ??
+                        (basis.account
+                          ? names.opaque.get(basis.account)?.label
+                          : undefined))
+                    : undefined,
+                );
+              }
+            }
+            for (const ref of batch)
+              if (!resolved.has(key(ref))) resolved.set(key(ref), undefined);
+          }
+          yield;
+        }
+      }
+    },
+    get: (ref: ItemRef) => resolved.get(key(ref)),
+  };
+}
+
+export function viewPresentation(
+  db: () => ReadDatabase,
+  binding: ReturnType<typeof currentConversationBinding>,
+) {
+  const presenter = binding && conversationPresentation(db, binding);
+  const labels =
+    binding && presenter && propertyDisplayNames(db, binding, presenter.names);
+  type Candidate = {
+    ref: ItemRef;
+    value(property: string): ViewValue;
+    lead?: Lead;
+    reconstructed?: boolean;
+  };
+  type Staged = {
+    lead: Lead;
+    values: ReadonlyMap<string, ViewValue>;
+    generated?: string;
+  };
+  function* prepareLeads(addresses: readonly string[]) {
+    return binding
+      ? yield* conversationLeads(db, binding, addresses)
+      : new Map<string, Lead>();
+  }
+  function* stage(candidates: readonly Candidate[], names: readonly string[]) {
+    const found = yield* prepareLeads(
+      candidates
+        .filter(({ lead }) => lead === undefined)
+        .map(({ ref }) => ref.itemId.slice(2)),
+    );
+    const topics =
+      binding && names.includes('topics')
+        ? viewTopicAssignments(
+            db(),
+            { ...binding, workspaceId: binding.workspaceId ?? '' },
+            candidates
+              .filter(({ reconstructed }) => !reconstructed)
+              .map(({ ref }) => ref.itemId.slice(2)),
+          )
+        : undefined;
+    if (topics) yield;
+    const staged: Staged[] = [];
+    const refs: ItemRef[] = [];
+    const excerpts: Lead[] = [];
+    for (const candidate of candidates) {
+      const { ref, value } = candidate;
+      const lead = candidate.lead ?? found.get(ref.itemId.slice(2)) ?? {};
+      const generated = yield* generatedWording(value('title'));
+      const values = new Map<string, ViewValue>();
+      for (const name of names) {
+        const assigned =
+          name === 'topics' ? topics?.get(ref.itemId.slice(2)) : undefined;
+        const slot = assigned?.length ? known(assigned) : value(name);
+        values.set(name, slot);
+        for (const ref of propertyRefs(name, slot)) refs.push(ref);
+        yield;
+      }
+      staged.push({ lead, values, ...(generated && { generated }) });
+      if (!generated || values.has('summary')) excerpts.push(lead);
+      yield;
+    }
+    yield* (
+      presenter?.load(
+        staged.map(({ lead }) => lead),
+        false,
+      ) ?? []
+    );
+    yield* presenter?.load(excerpts) ?? [];
+    yield* labels?.load(refs) ?? [];
+    return staged;
+  }
+  function* wording({ lead, values, generated }: Staged) {
+    const excerpt = presenter?.excerpt(lead);
+    const title = generated ?? excerpt?.title ?? 'Conversation';
+    const dm = presenter?.dm(lead);
+    const placeLabel =
+      dm &&
+      !propertyRefs('places', values.get('places') ?? pending())
+        .filter((ref) => labels?.get(ref))
+        .slice(0, 2)
+        .some(({ itemId }) => itemId === dm.key)
+        ? dm.name
+        : undefined;
+    const properties = new Map<
+      string,
+      { value: DisplayedValue; display?: PropertyDisplay }
+    >();
+    for (const [name, value] of values) {
+      if (name === 'title') {
+        properties.set(name, {
+          value:
+            value.state === 'set'
+              ? { ...value, value: generated ?? null }
+              : value,
+        });
+      } else if (name === 'summary') {
+        const text = yield* generatedWording(value);
+        const fallbackText = !text && summaryFallback(excerpt, title);
+        properties.set(name, {
+          value:
+            value.state === 'set' ? { ...value, value: text ?? null } : value,
+          ...(fallbackText && { display: { fallbackText } }),
+        });
+      } else {
+        const names = displayLabels(
+          propertyRefs(name, value).map((ref) => labels?.get(ref)),
+        );
+        properties.set(name, {
+          value,
+          ...(names && { display: { displayLabels: names } }),
+        });
+      }
+    }
+    return { title, placeLabel, properties };
+  }
+  return { presenter, labels, stage, wording, prepareLeads };
 }
 export function viewRowFields(
   definition: ViewDefinition,
@@ -444,6 +676,7 @@ export function viewRowFields(
   state: ViewValue,
   detail:
     NonNullable<ReturnType<typeof readViewAttention>>['detail'] | undefined,
+  placeLabel?: string,
 ) {
   return {
     itemRef: { kind: ref.itemKind, id: ref.itemId },
@@ -460,6 +693,7 @@ export function viewRowFields(
       : {}),
     fields: {
       title,
+      ...(placeLabel && { placeLabel }),
       ...(detail?.checking
         ? { state: 'you replied · checking' }
         : definition.rowProperties.includes('state') &&
@@ -470,22 +704,39 @@ export function viewRowFields(
     },
   };
 }
-export function viewRow(
+export function* viewRows(
   ports: ReturnType<typeof conversationViewReads>,
+  presentation: ReturnType<typeof viewPresentation>,
   definition: ViewDefinition,
-  ref: ItemRef,
-  unread: boolean,
+  refs: readonly (ItemRef & { unread: boolean })[],
 ) {
-  const { value, detail } = ports.read(ref);
-  return {
-    ...viewRowFields(
-      definition,
-      ref,
-      unread,
-      titleFor(ports, ref.itemId, value),
-      value('state'),
-      detail,
-    ),
-    properties: viewProperties(definition.rowProperties, value),
-  };
+  const candidates = refs.map((ref) => ({
+    ref,
+    row: ports.read(ref),
+    value: ports.read(ref).value,
+  }));
+  const staged = yield* presentation.stage(
+    candidates,
+    definition.rowProperties,
+  );
+  const rows = [];
+  for (const [i, { ref, value, row }] of candidates.entries()) {
+    const shown = yield* presentation.wording(staged[i]!);
+    rows.push({
+      ...viewRowFields(
+        definition,
+        ref,
+        refs[i]!.unread,
+        shown.title,
+        value('state'),
+        row.detail,
+        shown.placeLabel,
+      ),
+      properties: [...shown.properties].map(([name, { value, display }]) =>
+        viewProperty.parse(propertyRecord(name, value, display)),
+      ),
+    });
+    yield;
+  }
+  return rows;
 }

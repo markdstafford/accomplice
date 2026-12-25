@@ -267,6 +267,10 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
 - A row: unread dot, title (600 weight when unread), state line (muted, takes the remaining width and
   truncates), property chips right-aligned, time. It rests clear on the list's page tone and takes
   the sunken fill on hover.
+- Direct-message wording sits beside the title in a muted, single-line metadata slot
+  that can truncate without changing the row height. It is not an author prefix.
+  The Live view controls specimen shows the same slot, named properties, and a
+  Summary preview pin. Titles and display labels isolate their text direction.
 - **Selected row:** `color-accent-tint` fill, an inset 2px `color-accent` ring, 6px radius. Row content
   keeps its own colors.
 - **Current nav item and active chip:** tint with 600-weight nav text and medium chip text, no ring or check mark. A nav item
@@ -301,7 +305,7 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
   tooltip. Do not move focus back or close the menu on widening. Access changes and existing
   selection reconciliation take precedence. Triage always keeps Open in source inline and
   has no More fallback. Reading mode is unchanged.
-- Below the lead: the title, a property list (label column 72px), and the messages, separated
+- Below the lead: the title, a property list (label column at least 72px, wide enough for an unbroken Participants label), and the messages, separated
   by space, not a line. The row's context menu is separate from preview More.
 
 ## Components

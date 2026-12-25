@@ -11979,6 +11979,10 @@
                     "state": {
                       "type": "string",
                       "const": "pending"
+                    },
+                    "fallbackText": {
+                      "type": "string",
+                      "maxLength": 128000
                     }
                   },
                   "required": [
@@ -12000,6 +12004,10 @@
                     },
                     "stale": {
                       "type": "boolean"
+                    },
+                    "fallbackText": {
+                      "type": "string",
+                      "maxLength": 128000
                     }
                   },
                   "required": [
@@ -12025,6 +12033,34 @@
                     },
                     "value": {
                       "$ref": "#/components/schemas/getItemPreview_200/$defs/__schema0"
+                    },
+                    "displayLabels": {
+                      "type": "object",
+                      "properties": {
+                        "names": {
+                          "minItems": 1,
+                          "maxItems": 2,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 2048
+                          }
+                        },
+                        "more": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "names",
+                        "more"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "fallbackText": {
+                      "type": "string",
+                      "maxLength": 128000
                     }
                   },
                   "required": [
@@ -13943,6 +13979,10 @@
                           "state": {
                             "type": "string",
                             "const": "pending"
+                          },
+                          "fallbackText": {
+                            "type": "string",
+                            "maxLength": 128000
                           }
                         },
                         "required": [
@@ -13964,6 +14004,10 @@
                           },
                           "stale": {
                             "type": "boolean"
+                          },
+                          "fallbackText": {
+                            "type": "string",
+                            "maxLength": 128000
                           }
                         },
                         "required": [
@@ -13989,6 +14033,34 @@
                           },
                           "value": {
                             "$ref": "#/components/schemas/getViewSnapshot_200/$defs/__schema1"
+                          },
+                          "displayLabels": {
+                            "type": "object",
+                            "properties": {
+                              "names": {
+                                "minItems": 1,
+                                "maxItems": 2,
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "maxLength": 2048
+                                }
+                              },
+                              "more": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "names",
+                              "more"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "fallbackText": {
+                            "type": "string",
+                            "maxLength": 128000
                           }
                         },
                         "required": [
@@ -14839,6 +14911,10 @@
                             "state": {
                               "type": "string",
                               "const": "pending"
+                            },
+                            "fallbackText": {
+                              "type": "string",
+                              "maxLength": 128000
                             }
                           },
                           "required": [
@@ -14860,6 +14936,10 @@
                             },
                             "stale": {
                               "type": "boolean"
+                            },
+                            "fallbackText": {
+                              "type": "string",
+                              "maxLength": 128000
                             }
                           },
                           "required": [
@@ -14885,6 +14965,34 @@
                             },
                             "value": {
                               "$ref": "#/components/schemas/stream_200/$defs/__schema1"
+                            },
+                            "displayLabels": {
+                              "type": "object",
+                              "properties": {
+                                "names": {
+                                  "minItems": 1,
+                                  "maxItems": 2,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 2048
+                                  }
+                                },
+                                "more": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "names",
+                                "more"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "fallbackText": {
+                              "type": "string",
+                              "maxLength": 128000
                             }
                           },
                           "required": [
@@ -15322,6 +15430,10 @@
                             "state": {
                               "type": "string",
                               "const": "pending"
+                            },
+                            "fallbackText": {
+                              "type": "string",
+                              "maxLength": 128000
                             }
                           },
                           "required": [
@@ -15343,6 +15455,10 @@
                             },
                             "stale": {
                               "type": "boolean"
+                            },
+                            "fallbackText": {
+                              "type": "string",
+                              "maxLength": 128000
                             }
                           },
                           "required": [
@@ -15368,6 +15484,34 @@
                             },
                             "value": {
                               "$ref": "#/components/schemas/stream_200/$defs/__schema1"
+                            },
+                            "displayLabels": {
+                              "type": "object",
+                              "properties": {
+                                "names": {
+                                  "minItems": 1,
+                                  "maxItems": 2,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 2048
+                                  }
+                                },
+                                "more": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "names",
+                                "more"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "fallbackText": {
+                              "type": "string",
+                              "maxLength": 128000
                             }
                           },
                           "required": [
@@ -15698,6 +15842,10 @@
                             "state": {
                               "type": "string",
                               "const": "pending"
+                            },
+                            "fallbackText": {
+                              "type": "string",
+                              "maxLength": 128000
                             }
                           },
                           "required": [
@@ -15719,6 +15867,10 @@
                             },
                             "stale": {
                               "type": "boolean"
+                            },
+                            "fallbackText": {
+                              "type": "string",
+                              "maxLength": 128000
                             }
                           },
                           "required": [
@@ -15744,6 +15896,34 @@
                             },
                             "value": {
                               "$ref": "#/components/schemas/stream_200/$defs/__schema1"
+                            },
+                            "displayLabels": {
+                              "type": "object",
+                              "properties": {
+                                "names": {
+                                  "minItems": 1,
+                                  "maxItems": 2,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 2048
+                                  }
+                                },
+                                "more": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "names",
+                                "more"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "fallbackText": {
+                              "type": "string",
+                              "maxLength": 128000
                             }
                           },
                           "required": [
@@ -16317,6 +16497,10 @@
               "type": {
                 "type": "string",
                 "const": "preview-content-invalidated"
+              },
+              "soft": {
+                "type": "boolean",
+                "const": true
               }
             },
             "required": [
@@ -59339,6 +59523,10 @@
                     }
                   ]
                 },
+                "placeLabel": {
+                  "type": "string",
+                  "maxLength": 2048
+                },
                 "decision": {
                   "type": "object",
                   "properties": {
@@ -60072,6 +60260,10 @@
                     }
                   ]
                 },
+                "placeLabel": {
+                  "type": "string",
+                  "maxLength": 2048
+                },
                 "decision": {
                   "type": "object",
                   "properties": {
@@ -60740,6 +60932,10 @@
                       "type": "null"
                     }
                   ]
+                },
+                "placeLabel": {
+                  "type": "string",
+                  "maxLength": 2048
                 },
                 "decision": {
                   "type": "object",
@@ -61478,6 +61674,10 @@
                       "type": "null"
                     }
                   ]
+                },
+                "placeLabel": {
+                  "type": "string",
+                  "maxLength": 2048
                 },
                 "decision": {
                   "type": "object",
@@ -62388,6 +62588,10 @@
                       "type": "null"
                     }
                   ]
+                },
+                "placeLabel": {
+                  "type": "string",
+                  "maxLength": 2048
                 },
                 "decision": {
                   "type": "object",

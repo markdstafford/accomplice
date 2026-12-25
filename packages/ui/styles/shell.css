@@ -706,16 +706,19 @@
 .ac-ui-preview-properties {
   margin-block: var(--spacing-ui-3);
   display: grid;
+  grid-template-columns: minmax(72px, max-content) minmax(0, 1fr);
   gap: var(--spacing-ui-2);
 }
 
 .ac-ui-preview-properties > div {
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   gap: var(--spacing-ui-2);
 }
 
 .ac-ui-preview-properties dt {
+  white-space: nowrap;
   color: var(--color-text-muted);
 }
 

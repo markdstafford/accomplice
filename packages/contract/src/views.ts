@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { displayName, plainDisplayText } from './display-text.js';
 import { extendedItemAttention } from './attention.js';
 import { conversationAsks } from './conversations.js';
 import { identifier } from './service.js';
@@ -93,20 +94,44 @@ export const viewDirectoryEntry = z.strictObject({
 export const viewDirectory = z.strictObject({
   views: z.array(viewDirectoryEntry),
 });
-export const viewProperty = z.discriminatedUnion('state', [
-  z.strictObject({ property: propertyName, state: z.literal('pending') }),
-  z.strictObject({
-    property: propertyName,
-    state: z.literal('empty'),
-    stale: z.boolean(),
-  }),
-  z.strictObject({
-    property: propertyName,
-    state: z.literal('set'),
-    stale: z.boolean(),
-    value: z.json(),
-  }),
-]);
+// Presentation metadata is plain wording, not a property value or reference.
+const summarySegments = new Intl.Segmenter();
+const fallbackText = plainDisplayText(128_000).optional();
+export const displayLabels = z.strictObject({
+  names: z.array(displayName).min(1).max(2),
+  more: z.int().nonnegative(),
+});
+export const viewProperty = z
+  .discriminatedUnion('state', [
+    z.strictObject({
+      property: propertyName,
+      state: z.literal('pending'),
+      fallbackText,
+    }),
+    z.strictObject({
+      property: propertyName,
+      state: z.literal('empty'),
+      stale: z.boolean(),
+      fallbackText,
+    }),
+    z.strictObject({
+      property: propertyName,
+      state: z.literal('set'),
+      stale: z.boolean(),
+      value: z.json(),
+      displayLabels: displayLabels.optional(),
+      fallbackText,
+    }),
+  ])
+  .refine(
+    (record) =>
+      (record.fallbackText === undefined ||
+        (record.property === 'summary' &&
+          [...summarySegments.segment(record.fallbackText)].length <= 160)) &&
+      (record.state !== 'set' ||
+        record.displayLabels === undefined ||
+        ['places', 'participants', 'topics'].includes(record.property)),
+  );
 export const viewActionContext = extendedItemAttention.options[0]
   .pick({
     scopeVersion: true,

@@ -20,6 +20,7 @@ import {
   placeOf,
   visiblePlace,
   type Message,
+  type MappingMessage,
   type SourceBinding,
 } from '../mappings.js';
 
@@ -174,15 +175,25 @@ export function captureConversation(
   };
 }
 
-/** Member order is part of the detail contract, including the first usable label. */
+/** Ordered source identities for batched assignment proof, without bodies. */
 export function rowPageMembers(
   db: ReadDatabase,
   live: SourceBinding,
   addresses: readonly string[],
 ) {
-  const result = new Map<string, Message[]>();
+  const result = new Map<string, MappingMessage[]>();
   for (const { address, message } of db
-    .select({ address: members.address, message: sourceMessages })
+    .select({
+      address: members.address,
+      message: {
+        id: sourceMessages.id,
+        sourceId: sourceMessages.sourceId,
+        identifier: sourceMessages.identifier,
+        placeId: sourceMessages.placeId,
+        deleted: sourceMessages.deleted,
+        originalMissing: sourceMessages.originalMissing,
+      },
+    })
     .from(members)
     .innerJoin(sourceMessages, eq(members.messageId, sourceMessages.id))
     .innerJoin(

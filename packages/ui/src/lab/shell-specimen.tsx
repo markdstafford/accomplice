@@ -614,6 +614,7 @@ export function LiveViewSpecimen({
         >
           <ListOption
             title="Night garden"
+            placeLabel="Robin, Juno +2"
             unread
             state="Reviewing options"
             time="Dec 2"
@@ -705,6 +706,8 @@ export function LiveViewSpecimen({
         pins={[
           { label: 'Top ask', value: 'Choose a light for the garden path' },
           { label: 'State', value: 'Reviewing options' },
+          { label: 'Participants', value: 'Robin, Juno +2' },
+          { label: 'Summary', value: 'Review the path lights before Friday.' },
         ]}
       />
       <PreviewMessage author="Sam" at={Date.UTC(2026, 10, 30, 17)}>

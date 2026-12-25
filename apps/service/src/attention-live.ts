@@ -1,3 +1,4 @@
+import { chunks, finish } from './display-names.js';
 import {
   assertBrowsePlacements,
   currentConversationBinding,
@@ -30,7 +31,8 @@ import {
   authorizedGroupReplacements,
   conversationViewReads,
   liveCatalog,
-  viewRow,
+  viewPresentation,
+  viewRows,
 } from './view-reads.js';
 import {
   UnsafeProjection,
@@ -181,18 +183,34 @@ export const attentionLive: LiveProvider = {
       proofs.set(position, proof);
       return proof;
     }
+    const presentation = viewPresentation(
+      () => db,
+      currentConversationBinding(db),
+    );
+    type Staged = NonNullable<ReturnType<typeof viewMember>>;
+    const projectedRows = new Map<
+      string,
+      ReturnType<typeof renderRows>[number]
+    >();
+    function renderRows(view: string, refs: readonly Staged[]) {
+      for (const ref of refs) {
+        check();
+        if (!ports.visible(ref)) throw new UnsafeProjection();
+      }
+      return finish(
+        viewRows(ports, presentation, definition(view), refs),
+        check,
+      );
+    }
     return {
       directory,
       view: (viewId) => ({
         groups: () => groupRecords(viewId),
         snapshot: () => {
           provePlacements();
-          const view = definition(viewId);
-          return viewMembers(db, viewId).map((ref) => {
-            check();
-            if (!ports.visible(ref)) throw new UnsafeProjection();
-            return viewRow(ports, view, ref, ref.unread);
-          });
+          return [...chunks(viewMembers(db, viewId))].flatMap((refs) =>
+            renderRows(viewId, refs),
+          );
         },
       }),
       visibility: {
@@ -201,6 +219,37 @@ export const attentionLive: LiveProvider = {
         withdrawal: ({ subjectId }) =>
           rowId.test(subjectId) ? item(subjectId) : undefined,
         structure,
+        prepareRows(changes, views) {
+          const pending = new Map<string, Map<string, Staged>>();
+          for (const change of changes) {
+            check();
+            const { view, event } = change.data;
+            if (
+              change.subjectKind !== 'conversation' ||
+              change.kind !== viewChange ||
+              change.withdrawal ||
+              typeof view !== 'string' ||
+              !views.has(view) ||
+              (event !== 'field' && event !== 'enter')
+            )
+              continue;
+            const id = change.subjectId;
+            provePlacements(rowId.test(id) ? id.slice(2) : undefined);
+            if (!isVisible(id)) throw new UnsafeProjection();
+            const ref = viewMember(db, view, id);
+            if (!ref) {
+              if (event === 'enter') throw new UnsafeProjection();
+              continue;
+            }
+            const fields = pending.get(view) ?? new Map<string, Staged>();
+            fields.set(id, ref);
+            pending.set(view, fields);
+          }
+          for (const [view, refs] of pending)
+            for (const chunk of chunks(refs.values()))
+              for (const row of renderRows(view, chunk))
+                projectedRows.set(view + ':' + row.itemRef.id, row);
+        },
         projectGroups(changes, range, views) {
           const batches = new Map<
             string,
@@ -413,7 +462,8 @@ export const attentionLive: LiveProvider = {
                 if (event === 'enter') throw new UnsafeProjection();
                 return [];
               }
-              const row = viewRow(ports, definition(view), ref, ref.unread);
+              const row = projectedRows.get(view + ':' + subjectId);
+              if (!row) throw new UnsafeProjection();
               return event === 'field'
                 ? [{ type: 'view-row', viewId: view, itemRef, row, position }]
                 : [

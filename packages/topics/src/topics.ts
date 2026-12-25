@@ -204,6 +204,7 @@ export class Topics implements ConversationProjectionObserver {
       database.changeLog.registerKind(kind, { row: 'id' });
     database.changeLog.registerKind('topic.edited', {});
     database.changeLog.registerKind('topic.access.changed', {});
+    database.changeLog.registerKind('topic.presentation.changed', {});
     jobs.defineJobType({
       type: assign,
       payload: rowJob,
@@ -489,6 +490,22 @@ export class Topics implements ConversationProjectionObserver {
     this.#scan(tx);
   }
 
+  readonly #assignmentNotices = new WeakSet<DatabaseTransaction>();
+  readonly #assignmentPurges = new WeakSet<DatabaseTransaction>();
+  assignmentWordingChanged(tx: DatabaseTransaction, withdrawal = false) {
+    const seen = withdrawal ? this.#assignmentPurges : this.#assignmentNotices;
+    if (seen.has(tx) || this.#assignmentPurges.has(tx)) return;
+    seen.add(tx);
+    tx.recordChange({
+      kind: 'topic.presentation.changed',
+      subjectKind: 'topic',
+      subjectId: 'installation',
+      viewHints: ['personal-topics'],
+      data: {},
+      withdrawal,
+    });
+  }
+
   #accessChanged(tx: DatabaseTransaction) {
     tx.recordChange({
       kind: 'topic.access.changed',
@@ -568,7 +585,14 @@ export class Topics implements ConversationProjectionObserver {
     this.#scan(tx);
     return row;
   }
+  readonly #nameObservers: ((tx: DatabaseTransaction, id: string) => void)[] =
+    [];
+  beforeNameWrite(observe: (tx: DatabaseTransaction, id: string) => void) {
+    this.#nameObservers.push(observe);
+  }
   update(tx: DatabaseTransaction, row: Topic, fields: Fields, edit: Edit) {
+    if (fields.name !== undefined && fields.name !== row.name)
+      for (const observe of this.#nameObservers) observe(tx, row.topicId);
     const result = this.catalog.update(tx, row, fields, edit);
     if (result.row.revision === row.revision) return row;
     this.#edit(tx, result.row);

@@ -2,16 +2,13 @@ import { inArray } from 'drizzle-orm';
 import type { ReadDatabase } from '@accomplice/store';
 import type { PreviewPlace } from '@accomplice/contract';
 import { sourceEmoji, type RecordIdentity } from '@accomplice/sources';
-import {
-  currentConversationPlaces,
-  type ConversationBinding,
-} from '@accomplice/conversations';
-import { referenceAccountLabels } from '@accomplice/participants';
+import type { ConversationBinding } from '@accomplice/conversations';
+import { displayNames, slackPlaceUrl } from './display-names.js';
 import {
   parseDisplayBody,
   projectDisplayBody,
   referenceAddress,
-  safeReferenceWording,
+  projectDisplayExcerpt,
   type DisplayBody,
   type ReferenceTarget,
 } from '@accomplice/markdown';
@@ -37,9 +34,6 @@ interface PreviewReferenceResult {
   mentionedPlaces: ReadonlyMap<string, PreviewPlace>;
 }
 
-type PlaceRow = ReturnType<typeof currentConversationPlaces>[number];
-const slackPlaceUrl = (id: string) =>
-  /^[A-Z0-9]{1,32}$/.test(id) ? `https://app.slack.com/archives/${id}` : null;
 export const slackOriginalUrl = (id: string, timestamp: string) => {
   const place = slackPlaceUrl(id);
   return place && /^\d{1,18}\.\d{6}$/.test(timestamp)
@@ -52,7 +46,7 @@ type Lookup = 'native' | 'account' | 'place' | 'emoji';
 const batchSize = 32;
 
 interface StagedInput extends ReferenceInput {
-  display: DisplayBody;
+  display?: DisplayBody;
   author?: ReferenceResult['author'];
 }
 
@@ -66,66 +60,17 @@ export function referenceResolution(
     lookup?: (kind: Lookup, keys: number) => void;
     queried?: () => void;
     picture?: (record: Emoji) => string | undefined;
-    preview?: {
-      containing: ReadonlyMap<string, PlaceRow | undefined>;
-      queried(): void;
-    };
+    preview?: { queried(): void };
+    names?: ReturnType<typeof displayNames>;
   } = {},
 ) {
-  type Label = { label: string; id: string };
-  const accounts = new Map<string, Label | undefined>();
-  const native = new Map<string, Label | undefined>();
-  const places = new Map<string, PreviewPlace | undefined>();
-  const containing = new Map<string, PreviewPlace | undefined>();
+  const names = options.names ?? displayNames(db, binding, options.queried);
+  const { native, opaque: accounts, places, containing } = names;
   const emoji = new Map<string, Emoji | undefined>();
   const seen = { account: accounts, native, place: places, emoji };
-  function rememberPlace(row: PlaceRow) {
-    const name =
-      row.name && safeReferenceWording(row.name.slice(0, 256)).trim();
-    const openUrl = slackPlaceUrl(row.identifier);
-    const place = name
-      ? {
-          key: row.id,
-          name,
-          sourceKind: 'slack',
-          openable: openUrl !== null,
-          openUrl,
-        }
-      : undefined;
-    places.set(row.id, place);
-    containing.set(row.identifier, place);
-  }
-  function* seedPlaces() {
-    for (const [id, row] of options.preview?.containing ?? []) {
-      if (row) rememberPlace(row);
-      else containing.set(id, undefined);
-      yield;
-    }
-  }
   function* loadContaining(ids: ReadonlySet<string>, expired: () => boolean) {
-    let chunk: string[] = [];
-    const load = () => {
-      options.preview?.queried();
-      for (const id of chunk) containing.set(id, undefined);
-      for (const row of currentConversationPlaces(
-        db(),
-        binding,
-        chunk,
-        'native',
-      ))
-        rememberPlace(row);
-      chunk = [];
-    };
-    for (const id of ids) {
-      if (expired()) return;
-      if (!containing.has(id)) chunk.push(id);
-      if (chunk.length === batchSize) load();
-      yield;
-    }
-    if (chunk.length && !expired()) {
-      load();
-      yield;
-    }
+    const pending = names.loadPlaces(ids, 'native', options.preview?.queried);
+    while (!expired() && !pending.next().done) yield;
   }
   function* project(
     inputs: Iterable<ReferenceInput | undefined>,
@@ -135,6 +80,7 @@ export function referenceResolution(
     ) => void | Generator<void>,
     expired: () => boolean = () => false,
     authorReady?: (key: string, author: ReferenceResult['author']) => void,
+    compact = false,
   ): Generator<void> {
     const iterator = inputs[Symbol.iterator]();
     for (;;) {
@@ -152,12 +98,18 @@ export function referenceResolution(
         }
         if (expired()) return;
         if (!next.value) continue;
-        const display = parseDisplayBody(
-          next.value.markdown,
-          next.value.clipped,
-        );
+        // Only simple one-line prose bypasses the parser; all markup,
+        // possible destinations, and clipped prefixes use the same policy.
+        const plain =
+          compact &&
+          !next.value.clipped &&
+          (!next.value.markdown ||
+            /^[\p{L}\p{N}][\p{L}\p{N} ,!?;'’]*$/u.test(next.value.markdown));
+        const display = plain
+          ? undefined
+          : parseDisplayBody(next.value.markdown, next.value.clipped);
         yield;
-        window.push({ ...next.value, display });
+        window.push({ ...next.value, ...(display && { display }) });
       }
       const keys = {
         account: new Set<string>(),
@@ -169,15 +121,18 @@ export function referenceResolution(
       for (const { display, sourceAuthor } of window) {
         if (expired()) return;
         if (
+          !compact &&
           sourceAuthor?.sourceId === binding.sourceId &&
           !native.has(sourceAuthor.identifier)
         )
           keys.native.add(sourceAuthor.identifier);
         if (++merged % batchSize === 0) yield;
-        for (const { kind, id } of display.candidates.values()) {
+        for (const { kind, id } of display?.candidates.values() ?? []) {
           if (expired()) return;
           if (
-            (kind === 'account' || kind === 'place' || kind === 'emoji') &&
+            (kind === 'account' ||
+              kind === 'place' ||
+              (!compact && kind === 'emoji')) &&
             !seen[kind].has(id)
           )
             keys[kind].add(id);
@@ -195,17 +150,17 @@ export function referenceResolution(
           }
           chunk.push(key);
           if (chunk.length === batchSize) {
-            load(kind, chunk);
+            yield* load(kind, chunk);
             chunk = [];
             yield;
           }
         }
         if (expired()) return;
         if (chunk.length) {
-          load(kind, chunk);
+          yield* load(kind, chunk);
           yield;
         }
-        if (kind === 'native') {
+        if (!compact && kind === 'native') {
           for (const input of window) {
             if (expired()) return;
             const source = input.sourceAuthor;
@@ -217,7 +172,7 @@ export function referenceResolution(
               account && ({ kind: 'account', id: account.id } as const);
             input.author = !source
               ? null
-              : account && target && referenceAddress(target)
+              : account?.label && target && referenceAddress(target)
                 ? { label: account.label, target }
                 : { label: 'Unknown author' };
             authorReady?.(input.key, input.author);
@@ -228,30 +183,38 @@ export function referenceResolution(
       for (const input of window) {
         if (expired()) return;
         const mentionedPlaces = new Map<string, PreviewPlace>();
-        const steps = projectDisplayBody(input.display, {
-          label: (target) => {
-            if (target.kind === 'account')
-              return accounts.get(target.id)?.label;
-            const place =
-              target.kind === 'place' ? places.get(target.id) : undefined;
-            if (place && options.preview) mentionedPlaces.set(target.id, place);
-            return place?.name;
-          },
-          discardProjectedLinks: () => mentionedPlaces.clear(),
-          picture: (target, alt) => {
-            const record = emoji.get(target.id);
-            if (!record || alt !== ':' + record.shortcode + ':') return;
-            const place = input.containingPlace;
-            if (
-              record.workspaceId !== null
-                ? record.workspaceId === workspaceId
-                : place?.sourceId === binding.sourceId &&
-                  record.sourceId === place.sourceId &&
-                  record.placeIdentifier === place.identifier
-            )
-              return options.picture?.(record);
-          },
-        });
+        const label = (target: ReferenceTarget) => {
+          if (target.kind === 'account') return accounts.get(target.id)?.label;
+          const place =
+            target.kind === 'place' ? places.get(target.id) : undefined;
+          if (place && options.preview && !compact)
+            mentionedPlaces.set(target.id, place);
+          return place?.name;
+        };
+        const steps = compact
+          ? (function* () {
+              const text = input.display
+                ? yield* projectDisplayExcerpt(input.display, label)
+                : input.markdown.replace(/\s+/gu, ' ').trim();
+              return { text, markdown: null };
+            })()
+          : projectDisplayBody(input.display!, {
+              label,
+              discardProjectedLinks: () => mentionedPlaces.clear(),
+              picture: (target, alt) => {
+                const record = emoji.get(target.id);
+                if (!record || alt !== ':' + record.shortcode + ':') return;
+                const place = input.containingPlace;
+                if (
+                  record.workspaceId !== null
+                    ? record.workspaceId === workspaceId
+                    : place?.sourceId === binding.sourceId &&
+                      record.sourceId === place.sourceId &&
+                      record.placeIdentifier === place.identifier
+                )
+                  return options.picture?.(record);
+              },
+            });
         for (;;) {
           if (expired()) return;
           const step = steps.next();
@@ -283,30 +246,15 @@ export function referenceResolution(
     }
   }
 
-  function load(kind: Lookup, chunk: string[]) {
+  function* load(kind: Lookup, chunk: string[]) {
     options.lookup?.(kind, chunk.length);
-    for (const key of chunk) seen[kind].set(key, undefined);
     if (kind === 'native' || kind === 'account') {
-      for (const { id, identifier, label } of referenceAccountLabels(
-        db(),
-        binding.sourceId,
-        binding.viewer,
-        chunk,
-        kind === 'native' ? 'native' : 'opaque',
-        options.queried,
-      )) {
-        const safe = label && safeReferenceWording(label.slice(0, 256)).trim();
-        const named = safe ? { label: safe, id } : undefined;
-        seen[kind].set(kind === 'native' ? identifier : id, named);
-        if (kind === 'native') accounts.set(id, named);
-      }
+      yield* names.accounts(chunk, kind === 'native' ? 'native' : 'opaque');
     } else if (kind === 'place') {
-      options.queried?.();
-      for (const row of currentConversationPlaces(db(), binding, chunk)) {
-        rememberPlace(row);
-      }
+      yield* names.loadPlaces(chunk, 'opaque');
     } else {
       options.queried?.();
+      for (const id of chunk) emoji.set(id, undefined);
       for (const record of db()
         .select()
         .from(sourceEmoji)
@@ -316,5 +264,5 @@ export function referenceResolution(
     }
   }
 
-  return { project, seedPlaces, loadContaining, containing };
+  return { project, loadContaining, containing, names };
 }

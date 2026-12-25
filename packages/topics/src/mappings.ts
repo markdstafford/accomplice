@@ -27,6 +27,10 @@ import { TopicError, type Topic } from './catalog.js';
 import { personalTopicMappings as mappings } from './schema/topics.js';
 
 export type Message = typeof sourceMessages.$inferSelect;
+export type MappingMessage = Pick<
+  Message,
+  'id' | 'sourceId' | 'identifier' | 'placeId' | 'deleted' | 'originalMissing'
+>;
 export type Fact = typeof sourceEvidence.$inferSelect;
 export type Mapping = typeof mappings.$inferSelect;
 export type SourceBinding = {
@@ -60,7 +64,7 @@ function sourceReadable(
   );
 }
 
-export const placeOf = (message: Message) => ({
+export const placeOf = (message: Pick<Message, 'sourceId' | 'placeId'>) => ({
   sourceId: message.sourceId,
   identifier: message.placeId,
 });
@@ -423,7 +427,7 @@ export function mappingProofs(
 function mappingInputs(
   m: Mapping,
   target: VisibleTarget,
-  eligible: readonly Message[],
+  eligible: readonly MappingMessage[],
   paths: ReturnType<typeof workItemPaths>,
   facts: (
     native: RecordIdentity,
@@ -435,7 +439,7 @@ function mappingInputs(
   const result: MappingInput[] = [];
   const add = (
     path: string,
-    message: Message,
+    message: MappingMessage,
     refs: string[],
     reason: string,
   ) => {
@@ -582,18 +586,18 @@ function workItemPaths(
 }
 
 function pathsFromInputs(
-  messages: readonly Message[],
-  lookup: (message: Message) => readonly Fact[],
+  messages: readonly MappingMessage[],
+  lookup: (message: MappingMessage) => readonly Fact[],
   allowed: (fact: Fact) => boolean,
   workItem: (native: RecordIdentity) => ReturnType<typeof itemByNative>,
   referenceAt: (
-    message: Message,
+    message: MappingMessage,
     position: number,
   ) => typeof sourceReferences.$inferSelect | undefined,
 ) {
   const paths: {
     native: RecordIdentity;
-    message: Message;
+    message: MappingMessage;
     fact: Fact;
     refs: string[];
   }[] = [];
@@ -839,7 +843,7 @@ export function mappingReader(
     kind: TopicTarget['kind'],
     target: RecordIdentity,
   ) => links.get(nativeKey(native))?.get(typedKey(kind, target)) ?? [];
-  return (byAddress: ReadonlyMap<string, Message[]>) => {
+  return (byAddress: ReadonlyMap<string, MappingMessage[]>) => {
     const references = new Map<string, typeof sourceReferences.$inferSelect>();
     const keys = [
       ...new Set(
@@ -861,7 +865,7 @@ export function mappingReader(
     const result = new Map<string, MappingInput[]>();
     for (const [address, messages] of byAddress) {
       const eligible = messages.filter((m) => !m.deleted && !m.originalMissing);
-      const byPlace = new Map<string, Message[]>();
+      const byPlace = new Map<string, MappingMessage[]>();
       for (const message of eligible) {
         const key = typedKey('place', placeOf(message));
         if (targets.has(key)) append(byPlace, key, message);

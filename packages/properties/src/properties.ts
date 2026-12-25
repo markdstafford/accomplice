@@ -821,28 +821,7 @@ export class Properties {
 
   /** Access and exact clocks for preselected proof references in one read. */
   lastKnownMaterials(db: ReadDatabase, refs: Iterable<string>) {
-    const batch = readMaterials(db, refs);
-    return {
-      capture: (ref: string) => captureExternal(db, ref, false, true, batch),
-      /** Distinguish a known withdrawal from material never acquired. */
-      revoked: (ref: string) => {
-        const row = batch.material(ref);
-        return (
-          !!row && (row.deleted || (!row.accessible && row.accessEpoch > 0))
-        );
-      },
-      current: (entry: MaterialEvidence) => {
-        const row = batch.material(entry.materialRef);
-        return (
-          !!row &&
-          row.accessible &&
-          !row.deleted &&
-          row.accessEpoch === entry.accessEpoch &&
-          row.currentVersion === entry.observedVersion &&
-          isAccessible(db, entry, true, true, batch)
-        );
-      },
-    };
+    return readLastKnownMaterials(db, refs);
   }
 
   readValue(
@@ -1831,4 +1810,30 @@ export function* readStoredViewProperty(
     yield;
   }
   return { ...slot.state, stale: slot.stale };
+}
+
+export function readLastKnownMaterials(
+  db: ReadDatabase,
+  refs: Iterable<string>,
+) {
+  const batch = readMaterials(db, refs);
+  return {
+    capture: (ref: string) => captureExternal(db, ref, false, true, batch),
+    /** Distinguish a known withdrawal from material never acquired. */
+    revoked: (ref: string) => {
+      const row = batch.material(ref);
+      return !!row && (row.deleted || (!row.accessible && row.accessEpoch > 0));
+    },
+    current: (entry: MaterialEvidence) => {
+      const row = batch.material(entry.materialRef);
+      return (
+        !!row &&
+        row.accessible &&
+        !row.deleted &&
+        row.accessEpoch === entry.accessEpoch &&
+        row.currentVersion === entry.observedVersion &&
+        isAccessible(db, entry, true, true, batch)
+      );
+    },
+  };
 }

@@ -39,6 +39,8 @@ These are the baseline, not a complete list: later settings, such as coloring ro
 Filter, sort, and group use only properties whose kind allows it (`properties`); text properties can be
 shown and searched but not filtered, sorted, or grouped.
 
+When there's no generated title or summary, views show a short excerpt of the message, using only names you're allowed to see. A direct message keeps its own title, with the person's name beside it. A group message is labeled with the people Accomplice can name, which may not be everyone in it.
+
 ### Which items a view can show
 
 Before any filter runs, two rules decide which items a view may contain:

@@ -660,7 +660,17 @@
 .ac-ui-row[data-unread='true'] strong {
   font-weight: var(--font-weight-ui-semibold);
 }
+.ac-ui-row-place {
+  display: inline-block;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .ac-ui-row-summary-slot,
+.ac-ui-row-place,
 .ac-ui-row time {
   color: var(--color-text-muted);
 }

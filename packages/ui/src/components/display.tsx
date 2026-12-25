@@ -87,12 +87,24 @@ export function Banner({
 type RowPresentation = {
   title: string;
   state?: string | undefined;
+  placeLabel?: string | undefined;
   time?: string | undefined;
   properties?: ReactNode;
   unread?: boolean;
 };
 
-function RowBody({ title, state, time, properties, unread }: RowPresentation) {
+export function RowPlaceLabel({ children }: { children: string }) {
+  return <bdi className="ac-ui-row-place">{children}</bdi>;
+}
+
+function RowBody({
+  title,
+  placeLabel,
+  state,
+  time,
+  properties,
+  unread,
+}: RowPresentation) {
   return (
     <>
       <span className="ac-ui-row-gutter">
@@ -104,10 +116,11 @@ function RowBody({ title, state, time, properties, unread }: RowPresentation) {
         )}
       </span>
       <span className="ac-ui-row-text">
-        <strong>{title}</strong>
+        <strong dir="auto">{title}</strong>
+        {placeLabel && <RowPlaceLabel>{placeLabel}</RowPlaceLabel>}
         {state !== undefined && (
           <span className="ac-ui-row-summary-slot">
-            <span>{state}</span>
+            <span dir="auto">{state}</span>
           </span>
         )}
       </span>
@@ -119,6 +132,7 @@ function RowBody({ title, state, time, properties, unread }: RowPresentation) {
 
 export function Row({
   title,
+  placeLabel,
   state,
   time,
   properties,
@@ -143,7 +157,7 @@ export function Row({
       onClick={onSelect}
       data-unread={unread || undefined}
     >
-      <RowBody {...{ title, state, time, properties, unread }} />
+      <RowBody {...{ title, placeLabel, state, time, properties, unread }} />
     </button>
   );
 }
@@ -151,6 +165,7 @@ export function Row({
 /** Use inside a listbox with caller-owned aria-activedescendant and selection. */
 export function ListOption({
   title,
+  placeLabel,
   state,
   time,
   properties,
@@ -176,7 +191,7 @@ export function ListOption({
       aria-selected={selected}
       data-unread={unread || undefined}
     >
-      <RowBody {...{ title, state, time, properties, unread }} />
+      <RowBody {...{ title, placeLabel, state, time, properties, unread }} />
     </div>
   );
 }

@@ -1318,7 +1318,13 @@ job and foreground replay reconcile generated work from that suffix. The separat
   a bounded UTF-8 prefix only for paired bodies. `packages/markdown/src/read-projection.ts`
   rebuilds safe wording and display Markdown; neither becomes stored Markdown.
   `view-rest.ts` emits all staged slots in the original order, including the missing-pair,
-  empty and deadline states. Title and pin safety is preview-wire only, not #153.
+  empty and deadline states. #153 shares lead presentation across preview, live/REST
+  rows (including reconstructed cohorts), and authorized topic assignments.
+  `conversation-presentation.ts` batches proved lead identities and normalized prefixes;
+  `display-names.ts` owns exact-account, admitted place, and source-local group handle
+  matching. `packages/markdown/src/excerpt.ts` owns grapheme-safe title and Summary cuts.
+  Compact wording shares the reference/destination walk without Markdown serialization.
+  The same read-attempt name cache serves preview headings, pins and the timeline.
 - Migration 0042 extends the existing fence; Store's `preview-content-changes.ts`
   uses TEMP triggers with transaction-local keys and compares former and current
   rows for changed pairs against recorded item invalidations. Unplaced bodies
@@ -1336,7 +1342,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `apps/service/src/view-writer.ts` wires transactional ref invalidations and
   authorized conversation transfers. Sources and Participants expose owner pre-write
   hooks. The view writer compares the same authorized heading read after derived
-  writes and queues only changed heading IDs. Names stay out of the log. Topic
+  writes and queues only changed heading IDs. `view-label-writes.ts` compares effective
+  name changes against first-message references, lead places and configured property
+  values, recording direct identity-only field events without dirtying placement. Replay
+  stages rows for the same bounded presenter before encoding. Names stay out of the log. Topic
   invalidation and actual denial retain their broad proof or fence.
   Pure place metadata doesn't reflow placement or advance the structural row clock.
   The Places rule refreshes exact proof without an item display notice when its
@@ -1393,7 +1402,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   and ignores stale revisions and replaced connections. `motion/row-motion.ts` passes committed
   placements, structural transitions and withdrawals to shared row effects.
 - `packages/ui/src/components/live-view.tsx` owns chips, preview property
-  layout, settings rows and feedback placement. Its lab samples are in
+  layout, settings rows and feedback placement. `display.tsx` carries a separate DM
+  metadata label in existing row geometry, and Topics uses it beside assignment titles.
+  Its lab samples are in
   `lab/shell-specimen.tsx`. `components/triage.tsx` owns named listbox groups, the animated
   rail, actions layout, and completion; `lab/grouped-views-specimen.tsx` uses the same components.
   The library takes content and commands as props;

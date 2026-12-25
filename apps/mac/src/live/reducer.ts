@@ -39,6 +39,7 @@ export interface ViewState {
   readonly withdrawnAt: ReadonlyMap<string, number>;
   readonly previewPurges?: ReadonlyMap<string, number>;
   readonly previewContentAt?: number;
+  readonly previewResetAt?: number;
   readonly previewHeld?: boolean;
   readonly ordinaryPosition: number;
   /** Full event identities only at the current ordinary position, grouped by ref. */
@@ -226,7 +227,14 @@ export function applyViewEvent(
     case 'preview-content-invalidated':
       return event.position <= (state.previewContentAt ?? -1)
         ? state
-        : { ...state, previewContentAt: event.position, previewHeld: true };
+        : {
+            ...state,
+            previewContentAt: event.position,
+            ...(!event.soft && {
+              previewHeld: true,
+              previewResetAt: event.position,
+            }),
+          };
     case 'withdrawn':
       return withdraw(state, event);
     case 'caught-up':

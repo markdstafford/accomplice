@@ -47,10 +47,13 @@ export function cohortMessage(
 }
 
 // The same proof guards both fallback staging and the later bounded body read.
-const pairedMessage = (binding: ConversationBinding, id: string) => sql`
+const pairedMessage = (
+  binding: ConversationBinding,
+  filter: ReturnType<typeof sql>,
+) => sql`
   FROM source_messages AS message
   LEFT JOIN source_message_bodies AS body ON body.message_id = message.id
-  WHERE message.id = ${id} AND message.source_id = ${binding.sourceId}
+  WHERE ${filter} AND message.source_id = ${binding.sourceId}
     AND message.deleted = 0 AND message.original_missing = 0
     AND EXISTS (
       SELECT 1 FROM sources AS source
@@ -71,9 +74,14 @@ export function previewMessageSlot(
   binding: ConversationBinding,
   id: string,
 ) {
-  return db.get<{ at: number; bytes: number | null }>(sql`
-    SELECT message.source_time_ms AS at, length(CAST(body.markdown AS BLOB)) AS bytes
-    ${pairedMessage(binding, id)}
+  return db.get<{
+    at: number;
+    bytes: number | null;
+    place: string;
+    timestamp: string;
+  }>(sql`
+    SELECT message.source_time_ms AS at, message.place_id AS place, message.timestamp, length(CAST(body.markdown AS BLOB)) AS bytes
+    ${pairedMessage(binding, sql`message.id = ${id}`)}
   `);
 }
 
@@ -82,35 +90,44 @@ export function previewMessageInput(
   binding: ConversationBinding,
   id: string,
 ): ReferenceInput | undefined {
-  const row = db.get<{
+  return previewMessageInputs(db, binding, [id])[0];
+}
+
+export function previewMessageInputs(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  ids: readonly string[],
+  pairedOnly = true,
+): ReferenceInput[] {
+  const rows = db.all<{
+    id: string;
     prefix: Uint8Array | null;
-    clipped: 0 | 1;
+    clipped: 0 | 1 | null;
     author: string | null;
     place: string;
     timestamp: string;
   }>(sql`
-    SELECT CASE WHEN body.markdown = '' THEN NULL
+    SELECT message.id, CASE WHEN body.markdown = '' THEN NULL
       ELSE substr(CAST(body.markdown AS BLOB), 1, ${displayBodyBytes}) END AS prefix,
       length(CAST(body.markdown AS BLOB)) > ${displayBodyBytes} AS clipped,
       message.author, message.place_id AS place, message.timestamp
-    ${pairedMessage(binding, id)} AND body.message_id IS NOT NULL
+    ${pairedMessage(binding, sql`message.id IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`)}
+    ${pairedOnly ? sql`AND body.message_id IS NOT NULL` : sql``}
   `);
-  if (!row) return;
-  return {
-    key: id,
-    markdown: new TextDecoder('utf-8', { ignoreBOM: true }).decode(
-      row.prefix ?? undefined,
-      {
-        stream: !!row.clipped,
-      },
-    ),
+  return rows.map((row) => ({
+    key: row.id,
+    markdown: row.prefix
+      ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(row.prefix, {
+          stream: !!row.clipped,
+        })
+      : '',
     clipped: !!row.clipped,
     ...(row.author !== null && {
       sourceAuthor: JSON.parse(row.author) as RecordIdentity,
     }),
     containingPlace: { sourceId: binding.sourceId, identifier: row.place },
     timestamp: row.timestamp,
-  };
+  }));
 }
 
 export function* readCohortValues(
@@ -124,14 +141,19 @@ export function* readCohortValues(
   let activityPending = false;
   let opened: number | null = null;
   let hasUncoveredMember = false;
-  let firstText: string | undefined;
+  let firstEligible: string | undefined;
+  let leadPlace: string | undefined;
   const places = new Map<string, ReturnType<typeof currentConversationPlace>>();
   const locationRefs: { itemKind: 'source-place'; itemId: string }[] = [];
   for (const id of members) {
     const message = cohortMessage(db(), binding, id);
     yield;
     if (!message) return;
-    if (!message.missing) firstText ??= id;
+    leadPlace ??= message.placeId;
+    if (!message.missing && !firstEligible) {
+      firstEligible = id;
+      leadPlace = message.placeId;
+    }
     if (!places.has(message.placeId)) {
       const place = currentConversationPlace(db(), binding, message.placeId);
       places.set(message.placeId, place);
@@ -174,7 +196,8 @@ export function* readCohortValues(
     // Full choice coverage without exact-cohort breakthrough evidence is
     // not proof of unsuppression. An uncovered member proves partial/no coverage.
     unsuppressed: hasUncoveredMember,
-    firstText,
+    firstEligible,
+    leadPlace,
     places,
     value: (name: string) => values.get(name) ?? pending(),
     unread: unread.state === 'set' && unread.value === true,

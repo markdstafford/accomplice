@@ -217,7 +217,8 @@ At 1280×800, compact:
 - `PreviewHeader` places the source name beside ghost action icons. `PreviewMessage` preserves
   plain text and line breaks, with a local timestamp and an author only when supplied.
   Separate title, metadata and messages by 12px.
-  `PreviewProperties` uses a 72px label column and the saved pin order. The
+  `PreviewProperties` uses the saved pin order and a shared label column with
+  a 72px minimum that grows to fit labels such as Participants on one line. The
   compact shell stacks the preview rather than removing it. A completed
   splitter gesture, not a resize of the window, writes the preferred fraction.
 - `ViewSettingsPanel` and `ViewSettingRow` use the shared viewport-constrained

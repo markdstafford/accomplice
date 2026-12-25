@@ -2011,12 +2011,24 @@ test('live view preview pins and settings use the shared layout and overlay', as
         const specimen = previewFor(page, theme).locator(
           '[data-specimen="live-view"]',
         );
-        expect(
-          await specimen
-            .locator('dt')
-            .first()
-            .evaluate((label) => label.getBoundingClientRect().width),
-        ).toBe(72);
+        const labels = specimen.locator('.ac-ui-preview-properties dt');
+        const widths = await labels.evaluateAll((nodes) =>
+          nodes.map((label) => label.getBoundingClientRect().width),
+        );
+        expect(widths[0]).toBeGreaterThanOrEqual(72);
+        expect(new Set(widths).size).toBe(1);
+        const { width, lines } = await labels
+          .filter({ hasText: /^Participants$/ })
+          .evaluate((label) => {
+            const text = document.createRange();
+            text.selectNodeContents(label);
+            return {
+              width: label.getBoundingClientRect().width,
+              lines: Array.from(text.getClientRects(), (rect) => rect.width),
+            };
+          });
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toBeLessThanOrEqual(width);
         const done = specimen.getByRole('button', { name: 'Done' });
         await done.hover();
         const portal = portalFor(page, theme);

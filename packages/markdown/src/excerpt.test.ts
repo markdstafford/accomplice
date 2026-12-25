@@ -102,4 +102,22 @@ describe('compact normalized display wording', () => {
       ),
     ).toBe(false);
   });
+
+  it('clips between adjacent shortcodes without discarding complete ones', () => {
+    const check = ':white_check_mark:';
+    expect(clipExcerpt(check.repeat(6), 100)).toBe(check.repeat(5) + '…');
+    expect(clipExcerpt('Ready ' + check.repeat(6), 100)).toBe(
+      'Ready ' + check.repeat(5) + '…',
+    );
+  });
+
+  it('clips ordinary text attached to a shortcode without splitting the shortcode', () => {
+    const text = 'Ready:shipit:tomorrow';
+    expect(clipExcerpt(text, 14)).toBe('Ready:shipit:…');
+    expect(clipExcerpt(text, 13)).toBe('Ready…');
+    expect(clipExcerpt('a'.repeat(120) + ':shipit:', 100)).toBe(
+      'a'.repeat(99) + '…',
+    );
+    expect(clipExcerpt(':shipit:tomorrow', 8)).toBe('…');
+  });
 });

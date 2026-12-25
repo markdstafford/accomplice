@@ -40,6 +40,35 @@ replay separately. It did not count all SQL reads, transport restarts, browser
 redraws, or bulk snapshot recovery. No end-to-end import processor measurement
 or host acceptance is claimed.
 
+### Round 2 follow-up
+
+The direct discovery design is unchanged and still fails the writer gate. The follow-up
+used the same pinned Node and baseline source, added a channel mention in one lead,
+and timed isolated writes in the seeded store. The standalone Sources save and channel
+rename park downstream formation; these figures do not include processing or redraw.
+Wall-clock samples varied with host load; the isolated original run remains the
+comparison for the full page/profile distributions.
+
+| Additional fixture measurement | 1,000 baseline → candidate | 1,500 baseline → candidate |
+| --- | ---: | ---: |
+| Single-account rename | 5.3 → 228.6 ms | 7.4 → 56.8 ms |
+| Single-channel rename | 7.5 → 41.1 ms | 8.7 → 87.2 ms |
+| Standalone Sources message save | 4.1 → 6.2 ms | 5.7 → 7.9 ms |
+| 300 account renames in one transaction | 1.24 → 2.32 s | 1.46 → 2.49 s |
+| Single-profile phase wall time | 2.04 → 13.79 s | 2.67 → 17.81 s |
+| Bulk direct field records | 0 → 550 | 0 → 600 |
+| Bulk All preparation restarts | 1 → 1 | 1 → 1 |
+| Candidate overflow rejection frames | 1 | 1 |
+
+The mass write occurs once between All preparation and admission. The REST read retries
+once. The candidate replay uses a deterministic exhausted work budget and emits just
+one snapshot request, then no further refresh from the admitted checkpoint. That counts
+the recovery path, not the host rate of naturally exhausted replay.
+
+Still unmeasured: end-to-end import processor, ordinary saves including downstream
+formation, total SQL reads, natural-budget replay and browser redraws. No owner
+decision authorizes advancing, changing the discovery design, or waiving checks.
+
 ## Browser
 
 Neither the baseline nor the candidate synthetic rehearsal could bind loopback (`listen EPERM`),
@@ -59,3 +88,14 @@ comparison, densities, themes, and narrow preview checks were not exercised.
   and was stopped. A separate offline install confirmed an uncached tarball. No
   static-unit, browser, integration, or native-mac group completed through the
   launcher. Packaging was not selected.
+
+In round 2 the loopback probe still returned `EPERM`. The pinned `pnpm verify`
+launcher could not open the pnpm store operation lock; static-unit, browser,
+integration and native-mac did not run, and packaging was not selected.
+The wider service unit run was stopped without a summary. Focused in-process
+checks cover real record mutations and name/support loss, assignment parity and
+refresh, final-send account and DM withdrawal races, and mass replay recovery.
+The replacement-row test supplies the reconstructed cohort at the routing seam
+and exercises the real REST encoding; it does not rerun historical reconstruction.
+Mac's jsdom test checks wire-field drawing and the list and preview anchors with
+synthetic geometry, not browser layout, accessibility, or redraw cost.

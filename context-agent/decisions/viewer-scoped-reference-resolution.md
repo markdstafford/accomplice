@@ -31,8 +31,12 @@ Reviewed the TEMP list and migration 0042 against the Sources, Participants and 
 See [verification and measurements](../wiki/preview-reference-verification.md).
 
 For #153, raw account/place name updates are not preview notices by themselves. The writer
-compares effective display wording and emits the existing content-free notice as a soft
-refresh. A hard access or body notice in the same range wins. Exact-account grant,
+compares effective display wording. The candidate carries an optional `soft: true`
+on the existing content-free notice to refresh without purging. This wire addition
+is not in the approved spec, and awaits an explicit owner decision before advancement.
+A hard access or body notice in the same range wins. Exact-account denial,
 name-support withdrawal and source binding changes still take the immediate purge path.
+Account access restoration captures the denied name basis before the write so staged
+rows and topic assignments can refresh without waiting for another event.
 Group DM handle matches are exact, checked for ambiguity before access filtering, and
 used only as display hints. See [Direct label publication](direct-label-publication.md).

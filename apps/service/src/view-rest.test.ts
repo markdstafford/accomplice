@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
 import { routes } from '@accomplice/contract';
+import * as conversations from '@accomplice/conversations';
 import { Jobs } from '@accomplice/jobs';
 import { Properties } from '@accomplice/properties';
 import {
@@ -196,6 +197,62 @@ test('a configured pending Summary keeps its state and carries only additional w
       property: 'summary',
     });
   } finally {
+    writer.close();
+  }
+});
+
+test('REST replacement rows present only the admitted reconstructed cohort', () => {
+  const writer = new ApplicationDatabase(':memory:');
+  const replacement = 'b'.repeat(43);
+  // Leave the historical proof algorithm to its own fixture. Inject only
+  // its result; the real replacement branch must read and format the inputs.
+  const restore = vi
+    .spyOn(conversations, 'resolveBrowseCohorts')
+    .mockImplementation(function* () {
+      yield;
+      return new Map([
+        [
+          itemId.slice(2),
+          [{ address: replacement, members: ['message-1', 'message-2'] }],
+        ],
+      ]);
+    });
+  try {
+    writer.migrate();
+    referenceFixture(writer);
+    const source =
+      'Review the release notes. '.repeat(4) +
+      '[old](accomplice://accounts/account-alex) checks the draft';
+    writer.transaction((tx) => {
+      addMessage(tx, 0, 'The displaced row must not be reused');
+      addMessage(tx, 1, 'Unavailable original', {
+        missing: true,
+        place: 'CSECOND',
+      });
+      addMessage(tx, 2, source);
+      tx.db.run(
+        sql`UPDATE source_places SET type = 'dm', name = NULL, dm_peer = 'UALEX' WHERE id = 'place-room'`,
+      );
+      tx.db.run(
+        sql`UPDATE views SET definition_json = json_set(definition_json, '$.rowProperties', json('["summary"]')) WHERE id = 'local-all'`,
+      );
+    });
+    const row = restRow(writer);
+    expect(row.itemRef.id).toBe('r-' + replacement);
+    expect(row.fields).toMatchObject({
+      title: expect.stringMatching(/^Review the release notes\..+…$/),
+      placeLabel: 'Alex',
+    });
+    expect(row.properties).toEqual([
+      {
+        property: 'summary',
+        state: 'pending',
+        fallbackText:
+          'Review the release notes. '.repeat(4) + '@Alex checks the draft',
+      },
+    ]);
+  } finally {
+    restore.mockRestore();
     writer.close();
   }
 });
@@ -541,6 +598,135 @@ test('a high-fan-out row is proved and grouped across turns without truncating v
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test.each(['account', 'dm'] as const)(
+  'preview retries when %s access is revoked after preparation',
+  async (lost) => {
+    const folder = mkdtempSync(join(tmpdir(), 'readable-preview-withdrawal-'));
+    const path = join(folder, 'preview.sqlite');
+    const writer = new ApplicationDatabase(path);
+    writer.migrate();
+    const { records } = referenceFixture(writer);
+    writer.transaction((tx) => {
+      tx.db
+        .run(sql`UPDATE source_places SET type = 'dm', name = NULL, dm_peer = 'UALEX'
+        WHERE id = 'place-room'`);
+      tx.db
+        .run(sql`UPDATE source_place_access SET source_version = '{"kind":"snapshot","sequence":1}'
+        WHERE place = 'CROOM'`);
+      addMessage(
+        tx,
+        0,
+        '[stale](accomplice://accounts/account-alex) reads the draft',
+      );
+      addMessage(tx, 1, 'Retained channel message', { place: 'CSECOND' });
+    });
+    const reader = openCommittedReader(path);
+    const debug = vi.fn();
+    let revoke = false;
+    const transport = new LiveTransport(
+      reader,
+      new PublicationPermit(),
+      new LiveProviders([attentionLive]),
+      1000,
+      { debug, warn: vi.fn() },
+      undefined,
+      undefined,
+      {
+        trace() {},
+        afterPrepare() {
+          if (!revoke) return;
+          revoke = false;
+          const version = { kind: 'snapshot', sequence: 2 } as const;
+          writer.transaction((tx) => {
+            if (lost === 'account')
+              records.accountAccess(
+                tx,
+                'account-alex',
+                fixtureViewer,
+                false,
+                version,
+              );
+            else
+              records.access(
+                tx,
+                {
+                  place: { sourceId: fixtureSource, identifier: 'CROOM' },
+                  viewer: fixtureViewer,
+                  visible: false,
+                  sourceVersion: version,
+                },
+                fixtureNow,
+              );
+          });
+        },
+      },
+    );
+    const settings = readSettings({});
+    const bearer = Buffer.alloc(32, 31);
+    const app = buildApp({
+      settings,
+      live: transport,
+      now: Date.now,
+      accessSecret: bearer,
+      database: {
+        async probe() {
+          return true;
+        },
+        async list() {
+          return { ok: true, value: [] };
+        },
+        async mutate() {
+          throw new Error('Read-only fixture');
+        },
+      },
+      lifecycle: { status: 'ready' },
+      version: 'test',
+      logger: { level: 'silent' },
+    });
+    const request = () =>
+      app.inject({
+        url: '/v1/items/' + itemId + '/preview?view=local-all',
+        headers: {
+          host: '127.0.0.1:' + settings.port,
+          authorization: 'Bearer ' + bearer.toString('base64url'),
+        },
+      });
+    try {
+      const original = await request();
+      expect(original.statusCode, original.body).toBe(200);
+      expect(original.json()).toMatchObject({
+        title: '@Alex reads the draft',
+        place: 'Alex',
+      });
+      revoke = true;
+      const response = await request();
+      expect(response.statusCode, response.body).toBe(200);
+      const body = routes.getItemPreview.responses[200].schema.parse(
+        response.json(),
+      );
+      if (lost === 'account') {
+        expect(body.title).toBe('@someone reads the draft');
+        expect(body.place).toBe('Direct message');
+        expect(response.body).not.toMatch(/Alex|account-alex/);
+      } else {
+        expect(body.title).toBe('Retained channel message');
+        expect(body.place).toBe('#second');
+        expect(response.body).not.toMatch(/reads the draft|place-room|CROOM/);
+      }
+      expect(debug.mock.calls.at(-1)?.[0]).toMatchObject({
+        code: 'preview_admitted',
+        restarts: 1,
+      });
+    } finally {
+      transport.closeStreams();
+      await app.close();
+      reader.close();
+      writer.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  },
+);
 
 test('preview resolves 300 chronological slots with one containing-place query and retries a same-head edit', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'reference-preview-'));

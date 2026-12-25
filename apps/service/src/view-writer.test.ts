@@ -6,7 +6,12 @@ import { Jobs, type JobEvent } from '@accomplice/jobs';
 import { routes, streamEvent } from '@accomplice/contract';
 import * as propertyReads from '@accomplice/properties';
 import { Properties } from '@accomplice/properties';
-import { Participants } from '@accomplice/participants';
+import {
+  Participants,
+  participantViewMaterial,
+} from '@accomplice/participants';
+import { Topics } from '@accomplice/topics';
+import Fastify from 'fastify';
 import {
   CommonRecords,
   initialHealth,
@@ -30,10 +35,13 @@ import { attachConversationViews } from './view-writer.js';
 import { attentionLive } from './attention-live.js';
 import { LiveProviders } from './live/providers.js';
 import { renderBatch, WorkBudgetExceeded } from './live/replay.js';
+import { LiveTransport } from './live/transport.js';
 import { PublicationPermit } from './live/permit.js';
 import { encodeMarker } from './live/marker.js';
 import { RestBody } from './live/rest-body.js';
 import { prepareConversationRead } from './view-rest.js';
+import { sealTopicRead } from './topics-writer.js';
+import { topicsLive } from './topics-live.js';
 import type { NameDiscoverySample } from './view-label-writes.js';
 
 type FillMeasurement = {
@@ -51,6 +59,7 @@ function fixture(
   withParticipants = false,
   measurement?: FillMeasurement,
   measureNames?: (sample: NameDiscoverySample) => void,
+  withTopics = false,
 ) {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(Date.UTC(2026, 11, 20));
@@ -154,12 +163,31 @@ function fixture(
     },
   );
   if (hook) hook.mockRestore();
+  const topics = withTopics
+    ? new Topics(db, properties, jobs, {
+        viewer: viewOwner,
+        now: Date.now,
+        author: () => undefined,
+        person: () => undefined,
+        scope: (tx, address, viewer, intent) =>
+          formation.currentScope(tx, address, viewer, intent),
+        prepare: (tx, viewer) => formation.prepareProjection(tx, viewer),
+        generate: async () => ({ kind: 'finished' }),
+      })
+    : undefined;
+  if (topics) {
+    formation.observeProjection(topics);
+    records.onProjectionChange((tx, change) =>
+      topics.recordsChanged(tx, change),
+    );
+  }
   const legacyMessageCount = properties.registerRuleProjection(
     'conversation',
     'messageCount',
   );
   const writer = attachConversationViews(db, jobs, formation, records, {
     ...(participants && { participants }),
+    ...(topics && { topics }),
     ...(measureNames && { measureNames }),
   });
   formation.initialize();
@@ -225,6 +253,8 @@ function fixture(
     jobs,
     properties,
     records,
+    participants,
+    topics,
     viewer,
     place,
     sourceVersion,
@@ -1115,9 +1145,553 @@ async function legacyFill() {
   }
 }
 
+test('record writes patch only the rows consuming a changed channel, peer or handle', async () => {
+  const f = fixture(false, undefined, undefined, true);
+  const { db, jobs, records, sourceId, viewer, tick, place } = f;
+  const view = 'local-all';
+  const version = (sequence: number) =>
+    ({ kind: 'snapshot', sequence }) as const;
+  const group = { sourceId, identifier: 'GGROUP' };
+  const dm = { sourceId, identifier: 'DDIRECT' };
+  const longOpening = 'Review the release notes. '.repeat(4);
+  const account = (
+    tx: DatabaseTransaction,
+    identifier: string,
+    name: string,
+    handle: string,
+    sequence: number,
+  ) =>
+    records.account(
+      tx,
+      {
+        sourceId,
+        identifier,
+        name,
+        handle,
+        kind: 'person',
+        sourceVersion: version(sequence),
+      },
+      Date.now(),
+    ).id;
+  const read = () =>
+    db.read((db) =>
+      attentionLive
+        .read(db, () => {})
+        .view(view)
+        .snapshot(),
+    );
+  let robin: string;
+  let duplicate: string;
+  try {
+    jobs.start();
+    await tick();
+    db.transaction((tx) => {
+      robin = account(tx, 'UROBIN', 'Robin', 'robin', 1);
+      account(tx, 'UJUNO', 'Juno', 'not-juno', 1);
+      duplicate = account(tx, 'UOTHER', 'Other', 'other', 1);
+      records.accountAccess(tx, duplicate, viewer, false, version(1));
+      for (const [location, fields] of [
+        [group, { type: 'group-dm', name: 'mpdm-robin--juno-1' }],
+        [dm, { type: 'dm', name: null, dmPeer: 'UROBIN' }],
+      ] as const) {
+        records.access(
+          tx,
+          { place: location, viewer, visible: true, sourceVersion: version(1) },
+          Date.now(),
+        );
+        records.place(
+          tx,
+          { ...location, ...fields, sourceVersion: version(1) },
+          Date.now(),
+          viewer,
+        );
+      }
+    });
+    await tick();
+    db.transaction((tx) => {
+      const channel = records.place(
+        tx,
+        { ...place, type: 'channel', name: 'Room', sourceVersion: version(1) },
+        Date.now(),
+        viewer,
+      ).id;
+      for (const [i, location, markdown] of [
+        [1, place, `Review in [old](accomplice://places/${channel})`],
+        [2, group, 'Group plans'],
+        [3, dm, `[old](accomplice://accounts/${robin!}) reviews the draft`],
+        [
+          4,
+          place,
+          `${longOpening}[old](accomplice://accounts/${robin!}) reviews the draft`,
+        ],
+      ] as const) {
+        const message = f.message(i * 3_600);
+        records.message(
+          tx,
+          {
+            ...message,
+            identifier: location.identifier + '/' + message.timestamp,
+            place: location,
+            sourceVersion: f.original,
+            markup: { ...f.markup, text: 'Not the normalized wording' },
+            body: {
+              original: { text: 'Not the normalized wording' },
+              normalize: () => ({ markdown, context: {}, translation: {} }),
+            },
+          },
+          Date.now(),
+          viewer,
+        );
+      }
+    });
+    await tick();
+    const initial = read();
+    expect(initial).toHaveLength(4);
+    const ref = (title: string) =>
+      initial.find((row) => row.fields.title === title)!.itemRef.id;
+    const channelRow = ref('Review in #Room');
+    const groupRow = ref('Group plans');
+    const dmRow = ref('@Robin reviews the draft');
+    const summaryRow = initial.find((row) =>
+      String(row.fields.title).startsWith('Review the release notes.'),
+    )!;
+    const summaryId = summaryRow.itemRef.id;
+    const fields = (id: string) =>
+      read().find((row) => row.itemRef.id === id)!.fields;
+    const write = (
+      change: (tx: DatabaseTransaction) => void,
+      expected: string[],
+    ) => {
+      const before = db.read(readLogHead);
+      db.transaction(change);
+      const actual = db.read((db) =>
+        readLogRange(db, before.head, readLogHead(db).head)
+          .filter((row) => row.data.event === 'field' && row.data.view === view)
+          .map((row) => row.subjectId),
+      );
+      expect(actual.sort()).toEqual([...expected].sort());
+      return { databaseId: before.databaseId, position: before.head };
+    };
+    const providers = new LiveProviders([attentionLive]);
+    const replay = (checkpoint: ReturnType<typeof write>) =>
+      db.read((db) =>
+        renderBatch(
+          db,
+          providers,
+          new Set([view]),
+          checkpoint,
+          false,
+          1_000,
+          () => {},
+        ),
+      );
+    const renamed = write(
+      (tx) =>
+        records.place(
+          tx,
+          {
+            ...place,
+            type: 'channel',
+            name: '#Launch',
+            sourceVersion: version(2),
+          },
+          Date.now(),
+          viewer,
+        ),
+      [channelRow],
+    );
+    await tick();
+    expect(replay(renamed).reason).toBeUndefined();
+    expect(replay(renamed).data).toContain('Review in #Launch');
+    const stored = propertyReads.readStoredProperty;
+    const generated = vi
+      .spyOn(propertyReads, 'readStoredProperty')
+      .mockImplementation((...args) =>
+        args[1].itemId === channelRow && args[2].name === 'title'
+          ? {
+              state: 'set',
+              stale: false,
+              value: 'Generated title',
+              provenance: null,
+            }
+          : stored(...args),
+      );
+    try {
+      write(
+        (tx) =>
+          records.place(
+            tx,
+            {
+              ...place,
+              type: 'channel',
+              name: 'Masked room',
+              sourceVersion: version(3),
+            },
+            Date.now(),
+            viewer,
+          ),
+        [],
+      );
+      expect(fields(channelRow).title).toBe('Generated title');
+    } finally {
+      generated.mockRestore();
+    }
+    const configure = async (rowProperties: string[]) => {
+      db.transaction((tx) => {
+        expect(f.writer.patch(tx, view, { rowProperties }).kind).toBe('saved');
+      });
+      await tick();
+    };
+    await configure(['places', 'summary']);
+    const places = write(
+      (tx) =>
+        records.place(
+          tx,
+          {
+            ...place,
+            type: 'channel',
+            name: 'Shipping',
+            sourceVersion: version(4),
+          },
+          Date.now(),
+          viewer,
+        ),
+      [channelRow, summaryId],
+    );
+    await tick();
+    const patched = replay(places);
+    expect(patched.reason).toBeUndefined();
+    expect(patched.data).toContain('Review in #Shipping');
+    expect(patched.data).toContain(
+      '"displayLabels":{"names":["#Shipping"],"more":0}',
+    );
+    const topics = f.topics!;
+    const topic = db.transaction((tx) =>
+      topics.create(
+        tx,
+        { name: 'Release', status: 'active' },
+        { at: Date.now(), action: 'create' },
+      ),
+    );
+    await tick();
+    db.transaction((tx) =>
+      topics.setChoice(tx, dmRow.slice(2), topic.topicId, 'add', {
+        at: Date.now(),
+        action: 'choose',
+      }),
+    );
+    await tick();
+    await configure(['summary', 'topics']);
+    const topicEdit = write(
+      (tx) =>
+        topics.update(
+          tx,
+          topic,
+          { name: 'Release renamed' },
+          { at: Date.now(), action: 'rename' },
+        ),
+      [dmRow],
+    );
+    await tick();
+    expect(replay(topicEdit).data).toContain(
+      '"displayLabels":{"names":["Release renamed"],"more":0}',
+    );
+    const assignment = (title: string, place: string) => {
+      expect(fields(dmRow)).toMatchObject({ title, placeLabel: place });
+      db.read((db) => {
+        const response = sealTopicRead(db, topics, {
+          route: 'getTopic',
+          params: { topicId: topic.topicId },
+          after: '',
+          limit: 20,
+        });
+        expect(response.status).toBe(200);
+        expect(response.body).toMatchObject({
+          assignments: [
+            { address: dmRow.slice(2), label: title, placeLabel: place },
+          ],
+        });
+        const body = new RestBody();
+        const { databaseId, head } = readLogHead(db);
+        const read = prepareConversationRead(
+          () => db,
+          body,
+          view,
+          encodeMarker(databaseId, head),
+          false,
+          dmRow,
+        );
+        while (!read.steps.next().done) {
+          /* Finish preparation before checking the preview. */
+        }
+        const assembly = body.assemble();
+        for (;;) {
+          const result = assembly.next();
+          if (!result.done) continue;
+          expect(
+            routes.getItemPreview.responses[200].schema.parse(
+              JSON.parse(result.value.toString()),
+            ),
+          ).toMatchObject({ title, place });
+          break;
+        }
+      });
+    };
+    assignment('@Robin reviews the draft', 'Robin');
+    expect(fields(groupRow).placeLabel).toBe('Robin');
+    write((tx) => account(tx, 'UJUNO', 'Juno', 'juno', 2), [groupRow]);
+    expect(fields(groupRow).placeLabel).toBe('Robin, Juno');
+    write((tx) => account(tx, 'UOTHER', 'Other', 'robin', 2), [groupRow]);
+    expect(fields(groupRow).placeLabel).toBe('Juno');
+    write((tx) => account(tx, 'UOTHER', 'Other', 'other', 3), [groupRow]);
+    expect(fields(groupRow).placeLabel).toBe('Robin, Juno');
+    write((tx) => account(tx, 'UJUNO', 'Juno', 'not-juno', 3), [groupRow]);
+    expect(fields(groupRow).placeLabel).toBe('Robin');
+    const peerRenamed = write(
+      (tx) => account(tx, 'UROBIN', 'Robin renamed', 'robin', 2),
+      [dmRow, groupRow, summaryId],
+    );
+    expect(
+      db.read((db) =>
+        renderBatch(
+          db,
+          new LiveProviders([topicsLive]),
+          new Set(['personal-topics']),
+          peerRenamed,
+          false,
+          1_000,
+          () => {},
+        ),
+      ).data,
+    ).toContain('"itemRef":{"kind":"topic","id":"installation"},"fields":{}');
+    assignment('@Robin renamed reviews the draft', 'Robin renamed');
+    expect(fields(summaryId).title).toBe(summaryRow.fields.title);
+    expect(
+      read().find((row) => row.itemRef.id === summaryId)?.properties,
+    ).toContainEqual({
+      property: 'summary',
+      state: 'pending',
+      fallbackText: longOpening + '@Robin renamed reviews the draft',
+    });
+    const denied = write(
+      (tx) => records.accountAccess(tx, robin!, viewer, false, version(3)),
+      [],
+    );
+    await tick();
+    expect(replay(denied).reason).toBe('not-replayable');
+    expect(replay(denied).data).not.toContain('Robin renamed');
+    expect(fields(dmRow)).toMatchObject({
+      title: '@someone reviews the draft',
+      placeLabel: 'Direct message',
+    });
+    expect(fields(groupRow).placeLabel).toBe('Direct message');
+    const restored = write(
+      (tx) => records.accountAccess(tx, robin!, viewer, true, version(4)),
+      [dmRow, groupRow, summaryId],
+    );
+    await tick();
+    const result = replay(restored);
+    expect(result.reason).toBeUndefined();
+    expect(result.data).toContain('@Robin renamed reviews the draft');
+    expect(fields(groupRow).placeLabel).toBe('Robin renamed');
+    assignment('@Robin renamed reviews the draft', 'Robin renamed');
+
+    const extras = db.transaction((tx) =>
+      ['Planning', 'Verification'].map((name) =>
+        topics.create(
+          tx,
+          { name, status: 'active' },
+          { at: Date.now(), action: 'create-' + name },
+        ),
+      ),
+    );
+    await tick();
+    db.transaction((tx) => {
+      for (const extra of extras)
+        topics.setChoice(tx, dmRow.slice(2), extra.topicId, 'add', {
+          at: Date.now(),
+          action: 'choose-' + extra.name,
+        });
+    });
+    await tick();
+    const topicChip = () =>
+      read()
+        .find((row) => row.itemRef.id === dmRow)
+        ?.properties?.find((record) => record.property === 'topics');
+    const overflow = topicChip();
+    expect(overflow).toMatchObject({
+      state: 'set',
+      displayLabels: {
+        names: expect.arrayContaining([expect.any(String), expect.any(String)]),
+        more: 1,
+      },
+    });
+    const formerNames =
+      overflow?.state === 'set' ? overflow.displayLabels?.names : [];
+    const hiddenId = db.read((db) => {
+      const hidden = [topic, ...extras]
+        .map(({ topicId }) => topics.catalog.resolve(db, viewOwner, topicId)!)
+        .find(({ name }) => !formerNames?.includes(name));
+      expect(hidden).toBeDefined();
+      return hidden!.topicId;
+    });
+    write(
+      (tx) =>
+        topics.update(
+          tx,
+          topics.catalog.resolve(tx.db, viewOwner, hiddenId)!,
+          { name: 'Changed overflow' },
+          { at: Date.now(), action: 'rename-overflow' },
+        ),
+      [],
+    );
+    expect(topicChip()).toEqual(overflow);
+
+    const { databaseId, head: position } = db.read(readLogHead);
+    db.transaction((tx) => {
+      const current = topics.catalog.resolve(tx.db, viewOwner, topic.topicId)!;
+      topics.delete(tx, current);
+    });
+    await tick();
+    expect(replay({ databaseId, position }).data).not.toContain(
+      'Release renamed',
+    );
+    expect(JSON.stringify(topicChip())).not.toContain(topic.topicId);
+    expect(
+      db.read(
+        (db) =>
+          sealTopicRead(db, topics, {
+            route: 'getTopic',
+            params: { topicId: topic.topicId },
+            after: '',
+            limit: 20,
+          }).status,
+      ),
+    ).toBe(404);
+  } finally {
+    await f.close();
+  }
+});
+
+test('configured Participants patches checked account wording and purges lost support', async () => {
+  const f = fixture(true);
+  const {
+    db,
+    jobs,
+    records,
+    participants,
+    properties,
+    sourceId,
+    viewer,
+    tick,
+  } = f;
+  const view = 'local-all';
+  const author = { sourceId, identifier: 'UAUTHOR' };
+  const snapshot = () =>
+    db.read((db) =>
+      attentionLive
+        .read(db, () => {})
+        .view(view)
+        .snapshot(),
+    );
+  const checkpoint = () => {
+    const { databaseId, head: position } = db.read(readLogHead);
+    return { databaseId, position };
+  };
+  const providers = new LiveProviders([attentionLive]);
+  const replay = (after: ReturnType<typeof checkpoint>) =>
+    db.read((db) =>
+      renderBatch(
+        db,
+        providers,
+        new Set([view]),
+        after,
+        false,
+        1_000,
+        () => {},
+      ),
+    );
+  try {
+    jobs.start();
+    await tick();
+    const account = db.transaction((tx) =>
+      records.account(
+        tx,
+        {
+          ...author,
+          kind: 'person',
+          name: 'Robin',
+          sourceVersion: f.sourceVersion,
+        },
+        Date.now(),
+      ),
+    );
+    db.transaction((tx) => {
+      records.message(
+        tx,
+        {
+          ...f.message(3_600),
+          author,
+          sourceVersion: f.original,
+          markup: f.markup,
+        },
+        Date.now(),
+        viewer,
+      );
+      expect(
+        f.writer.patch(tx, view, { rowProperties: ['participants'] }).kind,
+      ).toBe('saved');
+    });
+    await tick();
+    const address = snapshot()[0]!.itemRef.id.slice(2);
+    const visibleAuthor = db.read((db) =>
+      participants!.visibleIdentityAuthor(db, author, viewer),
+    );
+    expect(visibleAuthor).toBeDefined();
+    db.transaction((tx) => {
+      expect(f.formation.materializeViewRules(tx, address)).toBe(true);
+    });
+    await tick();
+    const first = snapshot()[0]!;
+    expect(first.properties).toContainEqual(
+      expect.objectContaining({
+        property: 'participants',
+        displayLabels: { names: ['Robin'], more: 0 },
+      }),
+    );
+    let after = checkpoint();
+    db.transaction((tx) =>
+      participants!.setAccountReferenceLabel(
+        tx,
+        sourceId,
+        viewer,
+        account.id,
+        'My Robin',
+      ),
+    );
+    const patch = replay(after);
+    expect(patch.reason).toBeUndefined();
+    expect(patch.data).toContain(
+      '"displayLabels":{"names":["My Robin"],"more":0}',
+    );
+    expect(snapshot()[0]!.itemRef).toEqual(first.itemRef);
+    after = checkpoint();
+    db.transaction((tx) => {
+      properties.materialAccessLost(tx, [
+        participantViewMaterial(visibleAuthor!.id),
+      ]);
+    });
+    await tick();
+    expect(replay(after).data).not.toContain('My Robin');
+    expect(JSON.stringify(snapshot())).not.toContain('My Robin');
+  } finally {
+    await f.close();
+  }
+});
+
 const labelCases = process.env['ACCOMPLICE_MEASURE_LABELS']
   ? [1_000, 1_500]
-  : [12];
+  : [12, 300];
 
 test.each(labelCases)(
   'name writes publish field IDs in their own commit (%i seeded rows)',
@@ -1131,10 +1705,11 @@ test.each(labelCases)(
     const f = fixture(false, measurements, (sample) => samples.push(sample));
     const { db, records, viewer, sourceId, place, original, message, markup } =
       f;
-    const measuring = size > 12;
+    const measuring = size >= 1_000;
+    const bulkOnly = size === 300;
     const baseline = process.env['ACCOMPLICE_LABEL_BASELINE'] === '1';
     const directory = measuring ? 450 : 4;
-    const profiles = measuring ? 300 : 3;
+    const profiles = measuring || bulkOnly ? 300 : 3;
     const total = directory + profiles;
     const heads = () => db.read(readLogHead);
     const address = (i: number) => (i + 1).toString(36).padStart(43, '0');
@@ -1171,6 +1746,9 @@ test.each(labelCases)(
           { length: total },
           (_, i) => account(tx, i, 1).id,
         );
+        const channel = tx.db.get<{ id: string }>(
+          sql`SELECT id FROM source_places WHERE source_id = ${sourceId} AND identifier = ${place.identifier}`,
+        )!.id;
         tx.db.run(
           sql`UPDATE view_projection_state SET ready = 1, applied_revision = input_revision`,
         );
@@ -1180,7 +1758,8 @@ test.each(labelCases)(
           const body =
             '[unused](accomplice://accounts/' +
             keys[index] +
-            ') reads the draft';
+            ') reads the draft' +
+            (i === size - 1 ? ` in [old](accomplice://places/${channel})` : '');
           const key = 'label-message-' + i;
           tx.db.run(sql`INSERT INTO source_messages
           (id, source_id, identifier, source_version, material_version, place_id, timestamp,
@@ -1228,7 +1807,9 @@ test.each(labelCases)(
         databaseId: before.databaseId,
         position: before.head,
       };
+      const accountRename = performance.now();
       rename('Robin');
+      const accountRenameMs = performance.now() - accountRename;
       if (!baseline) {
         const fields = db.read((db) =>
           readLogRange(db, before.head, readLogHead(db).head).filter(
@@ -1275,6 +1856,125 @@ test.each(labelCases)(
         }
       });
       const openMs = performance.now() - snapshotOpen;
+      const bulk = async () => {
+        const before = heads();
+        const debug = vi.fn();
+        const warn = vi.fn();
+        // Drive only publication fences here; elapsed time is a measurement,
+        // not a unit-test assertion. The suite timeout still guards this read.
+        const deadline = vi
+          .spyOn(AbortSignal, 'timeout')
+          .mockImplementation(() => new AbortController().signal);
+        let bulkMs = 0;
+        let committed = false;
+        let preparations = 0;
+        const transport = new LiveTransport(
+          db,
+          new PublicationPermit(),
+          providers,
+          10_000,
+          { debug, warn },
+          undefined,
+          () => 0,
+          {
+            trace() {},
+            afterPrepare() {
+              preparations++;
+              if (committed) return;
+              const started = performance.now();
+              db.transaction((tx) => {
+                for (let i = 0; i < 300; i++)
+                  account(tx, i, 4, 'Batch update ' + i);
+              });
+              committed = true;
+              bulkMs = performance.now() - started;
+            },
+          },
+          () => 0,
+        );
+        const app = Fastify();
+        app.get('/snapshot', (_request, reply) =>
+          transport.snapshot('local-all', reply),
+        );
+        try {
+          samples.length = 0;
+          const response = await app.inject('/snapshot');
+          expect(
+            response.statusCode,
+            JSON.stringify({
+              preparations,
+              debug: debug.mock.calls,
+              warn: warn.mock.calls,
+            }) + response.body.slice(0, 200),
+          ).toBe(200);
+          const snapshot = routes.getViewSnapshot.responses[200].schema.parse(
+            response.json(),
+          );
+          expect(preparations).toBe(2);
+          const restarts = debug.mock.calls.at(-1)?.[0].restarts;
+          expect(restarts).toBe(1);
+          const summary = { bulkMs, restarts, snapshotRequired: 0, fields: 0 };
+          if (baseline) return summary;
+          expect(samples).toHaveLength(1);
+          expect(snapshot.items[0]?.fields.title).toBe(
+            '@Batch update 0 reads the draft',
+          );
+          expect(
+            snapshot.items.every(
+              ({ fields }) => !String(fields.title).includes('Robin'),
+            ),
+          ).toBe(true);
+          const after = heads();
+          const batch = db.read((db) => {
+            let checks = 0;
+            return renderBatch(
+              db,
+              providers,
+              new Set(['local-all']),
+              { databaseId: before.databaseId, position: before.head },
+              false,
+              10_000,
+              () => {
+                if (++checks > 100) throw new WorkBudgetExceeded();
+              },
+            );
+          });
+          expect(batch.reason).toBe('not-replayable');
+          expect(batch.frames).toBe(1);
+          expect(batch.head).toBe(after.head);
+          expect(streamEvent.parse(JSON.parse(batch.data.slice(6)))).toEqual({
+            type: 'snapshot-required',
+            reason: 'not-replayable',
+            position: after.head,
+          });
+          const caughtUp = db.read((db) =>
+            renderBatch(
+              db,
+              providers,
+              new Set(['local-all']),
+              { databaseId: after.databaseId, position: after.head },
+              false,
+              10_000,
+              () => {},
+            ),
+          );
+          expect(caughtUp.frames).toBe(0);
+          expect(samples[0]!.fields).toBeGreaterThanOrEqual(300);
+          return {
+            ...summary,
+            snapshotRequired: 1,
+            fields: samples[0]!.fields,
+          };
+        } finally {
+          deadline.mockRestore();
+          transport.closeStreams();
+          await app.close();
+        }
+      };
+      if (bulkOnly) {
+        await bulk();
+        return;
+      }
 
       const distributions: Record<
         string,
@@ -1393,7 +2093,48 @@ test.each(labelCases)(
             ],
           ),
         );
-        console.log(JSON.stringify({ size, baseline, openMs, ...summary }));
+        const batch = await bulk();
+        let started = performance.now();
+        f.saveWhileFormationParked(() =>
+          db.transaction((tx) =>
+            records.place(
+              tx,
+              {
+                ...place,
+                type: 'channel',
+                name: 'Renamed room',
+                sourceVersion: { kind: 'snapshot', sequence: 2 },
+              },
+              Date.now(),
+              viewer,
+            ),
+          ),
+        );
+        const channelRenameMs = performance.now() - started;
+        started = performance.now();
+        f.saveWhileFormationParked(() =>
+          db.transaction((tx) =>
+            records.message(
+              tx,
+              { ...message(4_000_000), markup, sourceVersion: original },
+              Date.now(),
+              viewer,
+            ),
+          ),
+        );
+        const saveMs = performance.now() - started;
+        console.log(
+          JSON.stringify({
+            size,
+            baseline,
+            openMs,
+            accountRenameMs,
+            channelRenameMs,
+            saveMs,
+            ...summary,
+            bulk: batch,
+          }),
+        );
       }
     } catch (error) {
       if (measuring && error instanceof Error) console.error(error.stack);

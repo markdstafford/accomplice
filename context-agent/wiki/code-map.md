@@ -1322,7 +1322,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   rows (including reconstructed cohorts), and authorized topic assignments.
   `conversation-presentation.ts` batches proved lead identities and normalized prefixes;
   `display-names.ts` owns exact-account, admitted place, and source-local group handle
-  matching. `packages/markdown/src/excerpt.ts` owns grapheme-safe title and Summary cuts.
+  matching. `packages/markdown/src/excerpt.ts` owns grapheme-safe title and Summary cuts;
+  each shortcode is a separate atomic token even when adjacent to prose or another shortcode.
   Compact wording shares the reference/destination walk without Markdown serialization.
   The same read-attempt name cache serves preview headings, pins and the timeline.
 - Migration 0042 extends the existing fence; Store's `preview-content-changes.ts`
@@ -1341,8 +1342,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
   reader admission and distinguish nonterminal rebuild turns from final publication.
 - `apps/service/src/view-writer.ts` wires transactional ref invalidations and
   authorized conversation transfers. Sources and Participants expose owner pre-write
-  hooks. The view writer compares the same authorized heading read after derived
-  writes and queues only changed heading IDs. `view-label-writes.ts` compares effective
+  hooks. Sources also takes the pre-write account name basis on a grant so direct
+  publication can restore mentions, peer labels, group labels and assignment wording.
+  Denial still takes the immediate withdrawal path. The view writer compares the same
+  authorized heading read after derived writes and queues only changed heading IDs.
+  `view-label-writes.ts` compares effective
   name changes against first-message references, lead places and configured property
   values, recording direct identity-only field events without dirtying placement. Replay
   stages rows for the same bounded presenter before encoding. Names stay out of the log. Topic

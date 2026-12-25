@@ -618,6 +618,21 @@ export class CommonRecords {
         compareSourceVersion(version, previous.sourceVersion) <= 0
       )
         return;
+      if (visible && !previous?.visible && this.#accountNameObservers.length) {
+        const account = tx.db
+          .select({
+            id: sourceAccounts.id,
+            sourceId: sourceAccounts.sourceId,
+            identifier: sourceAccounts.identifier,
+            handle: sourceAccounts.handle,
+          })
+          .from(sourceAccounts)
+          .where(eq(sourceAccounts.id, id))
+          .get();
+        if (account)
+          for (const observe of this.#accountNameObservers)
+            observe(tx, account);
+      }
       const row = { accountId: id, viewer, visible, sourceVersion: version };
       tx.db
         .insert(sourceAccountAccess)

@@ -1,6 +1,10 @@
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const ascii = /^[\x20-\x7e]*$/;
 const shortcode = /:[A-Za-z0-9_+-]+:/;
+const displayToken = new RegExp(
+  `${shortcode.source}|(?:(?!${shortcode.source})\\S)+`,
+  'gu',
+);
 const completeShortcode = new RegExp(shortcode.source + '$');
 const edge = /[\s.,:;?!·…]+$/u;
 const pairs = new Map([
@@ -60,7 +64,7 @@ export function clipExcerpt(
   } else if (text.length > limit) clipped = true;
   if (!clipped) return text;
   let end = 0;
-  for (const token of text.matchAll(/\S+/gu)) {
+  for (const token of text.matchAll(displayToken)) {
     const next = token.index + token[0].length;
     if (next > cutoff) {
       const whole = stripCut(text.slice(0, next));

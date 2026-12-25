@@ -49,7 +49,8 @@ const blocker = 'browse-preparation.json';
 const fixedStatus = '{"version":1,"code":"preparation_required"}\n';
 const reserveBytes = 64 * 1024 * 1024;
 // Legacy activation and later additive upgrade baselines are recognized by
-// offline maintenance only. A new migration adds the index before it here. Installed boot still checks the current hash.
+// offline maintenance only. A new migration adds the index before it here.
+// Installed boot still checks the current hash.
 const priorBrowseSchemas = [34, 35, 36, 43, 44, 45, 46] as const;
 const evidenceGateSchema = 36;
 

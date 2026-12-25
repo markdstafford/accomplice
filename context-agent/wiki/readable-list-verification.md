@@ -99,3 +99,21 @@ The replacement-row test supplies the reconstructed cohort at the routing seam
 and exercises the real REST encoding; it does not rerun historical reconstruction.
 Mac's jsdom test checks wire-field drawing and the list and preview anchors with
 synthetic geometry, not browser layout, accessibility, or redraw cost.
+
+### Round 3 recheck
+
+- The direct service unit run passed all 403 tests across 39 files. A separate
+  run of the two view-writer and REST suites passed all 22 tests. Focused Markdown
+  excerpt (34), contract (one), and Mac app and live-view (17) tests also passed.
+- The baseline and candidate synthetic rehearsals both failed at the loopback
+  bind (`listen EPERM`) before import or browser startup. The AI-off comparison
+  and layout checks remain unrun.
+- `pnpm verify` again stopped at `ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`.
+  Static-unit, browser, integration and native-mac did not run through the
+  launcher. Packaging was not selected.
+
+The existing writer measurements still fail the gate. No owner accepted the cost,
+authorized a cheaper same-commit search or approved another design. The candidate
+also still needs an owner decision on the optional `soft` stream field. The focused
+checks do not replace the missing import, save-through-formation, SQL-read, natural
+replay or redraw measurements.

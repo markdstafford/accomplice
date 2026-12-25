@@ -1,4 +1,9 @@
-import { ApplicationDatabase } from '@accomplice/store';
+import {
+  ApplicationDatabase,
+  type DatabaseTransaction,
+} from '@accomplice/store';
+import { saveSubscription, subscription } from '@accomplice/ai';
+import { pruneAiState } from './ai-recover-dead.js';
 import { aiIncompleteChecks } from '@accomplice/contract';
 import { sql } from 'drizzle-orm';
 import { expect, test } from 'vitest';
@@ -11,6 +16,15 @@ import {
   viewer,
   referenceFixture,
 } from './reference-resolution.test-support.js';
+
+function insertCarrier(tx: DatabaseTransaction, id: number, key: string) {
+  tx.db.run(sql`INSERT INTO jobs
+    (id, type, key, payload, state, priority_class, base_priority, run_after,
+      first_triggered_at, max_wait_until, last_trigger_seq, not_before, created_at, updated_at,
+      execution_mode, blocked_reason)
+    VALUES (${id}, 'fixture', ${key}, '{}', 'blocked', 'background', 0, 0, 0, 0,
+      ${id}, 0, 0, 0, 'handler', 'ai-failed-input:fixture')`);
+}
 
 test('seek applies access before stopped ordering, limit and lookahead', () => {
   const db = new ApplicationDatabase(':memory:');
@@ -33,7 +47,8 @@ test('seek applies access before stopped ordering, limit and lookahead', () => {
       tx.db.run(
         sql`UPDATE source_place_access SET visible = 0 WHERE place = 'CSECOND'`,
       );
-      for (const [i, owner] of [address, address, denied].entries())
+      for (const [i, owner] of [address, address, denied].entries()) {
+        insertCarrier(tx, i + 1, 'fixture:' + i);
         tx.db
           .insert(aiCheckRetry)
           .values({
@@ -61,8 +76,10 @@ test('seek applies access before stopped ordering, limit and lookahead', () => {
             reason: i === 0 ? 'unreadable' : 'refusal',
           })
           .run();
+      }
       for (const [i, message] of [visible, hidden].entries()) {
         const materialRef = 'source-message:' + message.key;
+        insertCarrier(tx, 10 + i, 'ownerless:' + i);
         tx.db.run(sql`INSERT INTO material_state
           (material_ref, source_id, current_version, accessible, access_epoch)
           VALUES (${materialRef}, ${sourceId}, 1, 1, 0)`);
@@ -129,6 +146,180 @@ test('seek applies access before stopped ordering, limit and lookahead', () => {
     );
     expect(read(first.next!).status).toBe(400);
     expect(read().body).toEqual({ items: [], next: null, other: [] });
+  } finally {
+    db.close();
+  }
+});
+
+test('owner review and local storage replace dates for conversation and ownerless checks', () => {
+  const db = new ApplicationDatabase(':memory:');
+  try {
+    db.migrate();
+    referenceFixture(db);
+    db.transaction((tx) => {
+      const message = addMessage(tx, 1, 'Synthetic visible text');
+      const materialRef = 'source-message:' + message.key;
+      tx.db.run(sql`INSERT INTO material_state
+        (material_ref, source_id, current_version, accessible, access_epoch)
+        VALUES (${materialRef}, ${sourceId}, 1, 1, 0)`);
+      insertCarrier(tx, 1, 'fixture:summary');
+      insertCarrier(tx, 2, 'fixture:grouping');
+      const waiting = {
+        input: 'input',
+        revision: 'revision',
+        viewer,
+        source: sourceId,
+        destination: 'subscription:claude-team',
+        binding: '2',
+        generation: 1,
+        sentAt: 1,
+        changedAt: 1,
+        dueAt: 1000,
+        phase: 2,
+        mode: 'initial',
+        state: 'waiting',
+        reason: 'timeout',
+      } as const;
+      tx.db
+        .insert(aiCheckRetry)
+        .values([
+          {
+            ...waiting,
+            logicalKey: 'summary',
+            basis: 'summary',
+            task: 'conversation-summary',
+            checkKind: 'summary',
+            address,
+            jobId: 1,
+            trigger: 1,
+            jobKey: 'fixture:summary',
+          },
+          {
+            ...waiting,
+            logicalKey: 'grouping',
+            basis: 'grouping',
+            task: 'grouping-judge',
+            checkKind: 'grouping',
+            ownerProof: [{ materialRef, observedVersion: 1, accessEpoch: 0 }],
+            jobId: 2,
+            trigger: 2,
+            jobKey: 'fixture:grouping',
+          },
+        ])
+        .run();
+      const state = subscription(tx.db);
+      state.pause = {
+        reason: 'ambiguous',
+        at: 2,
+        generation: 2,
+        independentReview: true,
+      };
+      saveSubscription(tx.db, state);
+    });
+    const read = (storage: string[] = []) =>
+      db.read((snapshot) =>
+        aiIncompleteChecks.parse(
+          readIncompleteChecks(
+            snapshot,
+            Buffer.alloc(32),
+            25,
+            undefined,
+            100,
+            storage,
+          ).body,
+        ),
+      );
+    const review = {
+      condition: 'team-review',
+      reason: 'team-review',
+      retryAtMs: null,
+    };
+    expect(read()).toMatchObject({ items: [review], other: [review] });
+    db.transaction((tx) => {
+      const state = subscription(tx.db);
+      state.pause!.reason = 'permission';
+      saveSubscription(tx.db, state);
+    });
+    const permission = { ...review, reason: 'team-permission' };
+    expect(read()).toMatchObject({ items: [permission], other: [permission] });
+    db.transaction((tx) => {
+      tx.db.run(
+        sql`UPDATE ai_check_retry SET state = 'sending', reason = NULL`,
+      );
+    });
+    const saving = { condition: 'storage', reason: 'storage', retryAtMs: null };
+    expect(read(['subscription:claude-team'])).toMatchObject({
+      items: [saving],
+      other: [saving],
+    });
+    expect(read()).toEqual({ items: [], other: [], next: null });
+  } finally {
+    db.close();
+  }
+});
+
+test('language execution exhaustion is a visible stop and bounded cleanup removes finished carriers', () => {
+  const db = new ApplicationDatabase(':memory:');
+  try {
+    db.migrate();
+    referenceFixture(db);
+    db.transaction((tx) => {
+      addMessage(tx, 1, 'Synthetic text');
+      for (let i = 1; i <= 3; i++) {
+        insertCarrier(tx, i, 'fixture:' + i);
+        tx.db
+          .insert(aiCheckRetry)
+          .values({
+            logicalKey: 'fixture-' + i,
+            input: 'input',
+            basis: 'basis-' + i,
+            revision: 'revision',
+            viewer,
+            source: sourceId,
+            address,
+            task: 'attention',
+            checkKind: 'new-requests',
+            destination: 'fixture-endpoint',
+            binding: 'fixture-endpoint',
+            generation: 1,
+            jobId: i,
+            jobKey: 'fixture:' + i,
+            trigger: i,
+            sentAt: 0,
+            changedAt: 10,
+            phase: 0,
+            mode: 'initial',
+            state: i === 1 ? 'inline' : 'waiting',
+            reason: i === 1 ? 'attempts-used-up' : 'timeout',
+            dueAt: i === 1 ? null : 200,
+          })
+          .run();
+      }
+      tx.db
+        .run(sql`UPDATE jobs SET state = 'dead', last_error = 'handler-failed',
+        blocked_reason = NULL WHERE id = 1`);
+      tx.db.run(
+        sql`UPDATE jobs SET state = 'done', blocked_reason = NULL WHERE id > 1`,
+      );
+    });
+    const read = () =>
+      db.read((snapshot) =>
+        aiIncompleteChecks.parse(
+          readIncompleteChecks(snapshot, Buffer.alloc(32), 25, undefined, 100)
+            .body,
+        ),
+      );
+    expect(read().items).toMatchObject([
+      { id: 'basis-1', condition: 'stopped', reason: 'attempts-used-up' },
+    ]);
+    expect(db.transaction((tx) => pruneAiState(tx, 1))).toBe(true);
+    expect(db.read((r) => r.select().from(aiCheckRetry).all())).toHaveLength(2);
+    expect(db.transaction((tx) => pruneAiState(tx, 1))).toBe(true);
+    expect(db.transaction((tx) => pruneAiState(tx, 1))).toBe(false);
+    expect(db.read((r) => r.select().from(aiCheckRetry).all())).toMatchObject([
+      { state: 'stopped' },
+    ]);
+    expect(read().items).toHaveLength(1);
   } finally {
     db.close();
   }

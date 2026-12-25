@@ -177,12 +177,18 @@ export class AiRuntime {
     private readonly jobs: Jobs,
     private readonly now = Date.now,
   ) {
-    this.retries = new AiCheckRetries(jobs, now);
+    this.retries = new AiCheckRetries(jobs, now, (id) =>
+      this.#unsettled.has(id),
+    );
   }
 
   failClosed(endpointId: string) {
     if (!this.#unsettled.has(endpointId))
       this.#unsettled.set(endpointId, this.now());
+  }
+
+  storageDestinations() {
+    return [...this.#unsettled.keys()];
   }
 
   storageSince(endpointId: string) {

@@ -5,7 +5,7 @@ import {
   registerConversationTuning,
   type ReferenceLookup,
 } from '@accomplice/conversations';
-import { Jobs } from '@accomplice/jobs';
+import { Jobs, type Disposition, type JobContext } from '@accomplice/jobs';
 import { Properties } from '@accomplice/properties';
 import {
   CommonRecords,
@@ -23,7 +23,7 @@ import {
   NamespaceRegistry,
 } from '@accomplice/store';
 import { vi } from 'vitest';
-import { Attention } from './asks/coordinator.js';
+import { Attention, type AttentionOptions } from './asks/coordinator.js';
 import type { RecipeInput } from './asks/recipe.js';
 import { AttentionJudgments } from './judgments.js';
 import {
@@ -54,6 +54,11 @@ export function modelFixture(
     rule?: (input: RulesInput) => unknown | Promise<unknown>;
     rules?: boolean;
     referencePermission?: ReferenceLookup;
+    replyWait?: (
+      job: JobContext,
+      input: RecipeInput,
+    ) => Disposition | undefined;
+    retry?: Pick<AttentionOptions, 'retireReplyRetry' | 'stoppedReplyRetry'>;
   } = {},
 ) {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -186,8 +191,11 @@ export function modelFixture(
     profile,
     prepareProjection: prepare,
     referencePermission,
-    async generate(_job, prompt, schema) {
+    ...options.retry,
+    async generate(job, prompt, schema) {
       const input = JSON.parse(prompt.split('\n').at(-1)!) as RecipeInput;
+      const wait = input.triggeringReply && options.replyWait?.(job, input);
+      if (wait) return wait;
       return {
         kind: 'result',
         value: schema.parse(await asks(input)),

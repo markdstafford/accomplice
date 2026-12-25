@@ -31,7 +31,7 @@ import { taskLabels, reasonLabels, stateLabels, labelModel } from './labels.js';
 import { Usage } from './usage.js';
 import { ClaudeTeamSettings, SubscriptionNotice } from './subscription.js';
 import { EmbeddingStatus } from './embedding-status.js';
-import { IncompleteChecks } from './incomplete-checks.js';
+import { CatchingUpNotice, IncompleteChecks } from './incomplete-checks.js';
 import type { TimelineEnvironment } from '../live/conversation-timeline.js';
 
 const allSections = [
@@ -74,9 +74,8 @@ function RuntimeNotice({
         <p>
           {runtime.state === 'checking'
             ? 'Checking…'
-            : runtime.nextCheckAtMs === null
-              ? 'Waiting for the next check.'
-              : 'Next check: ' +
+            : runtime.nextCheckAtMs !== null &&
+              'Next check: ' +
                 new Date(runtime.nextCheckAtMs).toLocaleTimeString()}
         </p>
       )}
@@ -525,6 +524,7 @@ export function AiSettings({
                                 : ''}
                             </p>
                           )}
+                          {route.catchingUp && <CatchingUpNotice />}
                           {route.outputWarning && (
                             <OutputWarning
                               task={task}
@@ -681,6 +681,7 @@ export function AiSettings({
                         (c) => c.id === endpoint.credentialId,
                       )?.name ?? 'No credential'}
                     </div>
+                    {endpoint.catchingUp && <CatchingUpNotice />}
                     {endpoint.runtime ? (
                       <RuntimeNotice runtime={endpoint.runtime} />
                     ) : (

@@ -81,7 +81,7 @@ test('Connect gives sign-in instructions, and Check alone submits a non-inferenc
   }
 });
 
-test('Routing tells the owner which subrecipe is held and why an ambiguous input stays held', async () => {
+test('Routing tells the owner which subrecipe is held and why an ambiguous input awaits review', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -112,7 +112,7 @@ test('Routing tells the owner which subrecipe is held and why an ambiguous input
       ),
     );
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
-      'Its exact input stays held',
+      'Accomplice is keeping this check for your review',
     );
     expect(container.textContent).toContain(
       'Partially compatible. Waiting: ask reply check',

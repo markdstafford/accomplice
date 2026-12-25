@@ -430,11 +430,22 @@ export class Lifecycle implements ConversationProjectionObserver {
     );
   }
 
+  rebindInterrupted(tx: DatabaseTransaction, address: string, key: string) {
+    const live = binding(tx.db);
+    if (
+      !live ||
+      work(refresh, address).key !== key ||
+      !row(tx.db, live.viewer, address)
+    )
+      return;
+    return this.#enqueue(tx, address);
+  }
+
   #enqueue(tx: DatabaseTransaction, address: string, revision?: number) {
     if (this.options.modelConfigured?.(tx) === false) return;
     if (revision !== undefined)
       this.jobs.wakeChangedModelInput(tx, work(refresh, address).key);
-    this.jobs.enqueue(tx, {
+    return this.jobs.enqueue(tx, {
       ...work(refresh, address),
       ...(revision !== undefined && { payload: { address, revision } }),
       priority: this.options.priority(),

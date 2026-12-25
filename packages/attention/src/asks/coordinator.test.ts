@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { blocked } from '@accomplice/jobs';
 import { eq, sql } from 'drizzle-orm';
 import {
   deferred,
@@ -490,6 +491,101 @@ test('absence keeps accepted handling and its original description support', asy
     await f.advance();
     expect(f.asks).toHaveBeenCalledTimes(count);
     expect(f.ledger(address)).toEqual(before);
+  } finally {
+    await f.stop();
+  }
+});
+
+test.each(['covering detection', 'newer peer', 'terminal stop'] as const)(
+  '%s retires the paused reply without letting its old slot fire',
+  async (kind) => {
+    const wait = 'ai-failed-input:fixture-reply';
+    let sends = 0;
+    let parked: number | undefined;
+    let retired: number | undefined;
+    const f = modelFixture({
+      replyWait(job) {
+        sends++;
+        parked = job.job.id;
+        return blocked(wait);
+      },
+      retry: {
+        stoppedReplyRetry: () => kind === 'terminal stop',
+        retireReplyRetry(_tx, _key, id) {
+          retired = id;
+        },
+      },
+    });
+    const detection = deferred();
+    try {
+      const intro = f.post(1, 'Request a launch date');
+      f.jobs.start();
+      await f.advance();
+      const address = f.address(intro);
+      const generate = f.asks.getMockImplementation()!;
+      f.asks.mockImplementation(async (input) => {
+        await detection.promise;
+        return generate(input);
+      });
+      const reply = f.post(2, 'Tuesday', true);
+      await f.advance();
+      expect(sends).toBe(1);
+      expect(f.ledger(address).checking).toBe(false);
+      expect(f.db.read((db) => rowState(db, viewer, address))).toMatchObject({
+        triggerJobId: parked,
+        pendingGeneration: 1,
+      });
+      if (kind === 'newer peer') f.post(3, 'Could you choose a backup date?');
+      detection.resolve();
+      await f.advance();
+      expect(f.asks.mock.calls.at(-1)?.[0].messages).toContainEqual(
+        expect.objectContaining({ id: reply }),
+      );
+      expect(f.db.read((db) => rowState(db, viewer, address))).toMatchObject({
+        triggerJobId: null,
+        pendingGeneration: null,
+      });
+      expect(retired).toBe(parked);
+      f.db.transaction((tx) => f.jobs.unblock(tx, wait));
+      await f.advance(24 * 3600_000);
+      expect(sends).toBe(1);
+    } finally {
+      detection.resolve();
+      await f.stop();
+    }
+  },
+);
+
+test('generation that only reads a blank reply placeholder does not retire its saved check', async () => {
+  const retired: number[] = [];
+  const f = modelFixture({
+    replyWait: () => blocked('ai-failed-input:partial-coverage'),
+    retry: {
+      retireReplyRetry: (_tx, _key, id) => {
+        retired.push(id);
+      },
+    },
+  });
+  try {
+    const intro = f.post(1, 'Request a launch date');
+    f.jobs.start();
+    await f.advance();
+    const address = f.address(intro);
+    const reply = f.post(2, '---', true);
+    await f.advance();
+    expect(f.asks).toHaveBeenCalledTimes(2);
+    expect(f.asks.mock.calls.at(-1)?.[0].messages).toContainEqual(
+      expect.objectContaining({ id: reply, text: null }),
+    );
+    expect(f.slot(address).provenance?.details).toMatchObject({
+      messagesRead: [expect.objectContaining({ id: intro })],
+    });
+    expect(f.ledger(address).checking).toBe(false);
+    expect(f.db.read((r) => rowState(r, viewer, address))).toMatchObject({
+      pendingGeneration: 1,
+      triggerId: reply,
+    });
+    expect(retired).toEqual([]);
   } finally {
     await f.stop();
   }

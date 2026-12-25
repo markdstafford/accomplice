@@ -2363,10 +2363,10 @@ function summarySettlements() {
 }
 
 const rejectionSettlement = {
-  status: 'held',
-  handoff: 'confirmed',
+  status: 'settled',
+  handoff: 'indeterminate',
   continuation: null,
-  reservations: 1,
+  reservations: 0,
   outcome: 'indeterminate',
   provider_error_code: 'claude-team-identity-or-billing',
   input_tokens: null,
@@ -2428,12 +2428,14 @@ test.each([
       ...rejectionSettlement,
       ...(mode === 'invalid-init' && { handoff: 'not-sent' }),
       ...(mode === 'lost-reply' && { handoff: 'indeterminate' }),
+      ...(mode === 'ambiguity' && { handoff: 'confirmed' }),
       ...(ambiguous && {
         status: 'settled',
         reservations: 0,
         provider_error_code: 'claude-team-ambiguous',
       }),
       ...(quota && {
+        handoff: 'confirmed',
         status: 'settled',
         reservations: 0,
         outcome: 'failed',
@@ -2607,3 +2609,64 @@ test.each([
   },
   30_000,
 );
+
+test('an admitted Team identity mismatch retries once after the owner checks the binding and resumes', async () => {
+  seedTeamSource();
+  const server = await launch(undefined, false, false, undefined, 'installed');
+  const { attest, scope } = await configureTeam(server, 'included');
+  await server.state({ mode: 'invalid-stream-model' });
+  const { address } = await postTeamMessage(
+    server,
+    1,
+    'CPLAN',
+    'Synthetic summary',
+  );
+  await server.client.updateAiSubscription({
+    body: { ...scope, action: 'enable', expectedVersion: attest.version },
+  });
+  const paused = await waitFor(
+    async () => {
+      await server.state({ advance: 5000 });
+      const state = await server.client.getAiSubscription({});
+      return state.pause?.reason === 'ambiguous' ? state : undefined;
+    },
+    { description: 'Team mismatch hold', deadlineMs: 6000, intervalMs: 25 },
+  );
+  expect(summarySettlements()).toEqual([rejectionSettlement]);
+  expect(
+    await server.client.listAiIncompleteChecks({ query: {} }),
+  ).toMatchObject({
+    items: [{ check: 'summary', condition: 'team-review', retryAtMs: null }],
+  });
+  await server.state({ mode: 'normal', advance: 20_000 });
+  expect((await server.state()).teamCalls).toHaveLength(1);
+  const checked = await server.client.updateAiSubscription({
+    body: { action: 'check', expectedVersion: paused.version },
+  });
+  await server.client.updateAiSubscription({
+    body: {
+      ...scope,
+      action: 'resume',
+      expectedVersion: checked.version,
+      pauseGeneration: paused.pause!.generation,
+      acknowledgeHold: true,
+    },
+  });
+  await vi.waitFor(async () => {
+    await server.state({ advance: 5_000 });
+    expect(await server.conversationRead(address)).toMatchObject({
+      row: { properties: { summary: { state: 'set' } } },
+    });
+  });
+  expect((await server.state({ advance: 100_000 })).teamCalls).toHaveLength(2);
+  expect(summarySettlements()).toMatchObject([
+    { outcome: 'indeterminate' },
+    { outcome: 'success' },
+  ]);
+  expect(
+    await server.client.listAiIncompleteChecks({ query: {} }),
+  ).toMatchObject({
+    items: [],
+  });
+  await server.stop();
+});

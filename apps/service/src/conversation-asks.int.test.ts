@@ -45,7 +45,10 @@ import {
   rowMaterial,
   rowItemId,
 } from '@accomplice/conversations';
-import { blocked, Jobs } from '@accomplice/jobs';
+import { blocked, Jobs, modelInputWait } from '@accomplice/jobs';
+import { AiCheckRetries } from './ai-check-retry.js';
+import { callBasis } from './ai-runtime.js';
+import { readIncompleteChecks } from './ai-incomplete-checks.js';
 import { Lifecycle, registerLifecycleTuning } from '@accomplice/lifecycle';
 import { Properties } from '@accomplice/properties';
 import {
@@ -167,6 +170,7 @@ function fixture(
   withJudgments: boolean | 'scripted' = false,
   liveViews = false,
   withGrouping = false,
+  replyFailure?: 'next-day' | 'stopped',
 ) {
   if (!vi.isFakeTimers()) {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -185,6 +189,8 @@ function fixture(
       },
     },
   });
+  const retries = replyFailure && new AiCheckRetries(jobs, Date.now);
+  if (retries) retries.register();
   const calls: AskTurn[] = [];
   const sharedCalls: string[] = [];
   const policyCalls: PolicyTurn[] = [];
@@ -268,12 +274,48 @@ function fixture(
       manager: people.get('UBOSS')!,
       material: [...people.values()].map((id) => 'actor:' + id),
     }),
+    retireReplyRetry: (tx, key, id) => {
+      if (retries) retries.retireCarrier(tx, key, id);
+    },
+    stoppedReplyRetry: (read, key, id) =>
+      !!retries && retries.stoppedCarrier(read, key, id),
     async generate(job, prompt, schema, guards, _payload, validate) {
       betweenCaptureAndDispatch?.();
       const held = job.read(guards.dispatchBlock);
       if (held) return blocked(held);
       if (needsSetup) return blocked('fixture-ai-needs-setup:attention');
       const input = JSON.parse(prompt.split('\n').at(-1)!) as AskTurn;
+      if (retries && replyFailure && input.triggeringReply) {
+        const inference = { kind: 'language', prompt, jsonSchema: {} } as const;
+        const basis = callBasis(
+          job.job,
+          'attention',
+          'fixture-revision',
+          inference,
+        );
+        const existing = job.read((read) => retries.block(read, basis));
+        if (existing) return blocked(existing);
+        const address = formation.addressOf(input.triggeringReply, viewer)!;
+        calls.push(input);
+        db.transaction((tx) => {
+          const request = {
+            id: job.job.attemptId,
+            job: job.job,
+            task: 'attention' as const,
+            revisionId: 'fixture-revision',
+            recipe: 'ask-reply' as const,
+            inference,
+            basis,
+            owner: { address, source: sourceId, viewer },
+          };
+          retries.start(tx, request, 'fixture-endpoint', 'fixture-binding', 1);
+          retries.finish(tx, request, {
+            kind: replyFailure,
+            reason: replyFailure === 'stopped' ? 'rejected' : 'unreadable',
+          });
+        });
+        return blocked(modelInputWait(basis.logicalKey));
+      }
       calls.push(input);
       const result = schema.parse(await script(input));
       if (!validate(result)) throw new Error('Fixture supplied invalid asks');
@@ -3458,3 +3500,65 @@ test('choices, opens, and a muted gate cycle do not queue or dispatch model work
   ).toBe(true);
   expect(modelWork()).toEqual(before);
 });
+
+test.each(['next-day', 'stopped'] as const)(
+  'Done stays closed after a %s reply check and Thanks, then reopens for a valid new request',
+  async (failure) => {
+    const w = fixture(':memory:', undefined, true, true, false, false, failure);
+    w.place('DM', 'dm');
+    const root = w.post('DM', 1000, 'Request: Pick the rollout size', 'UBOSS');
+    const address = w.address(root);
+    await timers();
+    const params = { id: rowItemId(address) };
+    attentionActionResult.parse(
+      w.action({
+        route: 'markItemDone',
+        params,
+        body: { scopeVersion: w.extended(address).scopeVersion },
+      })?.body,
+    );
+    w.post('DM', Date.now() - epoch, 'I will look into it', viewer, 1000);
+    // The existing delay for detection allows observing the reply disposition
+    // before the covering generation commits.
+    await timers(10);
+    expect(w.calls.filter((input) => input.triggeringReply)).toHaveLength(1);
+    expect(w.read(address)).toMatchObject({ checking: false });
+    const settings = () =>
+      w.db.read((r) => readIncompleteChecks(r, Buffer.alloc(32), 25).body);
+    expect(settings()).toMatchObject({
+      items: [
+        {
+          check: 'answered-requests',
+          condition: failure === 'stopped' ? 'stopped' : 'dated',
+        },
+      ],
+    });
+    w.post('DM', Date.now() - epoch, 'Thanks!', 'UBOSS', 1000);
+    await timers();
+    expect(w.extended(address)).toMatchObject({
+      suppressed: true,
+      activeChoice: { kind: 'done' },
+    });
+    expect(settings()).toMatchObject({ items: [] });
+
+    w.post(
+      'DM',
+      Date.now() - epoch,
+      'Request: Choose a backup rollout date',
+      'UBOSS',
+      1000,
+    );
+    await timers();
+    expect(w.extended(address)).toMatchObject({
+      suppressed: false,
+      activeChoice: null,
+    });
+    expect(w.read(address)).toMatchObject({
+      value: expect.arrayContaining([
+        expect.objectContaining({ text: 'Choose a backup rollout date' }),
+      ]),
+    });
+    await timers(24 * 3600_000);
+    expect(w.calls.filter((input) => input.triggeringReply)).toHaveLength(1);
+  },
+);

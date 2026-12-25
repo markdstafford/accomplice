@@ -44,6 +44,8 @@ export const aiCheckRetry = sqliteTable(
         'connection',
         'timeout',
         'interrupted',
+        'service-stopped',
+        'team-permission',
         'storage',
         'rate-limited',
         'quota',

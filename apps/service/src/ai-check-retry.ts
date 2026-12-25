@@ -11,16 +11,70 @@ import { z } from 'zod';
 import type { CallRequest } from './ai-jobs.js';
 import { aiCheckRetry } from './schema/ai-check-retry.js';
 import { aiCheckKind } from './ai-check-kind.js';
+import { retireTeamTrial, subscriptionOwnerBlock } from './ai-subscription.js';
 
 const hour = 3_600_000;
 export const nextDayDelayMs = 24 * hour;
 const leaseCheckMs = 10_000;
 export const teamDestination = 'subscription:claude-team';
 const drainType = 'ai.retry.drain';
+const logicalKeyFor = (key: string) =>
+  modelInputKey(
+    key.replace(
+      /^attention\.unstructured\.background:/,
+      'attention.unstructured:',
+    ),
+  );
 const drainKey = (destination: string) => drainType + ':' + destination;
 type Row = typeof aiCheckRetry.$inferSelect;
+export type RetryCarrier = Pick<
+  Row,
+  'jobKey' | 'jobId' | 'viewer' | 'source' | 'address' | 'ownerProof'
+>;
+type Carrier = {
+  id: number;
+  trigger: number;
+  state: string;
+  key: string;
+  lastError: string | null;
+};
+
+function carrier(db: ReadDatabase, id: number) {
+  return db.get<Carrier>(sql`SELECT id, last_trigger_seq AS trigger, key, state,
+    last_error AS lastError FROM jobs WHERE id = ${id}`);
+}
 export type RetryReason = NonNullable<Row['reason']>;
 type Basis = { logicalKey: string; id: string; input?: string };
+
+// Named aliases for status/retention reads; the primary-key join is always
+// r.job_id = j.id. Never read a historical Jobs payload.
+export const retryCanRebind = sql`(r.state = 'waiting' AND (r.phase > 0 OR r.sent_at > 0 OR r.mode = 'next-day')
+  AND j.last_error = 'lease-expired' AND j.last_trigger_seq = r.trigger)`;
+export const retryCoalesced = sql`(j.state = 'done' AND coalesce(j.last_error = 'coalesced', 0)
+  AND EXISTS (SELECT 1 FROM jobs newer WHERE newer.key = r.job_key
+    AND newer.id > r.job_id AND newer.state IN ('pending', 'blocked', 'running')))`;
+export const retryExecutionExhausted = sql`(j.state = 'dead' AND j.last_trigger_seq = r.trigger
+  AND j.last_error NOT IN ('invalid-job-payload', 'unknown-job-type', 'job-key-conflict')
+  AND NOT ${retryCanRebind} AND r.state NOT IN ('sending', 'stopped'))`;
+
+// A released carrier may be pending, claimed, or parked on this exact
+// model dependency. A source-held job does not take a place in the batch.
+const releasableCarrier = sql`EXISTS (
+  SELECT 1 FROM jobs j WHERE j.id = ${aiCheckRetry.jobId}
+    AND (
+      j.state IN ('running', 'pending')
+      OR (j.state = 'blocked' AND j.blocked_reason = 'ai-failed-input:' || ${aiCheckRetry.logicalKey})
+      OR (j.state = 'dead' AND j.last_error = 'lease-expired'
+        AND j.last_trigger_seq = ${aiCheckRetry.trigger}
+        AND (${aiCheckRetry.phase} > 0 OR ${aiCheckRetry.sentAt} > 0 OR ${aiCheckRetry.mode} = 'next-day'))
+      OR (j.state = 'done' AND j.last_error = 'coalesced'
+        AND EXISTS (SELECT 1 FROM jobs newer WHERE newer.key = ${aiCheckRetry.jobKey}
+          AND newer.id > j.id AND newer.state IN ('pending', 'running', 'blocked')))
+    )
+)`;
+
+const hasSavedSend = (row: Row) =>
+  row.phase > 0 || row.sentAt > 0 || row.mode === 'next-day';
 
 /** Phase 0 is the initial unanswered send; phase 1 is the prompt retry. */
 export function unansweredDeadline(phase: number, sentAt: number) {
@@ -34,10 +88,16 @@ export class AiCheckRetries {
     retiredJob: number,
   ) => number | undefined;
   releaseReply?: (tx: DatabaseTransaction, key: string, job: number) => void;
-  rebindGenerated?: (tx: DatabaseTransaction, row: Row) => number | undefined;
+  teamTrialInterrupted?: (tx: DatabaseTransaction) => void;
+  rebindProducer?: (
+    tx: DatabaseTransaction,
+    row: RetryCarrier,
+  ) => number | undefined;
   constructor(
     private readonly jobs: Jobs,
     private readonly now: () => number,
+    private readonly storageBlocked: (destination: string) => boolean = () =>
+      false,
   ) {}
 
   #row(db: ReadDatabase, key: string) {
@@ -144,33 +204,17 @@ export class AiCheckRetries {
     return row;
   }
 
-  parkBeforeSend(
-    tx: DatabaseTransaction,
+  #beforeSend(
     request: Omit<CallRequest, 'inference'>,
+    basis: Basis & { input: string },
     destination: string,
     binding: string,
     generation: number,
     reason: RetryReason,
-  ) {
-    const basis = request.basis;
-    if (!basis?.input) return;
-    const previous = this.#row(tx.db, basis.logicalKey);
-    if (previous?.state === 'sending') return;
-    const admitted = this.basis(tx.db, basis);
-    if (admitted) {
-      if (admitted.state === 'released') {
-        this.#save(tx, {
-          ...admitted,
-          state: 'waiting',
-          batch: false,
-          changedAt: this.now(),
-        });
-        this.wake(tx, admitted.destination);
-      }
-      return modelInputWait(basis.logicalKey);
-    }
+    state: 'inline' | 'waiting',
+  ): Row {
     const now = this.now();
-    this.#save(tx, {
+    return {
       logicalKey: basis.logicalKey,
       input: basis.input,
       basis: basis.id,
@@ -191,14 +235,117 @@ export class AiCheckRetries {
       attempt: null,
       sentAt: 0,
       changedAt: now,
-      dueAt: now,
+      dueAt: state === 'waiting' ? now : null,
       batch: false,
       diagnostic: null,
       phase: 0,
       mode: 'initial',
-      state: 'waiting',
+      state,
       reason,
-    });
+    };
+  }
+
+  observeExecution(
+    tx: DatabaseTransaction,
+    request: Omit<CallRequest, 'inference'>,
+    destination: string,
+  ) {
+    const { basis } = request;
+    if (!basis?.input) return;
+    const previous = this.#row(tx.db, basis.logicalKey);
+    if (previous?.state === 'sending') return;
+    const saved = this.basis(tx.db, basis);
+    if (saved) {
+      const priorJob = carrier(tx.db, saved.jobId);
+      if (priorJob?.state === 'done' && priorJob.lastError !== 'coalesced') {
+        this.retireCarrier(tx, saved.jobKey, saved.jobId);
+      } else {
+        if (priorJob?.state === 'dead')
+          this.executionExhausted(tx, saved.jobKey, {
+            id: priorJob.id,
+            lastTriggerSeq: priorJob.trigger,
+          });
+        const current = this.#row(tx.db, basis.logicalKey) ?? saved;
+        if (
+          current.jobId === request.job.id &&
+          saved.trigger === request.job.lastTriggerSeq
+        ) {
+          // A source/setup wake may have returned a parked handler to the
+          // model dependency after its saved time already passed.
+          if (
+            current.state === 'waiting' &&
+            current.dueAt !== null &&
+            current.dueAt <= this.now()
+          )
+            this.wake(tx, current.destination);
+          return;
+        }
+        // This carrier has checked current access and reproduced the exact basis.
+        this.#save(tx, {
+          ...current,
+          jobId: request.job.id,
+          jobKey: request.job.key,
+          trigger: request.job.lastTriggerSeq,
+        });
+        this.wake(tx, current.destination);
+        return;
+      }
+    }
+    this.#save(
+      tx,
+      this.#beforeSend(
+        request,
+        { ...basis, input: basis.input },
+        destination,
+        request.revisionId,
+        0,
+        'attempts-used-up',
+        'inline',
+      ),
+    );
+    if (previous?.batch) this.wake(tx, previous.destination);
+  }
+
+  parkBeforeSend(
+    tx: DatabaseTransaction,
+    request: Omit<CallRequest, 'inference'>,
+    destination: string,
+    binding: string,
+    generation: number,
+    reason: RetryReason,
+  ) {
+    const basis = request.basis;
+    if (!basis?.input) return;
+    const previous = this.#row(tx.db, basis.logicalKey);
+    if (previous?.state === 'sending') return;
+    const admitted = this.basis(tx.db, basis);
+    if (
+      admitted &&
+      !(admitted.state === 'inline' && admitted.reason === 'attempts-used-up')
+    ) {
+      if (admitted.state === 'released') {
+        this.#save(tx, {
+          ...admitted,
+          state: 'waiting',
+          batch: false,
+          changedAt: this.now(),
+        });
+        this.wake(tx, admitted.destination);
+      }
+      return modelInputWait(basis.logicalKey);
+    }
+    this.#save(
+      tx,
+      this.#beforeSend(
+        request,
+        { ...basis, input: basis.input },
+        destination,
+        binding,
+        generation,
+        reason,
+        'waiting',
+      ),
+    );
     if (previous?.batch) this.wake(tx, previous.destination);
     this.wake(tx, destination);
     return modelInputWait(basis.logicalKey);
@@ -213,56 +360,38 @@ export class AiCheckRetries {
     tx: DatabaseTransaction,
     request: Omit<CallRequest, 'inference'>,
   ) {
-    const { basis, owner } = request;
-    if (!basis?.input || !owner?.evidence?.length) return;
-    const now = this.now();
-    this.#save(tx, {
-      logicalKey: basis.logicalKey,
-      input: basis.input,
-      basis: basis.id,
-      revision: request.revisionId,
-      task: 'embedding',
-      checkKind: 'search',
-      viewer: owner.viewer,
-      source: owner.source,
-      address: null,
-      ownerProof: owner.evidence,
-      destination: 'local-embedding',
-      binding: request.revisionId,
-      generation: 0,
-      jobId: request.job.id,
-      jobKey: request.job.key,
-      trigger: request.job.lastTriggerSeq,
-      callId: null,
-      attempt: null,
-      sentAt: now,
-      changedAt: now,
-      dueAt: null,
-      batch: false,
-      diagnostic: null,
-      phase: 0,
-      mode: 'initial',
-      state: 'inline',
-      reason: 'attempts-used-up',
-    });
+    if (request.owner?.evidence?.length)
+      this.observeExecution(tx, request, 'local-embedding');
   }
 
-  localSearchExhausted(
+  executionExhausted(
     tx: DatabaseTransaction,
-    jobId: number,
-    trigger: number,
+    key: string,
+    job: { id: number; lastTriggerSeq: number },
   ) {
-    tx.db
-      .update(aiCheckRetry)
-      .set({ state: 'stopped', changedAt: this.now() })
-      .where(
-        and(
-          eq(aiCheckRetry.destination, 'local-embedding'),
-          eq(aiCheckRetry.jobId, jobId),
-          eq(aiCheckRetry.trigger, trigger),
-        ),
-      )
-      .run();
+    const row = this.#row(tx.db, logicalKeyFor(key));
+    if (
+      !row ||
+      row.jobId !== job.id ||
+      row.trigger !== job.lastTriggerSeq ||
+      row.state === 'sending' ||
+      row.state === 'stopped' ||
+      (row.state === 'waiting' &&
+        hasSavedSend(row) &&
+        this.jobs.wasLeaseExhausted(tx.db, row.jobId, row.trigger))
+    )
+      return false;
+    if (carrier(tx.db, job.id)?.state !== 'dead') return false;
+    this.#save(tx, {
+      ...row,
+      state: 'stopped',
+      reason: 'attempts-used-up',
+      dueAt: null,
+      batch: false,
+      changedAt: this.now(),
+    });
+    this.wake(tx, row.destination);
+    return true;
   }
 
   finish(
@@ -347,8 +476,12 @@ export class AiCheckRetries {
     this.wake(tx, row.destination);
   }
 
-  retireCarrier(tx: DatabaseTransaction, key: string, jobId: number) {
-    const logicalKey = modelInputKey(key);
+  retireCarrier(
+    tx: DatabaseTransaction,
+    key: string,
+    jobId: number,
+    logicalKey = logicalKeyFor(key),
+  ) {
     const row = this.#row(tx.db, logicalKey);
     if (row?.jobId !== jobId) return;
     this.#delete(tx, logicalKey);
@@ -395,17 +528,23 @@ export class AiCheckRetries {
     return pinned;
   }
 
+  stoppedCarrier(db: ReadDatabase, key: string, jobId: number) {
+    const row = this.#row(db, logicalKeyFor(key));
+    return row?.jobId === jobId && row.state === 'stopped';
+  }
+
   ownsInterruptedCarrier(
     db: ReadDatabase,
     key: string,
     jobId: number,
     trigger?: number,
   ) {
-    const row = this.#row(db, modelInputKey(key));
+    const row = this.#row(db, logicalKeyFor(key));
     return (
       row?.jobId === jobId &&
       (trigger === undefined || row.trigger === trigger) &&
-      (row.state === 'sending' || row.reason === 'interrupted')
+      (row.state === 'sending' ||
+        (row.state === 'waiting' && hasSavedSend(row)))
     );
   }
 
@@ -413,8 +552,12 @@ export class AiCheckRetries {
     this.#schedule(tx, destination, this.now());
   }
 
-  #drain(tx: DatabaseTransaction, destination: string) {
+  #drain(tx: DatabaseTransaction, destination: string, startup = false) {
     const now = this.now();
+    if (this.storageBlocked(destination)) {
+      this.#schedule(tx, destination, now + leaseCheckMs);
+      return;
+    }
     const rows = tx.db
       .select()
       .from(aiCheckRetry)
@@ -451,6 +594,8 @@ export class AiCheckRetries {
           .returning({ budget: aiSubscriptionCalls.basis })
           .get();
         if (team) budgetId = team.budget;
+        if (retireTeamTrial(tx, row.callId, Date.now()))
+          this.teamTrialInterrupted?.(tx);
       }
       if (row.mode !== 'next-day')
         tx.db
@@ -469,21 +614,32 @@ export class AiCheckRetries {
         attempt: null,
         dueAt: unansweredDeadline(row.phase, row.sentAt),
         batch: false,
-        reason: 'interrupted',
+        reason: startup ? 'service-stopped' : 'interrupted',
         changedAt: now,
       });
+      const job = carrier(tx.db, row.jobId);
+      if (job?.state === 'dead' && job.lastError !== 'lease-expired')
+        this.executionExhausted(tx, row.jobKey, {
+          id: job.id,
+          lastTriggerSeq: job.trigger,
+        });
       this.releaseReply?.(tx, row.jobKey, row.jobId);
     }
     const team =
       destination === teamDestination ? subscription(tx.db) : undefined;
     const paused = team
-      ? !!team.pause || !team.grant || team.availability?.stage === 'inspect'
+      ? !!team.pause ||
+        !!subscriptionOwnerBlock(team, Date.now()) ||
+        team.availability?.stage === 'inspect'
       : !!tx.db.get(sql`SELECT 1 FROM ai_endpoint_runtime
           WHERE endpoint_id = ${destination} AND state <> 'ready'`);
-    tx.db.run(sql`UPDATE ai_check_retry SET batch = 0
+    tx.db.run(sql`UPDATE ai_check_retry SET batch = 0,
+        state = CASE WHEN state = 'released' AND EXISTS (SELECT 1 FROM jobs
+          WHERE id = ai_check_retry.job_id AND state = 'blocked') THEN 'waiting' ELSE state END
       WHERE destination = ${destination} AND batch = 1 AND state <> 'sending'
         AND NOT EXISTS (SELECT 1 FROM jobs WHERE id = ai_check_retry.job_id
-          AND state IN ('running', 'pending', 'blocked'))`);
+          AND (state IN ('running', 'pending') OR
+            (state = 'blocked' AND blocked_reason = 'ai-failed-input:' || ai_check_retry.logical_key)))`);
     const outstanding = tx.db.get(sql`
       SELECT 1 FROM ai_check_retry WHERE destination = ${destination} AND batch = 1
     `);
@@ -499,16 +655,16 @@ export class AiCheckRetries {
             sql`${aiCheckRetry.dueAt} <= ${now}`,
             sql`NOT EXISTS (SELECT 1 FROM ai_timeout_diagnostics
           WHERE id = ${aiCheckRetry.diagnostic} AND state <> 'completed')`,
-            sql`EXISTS (SELECT 1 FROM jobs WHERE id = ${aiCheckRetry.jobId}
-          AND (state IN ('running', 'pending', 'blocked') OR
-            (state = 'dead' AND last_error = 'lease-expired'
-             AND (${aiCheckRetry.jobKey} LIKE 'attention.asks.check:%'
-               OR ${aiCheckRetry.checkKind} IN ('summary', 'details')))))`,
+            releasableCarrier,
           ),
         )
         .orderBy(
           ...(trial
-            ? [sql`CASE WHEN ${aiCheckRetry.phase} = 0 THEN 0 ELSE 1 END`]
+            ? [
+                sql`CASE WHEN coalesce(${aiCheckRetry.address}, ${aiCheckRetry.logicalKey}) IN (
+                SELECT value FROM json_each(${JSON.stringify(team.availability?.suspects ?? [])})
+              ) THEN 2 WHEN ${aiCheckRetry.phase} = 0 THEN 0 ELSE 1 END`,
+              ]
             : []),
           aiCheckRetry.dueAt,
           aiCheckRetry.jobId,
@@ -516,22 +672,46 @@ export class AiCheckRetries {
         .limit(trial ? 1 : 2)
         .all();
       for (const row of due) {
-        let jobId = row.jobId;
-        if (this.jobs.status(tx.db, row.jobId) === 'dead') {
+        let job = carrier(tx.db, row.jobId);
+        if (job?.state === 'dead' || job?.lastError === 'coalesced') {
+          const reply = row.jobKey.startsWith('attention.asks.check:');
+          const lane = row.jobKey.startsWith('attention.unstructured:')
+            ? row.jobKey.replace(
+                'attention.unstructured:',
+                'attention.unstructured.background:',
+              )
+            : row.jobKey.replace(
+                'attention.unstructured.background:',
+                'attention.unstructured:',
+              );
+          const newer = tx.db.get<Carrier>(sql`
+            SELECT id, last_trigger_seq AS trigger, key, state, last_error AS lastError
+            FROM jobs WHERE key IN (${row.jobKey}, ${lane}) AND id > ${row.jobId}
+            ORDER BY id DESC LIMIT 1
+          `);
           const successor =
-            this.jobs.wasLeaseExhausted(tx.db, row.jobId, row.trigger) &&
-            (row.jobKey.startsWith('attention.asks.check:')
+            (job.lastError === 'coalesced' ||
+              this.jobs.wasLeaseExhausted(tx.db, row.jobId, row.trigger)) &&
+            (reply
               ? this.rebindReply?.(tx, row.jobKey, row.jobId)
-              : this.rebindGenerated?.(tx, row));
-          if (!successor) {
-            this.#delete(tx, row.logicalKey);
+              : newer
+                ? ['pending', 'running', 'blocked'].includes(newer.state)
+                  ? newer.id
+                  : undefined
+                : this.rebindProducer?.(tx, row));
+          const rebound = successor ? carrier(tx.db, successor) : undefined;
+          if (!rebound) {
+            this.retireCarrier(tx, row.jobKey, row.jobId, row.logicalKey);
             continue;
           }
-          jobId = successor;
+          job = rebound;
         }
+        if (!job) continue;
         this.#save(tx, {
           ...row,
-          jobId,
+          jobId: job.id,
+          jobKey: job.key,
+          trigger: job.trigger,
           state: 'released',
           batch: true,
           changedAt: now,
@@ -540,20 +720,19 @@ export class AiCheckRetries {
       }
     }
     const next = tx.db.get<{ at: number | null }>(sql`
-      SELECT min(due_at) AS at FROM ai_check_retry r JOIN jobs j ON j.id = r.job_id
-        WHERE r.destination = ${destination} AND r.state = 'waiting'
+      SELECT min(due_at) AS at FROM ai_check_retry
+        WHERE destination = ${destination} AND state = 'waiting'
           AND NOT EXISTS (SELECT 1 FROM ai_timeout_diagnostics
-            WHERE id = r.diagnostic AND state <> 'completed')
-          AND (j.state IN ('running', 'pending', 'blocked') OR
-            (j.state = 'dead' AND j.last_error = 'lease-expired'
-             AND (r.job_key LIKE 'attention.asks.check:%' OR r.check_kind IN ('summary', 'details'))))
+            WHERE id = ai_check_retry.diagnostic AND state <> 'completed')
+          AND ${releasableCarrier}
     `)?.at;
     const active = tx.db.get(sql`
       SELECT 1 FROM ai_check_retry WHERE destination = ${destination} AND state = 'sending'
     `);
     if (!paused && next != null && next > now)
       this.#schedule(tx, destination, next);
-    if (active) this.#schedule(tx, destination, now + leaseCheckMs);
+    if (active || outstanding || (!paused && next != null && next <= now))
+      this.#schedule(tx, destination, now + leaseCheckMs);
   }
 
   register() {
@@ -584,7 +763,7 @@ export class AiCheckRetries {
         .from(aiCheckRetry)
         .where(sql`${aiCheckRetry.state} IN ('sending', 'waiting', 'released')`)
         .all())
-        this.#drain(tx, destination);
+        this.#drain(tx, destination, true);
     });
   }
 }

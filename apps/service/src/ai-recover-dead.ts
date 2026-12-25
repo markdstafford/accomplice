@@ -12,6 +12,11 @@ import type {
   DatabaseTransaction,
 } from '@accomplice/store';
 import { z } from 'zod';
+import {
+  retryCanRebind,
+  retryCoalesced,
+  retryExecutionExhausted,
+} from './ai-check-retry.js';
 import { aiDeadAudit, aiDeadDispositions } from './schema/ai-recovery.js';
 
 const version = 1;
@@ -209,5 +214,37 @@ export function pruneAiState(
       sql`UPDATE ai_input_budgets SET recovery_binding = NULL, recovery_generation = NULL WHERE id = ${id}`,
     );
   }
-  return terminal.length === limit || markers.length === limit;
+  const finished = tx.db.all<{ key: string }>(sql`
+    SELECT r.logical_key AS key FROM ai_check_retry r
+    LEFT JOIN jobs j ON j.id = r.job_id
+    WHERE r.state <> 'sending' AND (
+      (j.state = 'done' AND NOT ${retryCoalesced})
+      OR (j.id IS NULL AND r.state <> 'stopped')
+      OR (j.state = 'dead' AND NOT ${retryCanRebind}
+          AND NOT ${retryExecutionExhausted} AND r.state <> 'stopped')
+    )
+    LIMIT ${limit}
+  `);
+  for (const { key } of finished) {
+    tx.db.run(sql`DELETE FROM ai_check_retry WHERE logical_key = ${key}`);
+    jobs?.unblock(tx, modelInputWait(key));
+    jobs?.retireWake(tx, modelInputWait(key));
+  }
+  const stopped = tx.db.run(sql`
+    UPDATE ai_check_retry SET state = 'stopped', reason = 'attempts-used-up',
+      due_at = NULL, batch = 0, changed_at = max(changed_at, terminal.at)
+    FROM (
+      SELECT r.logical_key AS key, j.updated_at AS at FROM ai_check_retry r
+      JOIN jobs j ON j.id = r.job_id
+      WHERE ${retryExecutionExhausted}
+      LIMIT ${limit}
+    ) terminal
+    WHERE ai_check_retry.logical_key = terminal.key
+  `).changes;
+  return (
+    terminal.length === limit ||
+    markers.length === limit ||
+    finished.length === limit ||
+    stopped === limit
+  );
 }

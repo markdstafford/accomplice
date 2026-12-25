@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import {
   aiEmbeddingsProgress,
   aiSubscriptionState,
@@ -122,6 +123,7 @@ export class AiHttp {
       void this.reconcile().catch(() => {});
     if (
       this.permit &&
+      query.kind !== 'storage-gates' &&
       query.kind !== 'embeddings-status' &&
       query.kind !== 'usage' &&
       query.kind !== 'subscription' &&
@@ -146,6 +148,9 @@ export class AiHttp {
     reply: FastifyReply,
   ) {
     try {
+      const storage = await this.db.aiRead({ kind: 'storage-gates' });
+      if (storage.status !== 200) return errorReply('storage_unavailable');
+      const destinations = z.array(z.string()).parse(storage.body);
       const read = () => {
         if (reply.raw.destroyed) return;
         const result: ContractReply = this.reader.readCommitted((db) =>
@@ -154,6 +159,8 @@ export class AiHttp {
             this.#cursorKey,
             Number(query.limit ?? 25),
             query.after,
+            Date.now(),
+            destinations,
           ),
         );
         const body = validateReply(

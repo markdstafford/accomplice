@@ -118,7 +118,9 @@ export type SubscriptionState = {
     delay: number;
     nextCheckAt: number;
     trialCall: string | null;
+    suspects?: string[];
   } | null;
+  recovered?: { binding: number; at: number } | null;
   dispatchSuspect?: { binding: number; owner: string; at: number } | null;
 };
 export function subscription(db: AiReader): SubscriptionState {

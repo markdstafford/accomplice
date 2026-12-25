@@ -56,6 +56,8 @@ const aiIncompleteReason = z.enum([
   'connection',
   'timeout',
   'interrupted',
+  'service-stopped',
+  'team-permission',
   'storage',
   'quota',
   'rate-limited',
@@ -177,6 +179,7 @@ export const aiRuntime = z.strictObject({
   nextCheckAtMs: time.nullable(),
 });
 export const aiEndpointRead = aiEndpoint.extend({
+  catchingUp: z.boolean().optional(),
   runtime: aiRuntime.nullable(),
 });
 export const aiEndpointTest = z.strictObject({
@@ -291,6 +294,7 @@ export const aiReadinessRead = aiReadiness.extend({
   runtime: aiRuntime.nullable(),
 });
 export const aiRouteRead = aiRoute.extend({
+  catchingUp: z.boolean().optional(),
   runtime: aiRuntime.nullable(),
   outputWarning: z
     .strictObject({
@@ -529,6 +533,7 @@ export const aiSubscriptionAction = z.discriminatedUnion('action', [
   z.strictObject({ ...expected, action: z.literal('disconnect') }),
 ]);
 export const aiSubscriptionState = z.strictObject({
+  catchingUp: z.boolean().optional(),
   version: time,
   evidence: time,
   availability: z

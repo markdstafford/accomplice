@@ -1,3 +1,4 @@
+import { CatchingUpNotice } from './incomplete-checks.js';
 import { useRef, useState, type FormEvent } from 'react';
 import {
   Button,
@@ -43,7 +44,7 @@ const pauseText = {
     'Check the connection and review billing evidence and authorization before resuming.',
   'pre-send': 'No request was sent. Check the same connection, then resume.',
   ambiguous:
-    'A prior request may have been sent. Its exact input stays held, even if you change its route.',
+    'A prior request may have been sent. Accomplice is keeping this check for your review, even if you change its route.',
   restart:
     'Dispatch waits for a new check of the same account, model, and runtime.',
 };
@@ -94,6 +95,7 @@ export function SubscriptionNotice({
       ) : (
         <>
           <p>{states[state.status]}</p>
+          {state.catchingUp && <CatchingUpNotice />}
           {state.pause && <p>{pauseText[state.pause.reason]}</p>}
           {state.binding && state.policyStatus !== 'current' && (
             <p>
@@ -489,20 +491,18 @@ export function ClaudeTeamSettings({
               </Button>
             </>
           )}
-          {state.pause?.reason === 'ambiguous' &&
-            !state.pause.independentReview && (
-              <CheckField
-                label="I reviewed the hold. Resume does not release this input."
-                checked={review}
-                onCheckedChange={setReview}
-              />
-            )}
+          {state.pause?.reason === 'ambiguous' && (
+            <CheckField
+              label="I reviewed the account and billing settings."
+              checked={review}
+              onCheckedChange={setReview}
+            />
+          )}
           <Button
             disabled={
               disabled ||
               !canConfirm ||
               !authorized ||
-              state.pause?.independentReview ||
               (state.pause?.reason === 'ambiguous' && !review)
             }
             onClick={() =>

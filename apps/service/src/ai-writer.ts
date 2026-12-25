@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import {
   applyEdit,
@@ -60,6 +61,7 @@ export type AiCommit = {
 export type AiRead =
   | Read
   | { kind: 'subscription' }
+  | { kind: 'storage-gates' }
   | ({ kind: 'usage' } & UsageQuery)
   | { kind: 'embeddings-status' };
 export type BindingObservation = {
@@ -127,6 +129,8 @@ export class AiWriter {
   }
   read(read: AiRead): ContractReply {
     try {
+      if (read.kind === 'storage-gates')
+        return { status: 200, body: this.runtime?.storageDestinations() ?? [] };
       return {
         status: 200,
         body: this.database.readCommitted((db) =>
@@ -140,8 +144,20 @@ export class AiWriter {
                     Date.now(),
                     this.runtime?.storageSince(teamDestination) !== undefined,
                   )
-                : readConfiguration(db, read, (id) =>
-                    this.runtime?.storageSince(id),
+                : readConfiguration(
+                    db,
+                    read,
+                    (id) => this.runtime?.storageSince(id),
+                    (id) =>
+                      !!db.get(sql`
+                      SELECT 1 FROM ai_endpoint_runtime e
+                      JOIN ai_check_retry r ON r.destination = e.endpoint_id
+                      WHERE e.endpoint_id = ${id} AND e.state = 'ready'
+                        AND e.recovered_at_ms IS NOT NULL AND r.binding = e.binding
+                        AND r.state IN ('waiting', 'released')
+                        AND (r.changed_at <= e.recovered_at_ms OR r.batch = 1)
+                      LIMIT 1
+                    `),
                   ),
         ),
       };

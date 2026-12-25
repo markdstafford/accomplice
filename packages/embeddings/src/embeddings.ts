@@ -109,6 +109,7 @@ type Options = {
   checkPublished?: (tx: DatabaseTransaction, job: JobContext['job']) => void;
   checkExhausted?: (
     tx: DatabaseTransaction,
+    key: string,
     job: { id: number; lastTriggerSeq: number },
   ) => void;
   download?: () => DownloadStatus;
@@ -209,7 +210,8 @@ export class Embeddings {
       maxWaitMs: 2000,
       handler: (ctx, payload) =>
         this.#started ? this.#embed(ctx, payload) : blocked(starting),
-      onDead: (tx, _payload, job) => options.checkExhausted?.(tx, job),
+      onDead: (tx, payload, job) =>
+        options.checkExhausted?.(tx, jobFor(payload.spaceId, payload).key, job),
     });
     jobs.defineJobType({
       ...upkeep,
@@ -329,6 +331,26 @@ export class Embeddings {
       this.#signalWork();
       this.#refreshReservation();
     });
+  }
+
+  rebindInterrupted(tx: DatabaseTransaction, key: string) {
+    // Space IDs may contain colons; match the registered space prefix and parse
+    // the input reference independently of the expired Jobs payload.
+    for (const { id: spaceId } of activeSpaces(tx.db)) {
+      const prefix = jobType + ':' + spaceId + ':';
+      if (!key.startsWith(prefix)) continue;
+      const rest = key.slice(prefix.length);
+      const split = rest.indexOf(':');
+      const ref = inputRef.safeParse({
+        kind: rest.slice(0, split),
+        id: rest.slice(split + 1),
+      });
+      if (
+        ref.success &&
+        this.inputs.read(tx.db, ref.data).status === 'permitted'
+      )
+        return this.jobs.enqueue(tx, jobFor(spaceId, ref.data));
+    }
   }
 
   changed(

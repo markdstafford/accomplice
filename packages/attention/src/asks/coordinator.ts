@@ -146,6 +146,12 @@ export interface AttentionOptions extends InputsPort {
   now?: () => number;
   modelConfigured?(tx: DatabaseTransaction): boolean;
   selectRoute?(db: ReadDatabase): ModelRecipeRoute | undefined;
+  exhaustReplyRetry?(
+    tx: DatabaseTransaction,
+    key: string,
+    job: { id: number; lastTriggerSeq: number },
+  ): boolean;
+  stoppedReplyRetry?(db: ReadDatabase, key: string, jobId: number): boolean;
   retireReplyRetry?(tx: DatabaseTransaction, key: string, jobId: number): void;
   interruptedReply?(
     db: ReadDatabase,
@@ -224,7 +230,11 @@ export class Attention {
             this.#releaseChecking(tx, owner);
             return;
           }
-          this.#clear(tx, owner, false);
+          if (
+            this.options.exhaustReplyRetry?.(tx, work(check, address).key, job)
+          )
+            this.#releaseChecking(tx, owner);
+          else this.#clear(tx, owner, false);
           this.#refresh(tx, owner.address, true);
           this.database.afterCommit(tx, () =>
             this.options.onOutcome?.('check-exhausted'),
@@ -395,6 +405,22 @@ export class Attention {
       .get();
   }
 
+  rebindInterruptedGeneration(
+    tx: DatabaseTransaction,
+    address: string,
+    key: string,
+  ) {
+    const binding = currentConversationBinding(tx.db);
+    if (
+      !binding ||
+      !currentConversationRow(tx.db, binding, address) ||
+      !rowState(tx.db, binding.viewer, address) ||
+      work(generate, address).key !== key
+    )
+      return;
+    return this.#refresh(tx, address);
+  }
+
   #refresh(tx: DatabaseTransaction, address: string, force = false) {
     if (this.options.modelConfigured?.(tx) === false) return;
     const request = work(generate, address);
@@ -402,7 +428,7 @@ export class Attention {
     const binding = currentConversationBinding(tx.db);
     const owner = binding && rowState(tx.db, binding.viewer, address);
     if (force && owner) this.jobs.wakeChangedModelInput(tx, request.key);
-    this.jobs.enqueue(
+    return this.jobs.enqueue(
       tx,
       !owner || !binding
         ? request
@@ -615,6 +641,14 @@ export class Attention {
       !(
         owner.triggerJobId !== null &&
         this.options.interruptedReply?.(
+          tx.db,
+          work(check, owner.address).key,
+          owner.triggerJobId,
+        )
+      ) &&
+      !(
+        owner.triggerJobId !== null &&
+        this.options.stoppedReplyRetry?.(
           tx.db,
           work(check, owner.address).key,
           owner.triggerJobId,

@@ -349,6 +349,7 @@ export function readConfiguration(
   db: AiReader,
   read: Read,
   storageSince?: (id: string) => number | undefined,
+  recovering?: (id: string) => boolean,
 ): unknown {
   if (read.kind === 'spaces') {
     return {
@@ -378,6 +379,8 @@ export function readConfiguration(
           nextCheckAtMs: null,
         };
   };
+  const recoveryNotice = (id: string | null) =>
+    id && !health(id) && recovering?.(id) ? { catchingUp: true } : {};
   switch (read.kind) {
     case 'credentials':
       return { items: state.credentials.map(safeCredential) };
@@ -386,6 +389,7 @@ export function readConfiguration(
         items: state.endpoints.map((endpoint) => ({
           ...safeEndpoint(endpoint),
           runtime: health(endpoint.id),
+          ...recoveryNotice(endpoint.id),
         })),
       };
     case 'profiles':
@@ -435,6 +439,7 @@ export function readConfiguration(
           return {
             ...route,
             runtime: health(revision.endpointId),
+            ...recoveryNotice(revision.endpointId),
             outputWarning,
           };
         }),

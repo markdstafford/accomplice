@@ -75,8 +75,10 @@
   `ai_timeout_diagnostics` records. Their clock and batch updates are not
   Properties writes. The API diagnostic is separate from endpoint recovery; a
   matched pending diagnostic may be resolved by a newer usable live result.
-  Asks and Generated Properties supply rebind hooks for lease-exhausted
-  carriers; the drain never replays a saved Jobs payload.
+  At the deadline, the drain adopts a live successor or calls the recipe owner
+  (Asks, Attention, Grouping, Embeddings, Topics, Generated Properties or Lifecycle)
+  to enqueue from current records. The new carrier inherits the slot and its
+  trigger fence, not the terminal Jobs payload.
 - A deferred destination wait never takes capacity. API and Team opt in to
   grant-started guards, with shorter pre-grant waits when the handler has less
   headroom. The reply coordinator releases the AI marker on block or defer,
@@ -88,10 +90,22 @@
   excerpt. A cursor seals the viewer and read fence, and the HTTP handler submits
   the bounded reply inside the reader's publication turn. Settings opens the
   exact preview through its existing admission route without sending an action.
-- Current recovery limits: exhausted-carrier rebinding is wired for reply checks
-  and generated conversation properties, not every producer. The local recovery
-  gate covers failed AI settlement writes; failures in later producer publication
-  transactions still use those producers' existing Jobs recovery behavior.
+- Authorized execution captures a content-free basis before dispatch. Terminal
+  Jobs evidence makes pre-send exhaustion visible without treating an admitted
+  lease loss as exhaustion. Status excludes completed carriers; bounded AI
+  retention retires their rows and materializes execution stops. Asks keeps a
+  stopped reply's trigger fence for covering publication, supersession or
+  withdrawal, not as a reason to check again or hold detection.
+- Writer storage gates are read before the HTTP publication turn; status joins
+  them to current authorized retry rows. After settlement can save, API uses its
+  ordinary probe and Team uses matching inspection plus one real trial.
+  Failures in later producer publication transactions still use those producers'
+  existing Jobs recovery behavior.
+- A positive Team mismatch settles the prior send as indeterminate (or proved
+  not sent), then requires a matching inspection and explicit owner resume.
+  Permission expiry does not retire a still-current schedule. Waiting status
+  shows the current owner, provider or storage blocker even if the saved slot
+  originally had a different reason.
 
 - Discovery checks remain configuration evidence. Successful models-list reads never clear
   runtime pauses. Endpoint, route and readiness GETs project only the safe committed

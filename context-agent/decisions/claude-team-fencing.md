@@ -14,7 +14,10 @@ writer/broker path; keep accounted handoffs, answered allowances and unanswered 
   grant, renew or expand. The writer commits the possible send, pin, budget and usage before handoff.
 - The broker serializes the final begin and synchronous handoff with owner configuration commits,
   not with runtime preparation or completion. Positive identity or billing mismatch can fence a
-  generation. Missing session evidence does not replace the last confirmed binding or revoke a grant.
+  generation. A possible send is settled as indeterminate and keeps its
+  next slot behind the owner gate. Resume requires current permission and
+  matching inspection; it releases the saved phase rather than resetting it.
+  Missing session evidence does not replace the last confirmed binding or revoke a grant.
 - The Jobs publication dependency is checked in the same transaction as the producer's guards.
   A revoked result parks the obligation and cannot replace the last permitted result.
 - An unanswered handoff is accounted for without spending answered allowance. The first retry is

@@ -54,6 +54,9 @@ import {
 import { eq } from 'drizzle-orm';
 import {
   currentSubscription,
+  holdExpiredTeamPermission,
+  subscriptionOwnerBlock,
+  teamTrialRank,
   subscriptionInputWait,
   possiblySent,
   recordPreSendFailure,
@@ -225,6 +228,8 @@ export class AiDispatchWriter {
     private readonly teamRecoveryNeeded?: () => void,
   ) {
     this.runtime = new AiRuntime(jobs, workNow);
+    this.runtime.retries.teamTrialInterrupted = (tx) =>
+      this.database.afterCommit(tx, () => this.teamRecoveryNeeded?.());
   }
 
   #retryStorageWrites() {
@@ -496,7 +501,8 @@ export class AiDispatchWriter {
     return this.database.transaction((tx) => {
       if (!this.jobs.ownsAttempt(tx, request.job)) return { status: 'stopped' };
       const state = this.#requests.get(request.id);
-      if (!state || state.admission) return { status: 'stopped' };
+      if (!state || state.admission || state.teamGeneration !== undefined)
+        return { status: 'stopped' };
       const { guards } = state;
       if (
         !this.database.read(
@@ -557,38 +563,67 @@ export class AiDispatchWriter {
           JSON.stringify(ready.check) !== JSON.stringify(seen.check)
         )
           return { status: 'blocked', reason: blockedRoute(task) };
-        if (
-          subscription(tx.db).availability?.stage === 'trial' &&
-          (this.runtime.retries.basis(tx.db, basis)?.phase ?? 0) > 0
-        ) {
-          // A fresh request already in preparation can take the trial. Do
-          // not defer behind an unseen or unauthorized carrier.
-          const fresh = [...this.#requests.values()].find((other) => {
-            if (
-              other === state ||
-              other.teamGeneration !== undefined ||
-              !other.request.recipe ||
-              other.request.task === 'embedding' ||
-              this.runtime.retries.basis(tx.db, other.request.basis)
-            )
-              return false;
-            const target = currentTarget(tx.db, other.request);
-            return (
-              target?.target.kind === 'subscription' &&
-              !!currentSubscription(
+        const team = subscription(tx.db);
+        if (team.availability?.stage === 'trial') {
+          const rank = teamTrialRank(
+            team,
+            state.request.owner?.address ?? basis.logicalKey,
+            this.runtime.retries.basis(tx.db, basis)?.phase ?? 0,
+          );
+          // Prefer eligible unaffected work already in preparation. Do not
+          // wait for an unseen or unauthorized carrier or preempt a trial.
+          const fresh =
+            rank > 0 &&
+            [...this.#requests.values()].find((other) => {
+              if (
+                other === state ||
+                other.teamGeneration !== undefined ||
+                !other.request.recipe ||
+                other.request.task === 'embedding' ||
+                !other.request.basis ||
+                !this.jobs.ownsAttempt(tx, other.request.job)
+              )
+                return false;
+              const retry = this.runtime.retries.basis(
                 tx.db,
-                other.request.task,
-                target.revision,
-                other.request.recipe,
-                Date.now(),
-                true,
-              ) &&
-              other.guards.accessIntact(tx.db) &&
-              other.guards.notSuperseded(tx.db) &&
-              other.guards.inputsUnchanged(tx.db)
-            );
-          });
+                other.request.basis,
+              );
+              if (
+                this.runtime.retries.block(tx.db, other.request.basis) ||
+                teamTrialRank(
+                  team,
+                  other.request.owner?.address ??
+                    other.request.basis.logicalKey,
+                  retry?.phase ?? 0,
+                ) >= rank
+              )
+                return false;
+              const target = currentTarget(tx.db, other.request);
+              return (
+                target?.target.kind === 'subscription' &&
+                !!currentSubscription(
+                  tx.db,
+                  other.request.task,
+                  target.revision,
+                  other.request.recipe,
+                  Date.now(),
+                  true,
+                ) &&
+                other.guards.accessIntact(tx.db) &&
+                other.guards.notSuperseded(tx.db) &&
+                other.guards.inputsUnchanged(tx.db) &&
+                !other.guards.dispatchBlock?.(tx.db)
+              );
+            });
           if (fresh) {
+            this.runtime.retries.parkBeforeSend(
+              tx,
+              state.request,
+              teamDestination,
+              String(ready.binding.revision),
+              ready.generation,
+              'session',
+            );
             const reason = 'ai-input-in-flight:' + fresh.request.id;
             fresh.basisWait = reason;
             return { status: 'blocked', reason };
@@ -773,13 +808,10 @@ export class AiJobs {
 
   searchExhausted(
     tx: DatabaseTransaction,
+    key: string,
     job: { id: number; lastTriggerSeq: number },
   ) {
-    this.dispatch.runtime.retries.localSearchExhausted(
-      tx,
-      job.id,
-      job.lastTriggerSeq,
-    );
+    this.dispatch.runtime.retries.executionExhausted(tx, key, job);
   }
 
   async #runProbe(ctx: JobContext, request: CallRequest, guards: DomainGuards) {
@@ -1003,9 +1035,28 @@ export class AiJobs {
       }
       if (admission.reason)
         return { kind: 'blocked', reason: admission.reason } as const;
-      const resolved = ctx.read((db) =>
-        selectRevision(db, ctx.job, task, spaceId),
-      );
+      const resolved = ctx.read((db) => {
+        const selected = selectRevision(db, ctx.job, task, spaceId);
+        if (selected.revision || spaceId || task === 'embedding')
+          return selected;
+        const entry = snapshot(db);
+        const route = entry.routes.find((item) => item.task === task);
+        const revision = entry.revisions.find(
+          (item) =>
+            item.id ===
+            entry.profiles.find((p) => p.id === route?.profileId)
+              ?.currentRevisionId,
+        );
+        return revision?.target.kind === 'subscription' &&
+          entry.team.previouslyEnabled.some(
+            (prior) =>
+              prior.task === task &&
+              prior.revisionId === revision.id &&
+              prior.routeVersion === route?.version,
+          )
+          ? { ...selected, revision }
+          : selected;
+      });
       if (!resolved.revision)
         return { kind: 'blocked', reason: blockedReason } as const;
       const revision = resolved.revision;
@@ -1074,6 +1125,24 @@ export class AiJobs {
         ...(recipe && { recipe }),
         ...(spaceId && { spaceId }),
       };
+      this.database.transaction((tx) => {
+        if (
+          this.jobs.ownsAttempt(tx, ctx.job) &&
+          guards.accessIntact(tx.db) &&
+          guards.notSuperseded(tx.db) &&
+          guards.inputsUnchanged(tx.db)
+        ) {
+          const target = dispatchTarget(tx.db, revision);
+          if (target.kind === 'subscription')
+            holdExpiredTeamPermission(tx, Date.now());
+          if (target.kind === 'remote' || target.kind === 'subscription')
+            this.dispatch.runtime.retries.observeExecution(
+              tx,
+              identity,
+              target.kind === 'remote' ? target.endpoint.id : teamDestination,
+            );
+        }
+      });
       const parkProvider = (reason: string) => {
         if (
           !reason.startsWith('ai-endpoint-paused:') &&
@@ -1090,20 +1159,20 @@ export class AiJobs {
             return reason;
           if (team) {
             const state = subscription(tx.db);
-            if (!state.binding || (!state.availability && !state.pause))
+            const ownerBlock = subscriptionOwnerBlock(state, Date.now());
+            if (!state.binding || (!state.availability && !ownerBlock))
               return reason;
-            return (
-              this.dispatch.runtime.retries.parkBeforeSend(
-                tx,
-                identity,
-                teamDestination,
-                String(state.binding.revision),
-                state.generation,
-                state.pause
-                  ? 'team-review'
-                  : (state.availability?.reason ?? 'session'),
-              ) ?? reason
+            const parked = this.dispatch.runtime.retries.parkBeforeSend(
+              tx,
+              identity,
+              teamDestination,
+              String(state.binding.revision),
+              state.generation,
+              ownerBlock ?? state.availability?.reason ?? 'session',
             );
+            // A deliberate disable still wakes through the route on Enable.
+            // The retry row remains only as status and slot evidence meanwhile.
+            return state.disabled && !state.pause ? reason : (parked ?? reason);
           }
           return (
             this.dispatch.runtime.parkPaused(tx, identity, revision) ?? reason
@@ -1114,8 +1183,16 @@ export class AiJobs {
         const held = subscriptionInputWait(db, basis);
         if (held) return held;
         const target = dispatchTarget(db, revision);
-        if (target.kind === 'subscription')
+        if (target.kind === 'subscription') {
+          const state = subscription(db);
+          if (
+            state.pause ||
+            subscriptionOwnerBlock(state, Date.now()) ||
+            state.availability?.stage === 'inspect'
+          )
+            return blockedReason;
           return this.dispatch.runtime.retries.block(db, basis);
+        }
         if (target.kind === 'remote')
           return this.dispatch.runtime.block(db, target, basis, {
             key: ctx.job.key,
@@ -1227,6 +1304,26 @@ export class AiJobs {
                         result.subscriptionGeneration,
                         Date.now(),
                       );
+                    if (
+                      result.status !== 'failure' ||
+                      result.subscriptionFailure !== 'identity-or-billing'
+                    )
+                      holdExpiredTeamPermission(tx, Date.now());
+                    const configured = snapshot(tx.db);
+                    const selection = configured.routes.find(
+                      (item) => item.task === task,
+                    );
+                    const workCurrent =
+                      guards.accessIntact(tx.db) &&
+                      guards.notSuperseded(tx.db) &&
+                      guards.inputsUnchanged(tx.db) &&
+                      configured.profiles.find(
+                        (profile) => profile.id === selection?.profileId,
+                      )?.currentRevisionId === revision.id;
+                    const ownerBlock = subscriptionOwnerBlock(
+                      subscription(tx.db),
+                      Date.now(),
+                    );
                     const current =
                       result.status === 'response' &&
                       reserved?.status === 'possible' &&
@@ -1254,7 +1351,9 @@ export class AiJobs {
                         request.id,
                         Date.now(),
                         result.status === 'response'
-                          ? 'settled'
+                          ? current || !ownerBlock
+                            ? 'settled'
+                            : 'ambiguous'
                           : result.subscriptionFailure === 'input-too-long'
                             ? 'withdrawn-before-send'
                             : result.subscriptionFailure === 'timeout'
@@ -1284,21 +1383,9 @@ export class AiJobs {
                               : null,
                         },
                       );
-                    const stillCurrent =
-                      guards.accessIntact(tx.db) &&
-                      guards.notSuperseded(tx.db) &&
-                      task !== 'embedding' &&
-                      !!recipe &&
-                      !!currentSubscription(
-                        tx.db,
-                        task,
-                        revision,
-                        recipe,
-                        Date.now(),
-                      );
                     const retries = this.dispatch.runtime.retries;
                     if (
-                      stillCurrent &&
+                      workCurrent &&
                       reserved &&
                       !signal.aborted &&
                       (result.status === 'response' ||
@@ -1313,9 +1400,25 @@ export class AiJobs {
                         Date.now(),
                         result.status === 'response',
                       );
-                    if (!stillCurrent)
+                    if (!workCurrent)
                       retries.finish(tx, request, { kind: 'retired' });
-                    else if (result.status === 'failure') {
+                    else if (
+                      reserved?.status === 'possible' &&
+                      result.teamHandoff !== 'not-sent' &&
+                      (ownerBlock ||
+                        (result.status === 'failure' &&
+                          result.subscriptionFailure === 'identity-or-billing'))
+                    ) {
+                      retries.finish(tx, request, {
+                        kind: 'unanswered',
+                        reason: ownerBlock ?? 'team-review',
+                      });
+                      const teamState = subscription(tx.db);
+                      settledReason =
+                        teamState.disabled && !teamState.pause
+                          ? blockedReason
+                          : modelInputWait(basis.logicalKey);
+                    } else if (result.status === 'failure') {
                       const kind = result.subscriptionFailure;
                       if (
                         kind === 'input-too-long' &&

@@ -62,7 +62,7 @@ export function composeEmbeddings(
     ...(published && { published }),
     download: () => local.download,
     checkPublished: (tx, job) => aiJobs.finishSearch(tx, job),
-    checkExhausted: (tx, job) => aiJobs.searchExhausted(tx, job),
+    checkExhausted: (tx, key, job) => aiJobs.searchExhausted(tx, key, job),
     checkSupport: (db, edge) => {
       const proof = {
         materialRef: edge.kind + ':' + edge.id,

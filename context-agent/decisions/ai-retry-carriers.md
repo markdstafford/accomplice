@@ -11,11 +11,15 @@ lease, claim limit, priority, or defer policy.
 **Rationale:**
 - A possible send counts in usage; an unanswered send does not use an answered allowance.
 - The retry record has an opaque logical key for scoped wakes and a separate Jobs key for a
-  producer to verify before it creates a successor. Never recover by reading a terminal payload.
+  producer to verify before it creates a successor. An existing same-key carrier
+  can adopt the slot after reproducing its basis. Never recover by reading a terminal payload.
 - Use absolute UTC deadlines for the next slot. The destination owns FIFO and a grant-started
   guard independently of the saved deadline and the lease.
 - A first API timeout can have a diagnostic without opening a destination pause. Failed writes
   close admission in the writer rather than relying on a cached HTTP health projection.
+- Record authorized execution before admission. Ordinary Jobs exhaustion stops that
+  basis; it does not reissue or erase an admitted lease interruption. Completion
+  and retirement of the carrier hide its row while bounded cleanup runs.
 
 **Constraints:** Never write a property just to advance a deadline or a batch. Incomplete status
 projects current conversation, source and place proof; omit ownerless work whose complete proof

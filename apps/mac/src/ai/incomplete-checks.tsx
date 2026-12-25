@@ -44,6 +44,9 @@ const reasonText: Record<Status['reason'], string> = {
   'input-too-long': 'This conversation is too long for the current AI profile.',
   truncated: 'The answer is longer than this AI profile allows.',
   interrupted: 'This check stopped before the answer arrived.',
+  'service-stopped': 'Accomplice stopped before the answer arrived.',
+  'team-permission':
+    "Accomplice doesn't have permission to send this Claude Team check.",
   storage: "Accomplice couldn't save the answer.",
   'attempts-used-up': "Accomplice couldn't finish this check.",
   'team-review':
@@ -109,6 +112,15 @@ function CheckStatus({
       </p>
       <p>{nextStep(row, ownerless)}</p>
     </>
+  );
+}
+
+export function CatchingUpNotice() {
+  return (
+    <p role="status">
+      The AI provider is available again. Accomplice is catching up on waiting
+      checks.
+    </p>
   );
 }
 

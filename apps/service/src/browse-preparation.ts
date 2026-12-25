@@ -48,9 +48,10 @@ import { canonicalDirectory, readSettings } from './settings.js';
 const blocker = 'browse-preparation.json';
 const fixedStatus = '{"version":1,"code":"preparation_required"}\n';
 const reserveBytes = 64 * 1024 * 1024;
-// Legacy activation and the last two additive upgrade baselines are recognized
-// by offline maintenance only. Installed boot still checks the current hash.
-const priorBrowseSchemas = [34, 35, 36, 43, 44, 45] as const;
+// Legacy activation and later additive upgrade baselines are recognized by
+// offline maintenance only. A new migration adds the index before it here.
+// Installed boot still checks the current hash.
+const priorBrowseSchemas = [34, 35, 36, 43, 44, 45, 46] as const;
 const evidenceGateSchema = 36;
 
 function exists(filename: string) {
@@ -474,6 +475,12 @@ async function originalDataDigest(filename: string, signal?: AbortSignal) {
     for (const table of tables) {
       check();
       write(table);
+      // Reading a vec0 table needs the sqlite-vec extension. Its rows live in
+      // ordinary companion tables ("<name>_rowids", "<name>_chunks",
+      // "<name>_vector_chunks00"), which this loop reads in full. Its own
+      // definition is already in the digest, so nothing goes uncompared.
+      if (/^CREATE VIRTUAL TABLE .+ USING vec0\s*\(/is.test(table.sql))
+        continue;
       // Respect primary keys for WITHOUT ROWID tables. Unknown table
       // formats fail closed rather than skipping authoritative data.
       const name = '"' + table.name.replaceAll('"', '""') + '"';

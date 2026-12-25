@@ -240,7 +240,7 @@ test('maintenance refuses without a hold or lock and certifies without starting 
   expect(installedBrowseAllowed(account, path)).toBe(false);
 });
 
-test.each([35, 36, 43, 44, 45])(
+test.each([35, 36, 43, 44, 45, 46])(
   'preparation and restore accept a store at migration %s',
   async (migration) => {
     const { home, account, path, hold } = legacyStore(migration);
@@ -372,6 +372,78 @@ test('restore refuses to discard Team consent written after migration', async ()
     restoreBrowseRoutingBackup({ accountHome: home }),
   ).rejects.toThrow('authority_changed');
 });
+
+/** One real sqlite-vec table, as the embeddings worker creates it. */
+function writeVector(path: string, statement: string) {
+  const db = new ApplicationDatabase(path);
+  try {
+    db.loadVectorExtension();
+    db.transaction((tx) => {
+      tx.db
+        .run(sql`CREATE VIRTUAL TABLE IF NOT EXISTS embed_vec_6100 USING vec0(
+        entry_id INTEGER PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine)`);
+      tx.db.run(sql.raw(statement));
+    });
+  } finally {
+    db.close();
+  }
+}
+const insertVector = (id: number) =>
+  `INSERT INTO embed_vec_6100 (entry_id, embedding) VALUES (${id}, '[1,2,3]')`;
+
+test.each([34, 46])(
+  'restore keeps the search vectors of a store at migration %s',
+  async (migration) => {
+    const { home, account, path, hold } = legacyStore(migration);
+    writeVector(path, insertVector(1));
+    hold();
+    await prepareBrowseRouting({ accountHome: home });
+    expect(installedBrowseAllowed(account, path)).toBe(true);
+    await restoreBrowseRoutingBackup({ accountHome: home });
+    expect(installedBrowseAllowed(account, path)).toBe(false);
+    const db = new ApplicationDatabase(path);
+    try {
+      db.loadVectorExtension();
+      expect(
+        db.readCommitted((scope) =>
+          scope.all(
+            sql`SELECT entry_id, vec_to_json(embedding) AS embedding FROM embed_vec_6100`,
+          ),
+        ),
+      ).toEqual([{ entry_id: 1, embedding: '[1.000000,2.000000,3.000000]' }]);
+    } finally {
+      db.close();
+    }
+  },
+);
+
+test.each([
+  [
+    'changed',
+    "UPDATE embed_vec_6100 SET embedding = '[1,2,4]' WHERE entry_id = 1",
+  ],
+  ['added', insertVector(2)],
+  ['deleted', 'DELETE FROM embed_vec_6100 WHERE entry_id = 1'],
+  ['dropped with its table', 'DROP TABLE embed_vec_6100'],
+])(
+  'restore refuses to discard a search vector %s after preparation',
+  async (_change, statement) => {
+    const { home, path, hold, authority } = legacyStore();
+    writeVector(path, insertVector(1));
+    hold();
+    await prepareBrowseRouting({ accountHome: home });
+    writeVector(path, statement);
+    const db = new ApplicationDatabase(path);
+    try {
+      expect(db.readCommitted(readViewReadFence)).toEqual(authority);
+    } finally {
+      db.close();
+    }
+    await expect(
+      restoreBrowseRoutingBackup({ accountHome: home }),
+    ).rejects.toThrow('authority_changed');
+  },
+);
 
 test('publication position and same-position permission have separate read fences', () => {
   const db = new ApplicationDatabase(':memory:');

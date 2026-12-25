@@ -105,17 +105,19 @@ The sandbox denies pnpm's real store operation lock.
 
 ### Autocatalyst declaration
 
-**Live since 2026-12-21:** the Autocatalyst project for this repo declares the three entries
-below, in this order. Autocatalyst runs them one after another before it opens a PR and
+**Integration left this list on 2026-12-24.** The Autocatalyst project for this repo declares
+the two entries below, in this order. CI runs integration on the pull request, and `main`
+requires "Common checks" (see [CI timings](ci-timings.md)). The notes on integration here
+describe 2026-12-21 to 2026-12-24, when it was a third entry. Autocatalyst runs them one after another before it opens a PR and
 stops at the first failure, so a format, type, unit or browser failure costs minutes, not a
-CI round trip. Before this, the live declaration was a single unsharded `nx test
+CI round trip. Before 2026-12-21, the live declaration was a single unsharded `nx test
 @accomplice/service -c integration` that bypassed `pnpm verify`: about 19 minutes, 75% of
 its 1500 s limit, and blind to static, browser and package integration failures (#143's
 browser regression and #171's `lifecycle.int.test.ts` failure surfaced only in PR CI).
 
 - **Order and time** on the owner's Mac (2026-12-21, cold private caches, a change touching
   service, mac and ui): static-unit 2 min 18 s, browser 3 min 23 s, integration 10 min 11 s.
-  About 16 minutes in all.
+  About 16 minutes in all, or 6 without integration.
 - **Package integration:** the integration group runs `nx affected -t test -c integration`
   for every affected project except the Mac app, the same selection as CI's integration
   job. Replaying #171 selected nine projects, including lifecycle (4.7 s) and participants
@@ -130,8 +132,7 @@ browser regression and #171's `lifecycle.int.test.ts` failure surfaced only in P
   launches without toolchain config failed during tool preparation, so add it only after a
   dry run, as the same pattern with a 1200 s check) and `packaging` (cannot run here).
 
-Check timeouts are roughly four times the measured time. Integration keeps 1500 s rather than
-#76's proposed 1800 s, since it now uses about 41% of it. Remeasure with `--short` after a
+Check timeouts are roughly four times the measured time. Remeasure with `--short` after a
 change to the groups and adjust the timeouts.
 
 ```json
@@ -155,19 +156,12 @@ change to the groups and adjust the timeouts.
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run browser --candidate",
     "timeoutSeconds": 900
-  },
-  {
-    "name": "integration",
-    "platform": "darwin",
-    "setup": {
-      "command": "/bin/bash tools/verify/bootstrap.sh setup integration --candidate",
-      "timeoutSeconds": 120
-    },
-    "command": "/bin/bash tools/verify/bootstrap.sh run integration --candidate",
-    "timeoutSeconds": 1500
   }
 ]
 ```
+
+To put integration back, add a third entry with the same shape: `integration` in both commands
+and a 2700 s check timeout (loaded runs passed 1500 s).
 
 The #76 measurements below are the original design evidence (four entries, 13.6 minutes on
 2026-12-04).

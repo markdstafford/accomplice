@@ -154,24 +154,34 @@ test('emitted boot logs an injected checked-runtime rejection to its own private
       },
     );
     await request({ advanceClockMs: Math.max(0, due - Date.now()) + 1 });
-    const held = await waitFor(
+    const settled = await waitFor(
       () =>
         read(`
-          SELECT c.status, c.handoff, u.outcome, u.provider_error_code
+          SELECT c.status, c.handoff, u.outcome, u.provider_error_code,
+            r.state AS retry, r.reason AS blocker
           FROM ai_subscription_calls c JOIN ai_usage u ON u.id = c.id
-          WHERE c.status = 'held' AND c.recipe = 'summary'
+          JOIN ai_check_retry r ON r.input = c.input
+          WHERE c.status <> 'possible' AND c.recipe = 'summary'
         `),
       {
-        description: 'boot fixture summary held',
+        description: 'boot fixture summary settled',
         deadlineMs: 15_000,
         intervalMs: 50,
       },
     );
-    expect(held).toEqual({
-      status: 'held',
-      handoff: 'confirmed',
+    expect(settled).toEqual({
+      status: 'settled',
+      handoff: 'indeterminate',
       outcome: 'indeterminate',
       provider_error_code: 'claude-team-identity-or-billing',
+      retry: 'waiting',
+      blocker: 'team-review',
+    });
+    // The call is accounted for, but only the owner can reopen Team.
+    expect(await client.getAiSubscription({})).toMatchObject({
+      status: 'paused',
+      pause: { reason: 'ambiguous', independentReview: true },
+      enabled: [],
     });
     expect(await conversation<number>()).toBe(1);
     const expected = {

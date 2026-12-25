@@ -201,6 +201,8 @@ Registration parity alone is not execution coverage for the import matrix.
 | `views.calendar` | Calendar boundary; zone/date-dependent view change and clock. |
 | `ai.endpoint.probe` | Current binding and persisted deadline; timer/recovery or binding change. |
 | `ai.recover-dead` | Versioned upgrade audit; startup or bounded continuation. Uncertain billing is held for review. |
+| `ai.retry.drain` | Saved retry deadlines for one AI destination; earliest due time, settlement, provider recovery, route change or startup. |
+| `ai.timeout.diagnostic` | First unanswered timeout on a remote endpoint; one provider test per open round, resumed at startup. |
 
 Fixture-only registration names: `fixture.refresh`, `property.fixture.number`, and `fixture.grouping-judge`.
 

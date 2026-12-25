@@ -245,6 +245,8 @@ function inspectArtifacts(directory: string, staging = false) {
   let backupBytes = 0;
   let failedStoreBytes = 0;
   for (const name of readdirSync(directory)) {
+    // Finder leaves this in any folder someone opens.
+    if (name === '.DS_Store') continue;
     const file = join(directory, name);
     if (copyScratch.test(name)) {
       privatePath(file, true);

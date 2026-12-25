@@ -103,11 +103,8 @@ function compile(source, output, flags = []) {
   );
 }
 
-const helperSource = pathOf('packages/store/src/keychain-helper.m');
-const helperFlags = [
-  '-DACCOMPLICE_INSTALLED',
-  '-DACCOMPLICE_HELPER_GENERATION=' + generation,
-];
+const helperSource = pathOf('packages/store/src/installed-keychain-helper.m');
+const helperFlags = ['-DACCOMPLICE_HELPER_GENERATION=' + generation];
 compile(helperSource, helper, helperFlags);
 compile(helperSource, changed, [...helperFlags, '-DACCOMPLICE_TEST_VARIANT']);
 compile(pathOf('tools/mac/keychain-probe.m'), direct);

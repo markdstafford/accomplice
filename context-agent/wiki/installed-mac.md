@@ -42,9 +42,11 @@ not listed there is not shipped, and the packaged service fails at startup with 
 The bundle trims tests, fixtures, examples and coverage folders by name from third-party
 packages only. Our own compiled files are trimmed by suffix alone, so a source file may be
 called `coverage.ts` or `fixtures.ts`.
-Keep typed failures visible. Signing and continuity inspection report fixed diagnostics
-instead of emitting paths, certificate identities or code hashes. The Linux fixtures cover
-selection, staging and policy but not real signing or mounting.
+The packaging tools must not discard a command's stderr: `ci-package.sh`, `signCode` and the
+smoke test each failed silently on first run (a 66-character certificate CN; a
+`--requirements` value without the `=` that marks inline text; the missing manifest). Helper
+continuity checks are the exception: they report fixed messages without paths or identities.
+The Linux fixtures cover selection, staging and policy but not real signing or mounting.
 
 ### Verification
 
@@ -171,6 +173,11 @@ account lock and model files are outside the app. Find private structured logs a
 `~/Library/Logs/Accomplice/service.log`. Closing the window doesn't stop the service.
 
 ### Keychain
+
+The installed helper has its own source, `packages/store/src/installed-keychain-helper.m`.
+The development helper, `keychain-helper.m`, must keep compiling to the same program: saved
+development items trust that exact program, so a code change locks the development app out of
+its password and tokens. A fixture pins its source.
 
 The installed helper maps logical names to `com.accomplice.service.installed.v<N>`
 (bearer account `local-access`) and its `.slots` companion. It leaves development and

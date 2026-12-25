@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 const source = new URL(
-  '../../packages/store/src/keychain-helper.m',
+  '../../packages/store/src/installed-keychain-helper.m',
   import.meta.url,
 );
 const generationFile = new URL(

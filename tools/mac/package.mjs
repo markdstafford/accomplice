@@ -147,13 +147,15 @@ export function signCode(signing, file, id, entitlements) {
         '"',
     );
   if (entitlements) args.push('--entitlements', entitlements);
-  // Native signing diagnostics can contain identity and path information.
+  // codesign reports progress on stderr. Keep the log quiet, but show what
+  // it said when it fails.
   try {
     run('/usr/bin/codesign', [...args, file], {
       stdio: ['ignore', 'ignore', 'pipe'],
     });
-  } catch {
-    throw new Error('Could not sign a Mac payload.');
+  } catch (error) {
+    process.stderr.write(String(error.stderr ?? ''));
+    throw error;
   }
 }
 
@@ -281,17 +283,4 @@ function packageMac() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  try {
-    packageMac();
-  } catch (error) {
-    // Helpers return controlled diagnostics; native tool failures can include
-    // real app paths and certificate identities.
-    console.error(
-      error.code || error.status !== undefined
-        ? 'Installed Mac packaging failed in a filesystem or native tool check.'
-        : error.message,
-    );
-    process.exitCode = 1;
-  }
-}
+if (process.argv[1] === fileURLToPath(import.meta.url)) packageMac();

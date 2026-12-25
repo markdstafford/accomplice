@@ -18,7 +18,7 @@ const files = new Set([
   'packages/embeddings/package.json',
   'packages/store/package.json',
   'packages/store/build-keychain.mjs',
-  'packages/store/src/keychain-helper.m',
+  'packages/store/src/installed-keychain-helper.m',
 ]);
 
 // Static verification exercises the staged store on fresh and upgraded databases.

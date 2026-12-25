@@ -51,7 +51,7 @@ test('packaging, locked dependencies, and raw native resources trigger packaging
     'tools/build-mac-bundle.mjs',
     'apps/mac/src-tauri/tauri.installed.conf.json',
     'apps/mac/src-tauri/Cargo.lock',
-    'packages/store/src/keychain-helper.m',
+    'packages/store/src/installed-keychain-helper.m',
     'packages/store/migrations/new.sql',
     'packages/store/migrations/meta/unknown.json',
     'packages/store/migrations/0037_extension.dylib',

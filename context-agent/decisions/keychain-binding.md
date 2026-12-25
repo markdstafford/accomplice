@@ -29,6 +29,9 @@ until the first activation or deletion; the service then retires that item.
   is available. An append-only source digest binds each generation; a credential reset
   needs explicit acceptance and a fresh namespace. No migration or fallback reads touch
   older installed or development items.
+- The installed and development helpers are separate source files. The development helper is
+  ad hoc signed, so its saved items trust one exact compiled program. Sharing a file meant an
+  installed-only edit changed that program and would have refused the development app its items.
 
 **Constraints:** macOS builds require the Command Line Tools. Memory mode never
 executes the helper. The signing job checks only its throwaway file;

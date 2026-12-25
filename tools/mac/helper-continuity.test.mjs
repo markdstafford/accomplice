@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   cpSync,
   mkdirSync,
@@ -216,5 +217,23 @@ test('terminal uses a contained, validated helper and a fixed bearer-only operat
   assert.throws(
     () => readInstalledBearer(app, () => assert.fail('should not spawn')),
     /unavailable/,
+  );
+});
+
+test('the development helper source is unchanged', () => {
+  // Saved development items trust the exact compiled program. A code change here
+  // refuses the development app its own password and tokens.
+  assert.equal(
+    createHash('sha256')
+      .update(
+        readFileSync(
+          new URL(
+            '../../packages/store/src/keychain-helper.m',
+            import.meta.url,
+          ),
+        ),
+      )
+      .digest('hex'),
+    '9471c99170fb19ae48cdaa0165d59865b0acbc5fbcc813d690d8c8ec3ee0eff1',
   );
 });

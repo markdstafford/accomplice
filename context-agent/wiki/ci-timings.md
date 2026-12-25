@@ -170,3 +170,22 @@ There are now eight, planned at 242 to 275 s. `ai-process` (275 s) sets the floo
 not help until that file is split. The record is the median of runs 51629058496,
 51491748792, 51427754166, 51387635993 and 51383179632, except the deep file, which is the median of the
 six measurements (run 51645777267).
+
+## Integration runs only in CI, 2026-12-24
+
+Autocatalyst no longer runs the integration group on the owner's Mac before a pull request opens. It
+still runs static-unit and browser there. The hosted shards are the integration check, and `main`
+requires "Common checks", which fails when any shard fails or is canceled. Keep that job's name: the
+repository rule matches it. A failure that only happens on a Mac now shows up in the nightly run's
+macOS job, not on the pull request.
+
+`upgrade_bootstrap…` took 82 to 230 s over 28 hosted runs, close to its old 240 s wait. The wait is now
+480 s (test limit 540 s). The test must make its 3,360 reads and is busy throughout (about 3% idle), so
+the wait only catches a hang. Two ways to make it faster were measured and dropped:
+
+- Reading the saved progress from the database instead of asking the service: 2 to 3% faster.
+- Keeping the databases in `/dev/shm`: 4 to 11% faster in five of six pairs.
+
+`liveGapFixture` now waits for the first scheduled reconciliation read before it stops the service. On a
+slow runner that read used to land after the restart and be counted as a retry (#222, run 51682942348).
+Do the same in any fixture that counts provider reads after a restart.

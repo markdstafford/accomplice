@@ -1,0 +1,288 @@
+# Set up the installed app
+
+How the owner puts the signed app into daily use, updates it, and goes back. The app's design is
+in [installed Mac](installed-mac.md). The development app's test import is in
+[clean reingestion](clean-reingestion.md).
+
+**The owner runs these in Terminal, not an agent.** They stop services, replace the app and use
+the login Keychain. Every command here works in fish, zsh and bash.
+
+There are three parts, in this order:
+
+| Part | Your time | Waiting |
+| --- | --- | --- |
+| [Build](#build) | 5 minutes | about 1 hour, mostly the Mac tests |
+| [Try it in a spare account](#try-it-in-a-spare-account) | 15 to 20 minutes | none |
+| [Install it for real](#install-it-for-real) | 15 minutes | the import, often hours |
+
+The times are estimates. Nobody has done this on a real Mac yet.
+
+## What to know first
+
+- **One script does the work:** `tools/reingestion/installed.sh`. If something is wrong it prints
+  `STOPPED:` and the reason. Fix the reason and run the same command again. That is always safe,
+  and so is closing Terminal. If it says something is already done, go on to the next step.
+- **If macOS says Terminal can't change apps,** or a command stops with `Operation not permitted`,
+  turn on Terminal in System Settings → Privacy & Security → **App Management**, and run it again.
+- **Nothing is deleted.** The data in `Accomplice` moves to a dated folder beside it,
+  `Accomplice-original-…`, and no service opens it there. The old app goes to
+  `~/accomplice-installed`.
+- **The installed app starts empty,** with a new Slack import. Nothing carries over from the
+  development app: settings, views, Done, Mute, pins, follow-ups, people, topics or AI sign-ins.
+- **Only one service runs at a time.** Installing stops the development one and keeps it from
+  starting at login. Its data stays where it is, and [going back](#go-back) starts it again.
+- **The two apps have separate passwords.** You paste the two Slack tokens once into the installed
+  app. Later updates keep them.
+- **AI stays off.** Skip "Set up AI" everywhere on this page.
+
+## Build
+
+1. **Check that the Mac tests passed on this version.** Start them, then look again after about
+   40 minutes. You want `completed` and `success`. For the first few seconds the second command can
+   still show an older run.
+
+   ```sh
+   gh workflow run CI -R markdstafford/accomplice --ref main
+   ```
+
+   ```sh
+   gh run list -R markdstafford/accomplice --workflow CI --event workflow_dispatch -L 1 --json headSha,status,conclusion
+   ```
+
+2. **Get the code in its own folder.**
+
+   ```sh
+   git clone https://github.com/markdstafford/accomplice.git ~/accomplice-app
+   ```
+
+   ```sh
+   git -C ~/accomplice-app log -1 --format=%H
+   ```
+
+   **Check:** the last command prints the same commit as `headSha` in step 1. If main has moved
+   on, run `git -C ~/accomplice-app switch --detach` and add the commit from step 1.
+
+3. **Build and sign.** This needs `fnm`, Rust, the Tauri command and your signing certificate
+   ([how to make one](installed-mac.md#owner-signing-and-installation)). If macOS asks to use the
+   certificate's key, choose **Always Allow**.
+
+   ```sh
+   ~/accomplice-app/tools/reingestion/installed.sh build
+   ```
+
+   **Check:** the last line says `Built`, the commit and the image's place.
+   **Way back:** nothing installed has changed. Until you install, you can delete
+   `~/accomplice-app`. After that, keep it: updating and going back run from it.
+
+## Try it in a spare account
+
+This tries what automated tests can't: your real certificate, the Keychain, macOS's approvals,
+starting at login, and an update. It uses no Slack and no AI. Do it before the real install.
+
+Your own account stays logged in, so other work keeps running. The development service has to be
+stopped, because both use the same port. **Don't restart the Mac or log out of your own account
+until this part is finished:** that would start the development service again.
+
+1. **Make the account,** if you don't have one that has never opened Accomplice. System Settings →
+   Users & Groups → Add User. Choose **Administrator**, because it has to put an app in
+   Applications.
+
+2. **In your own account,** quit Accomplice and stop the development service:
+
+   ```sh
+   ~/accomplice-clean/tools/reingestion/switch.sh stop
+   ```
+
+   Then prepare. This makes two versions of the app and sets the one in Applications aside.
+
+   ```sh
+   ~/accomplice-app/tools/reingestion/spare-account.sh prepare
+   ```
+
+   **Check:** it says `Ready.`
+   **Way back:** `~/accomplice-app/tools/reingestion/spare-account.sh finish`.
+
+3. **Switch to the spare account** from the Apple menu → Lock Screen → Switch User. Open Terminal
+   and run this. It tells you what to do, asks a few yes-or-no questions, and waits for
+   Return between steps.
+
+   ```sh
+   /Users/Shared/accomplice-rehearsal/checkout/tools/reingestion/spare-account.sh run
+   ```
+
+   **Check:** three `PASS` lines (first install, import length, crash), then it asks you to log
+   out. If one says `FAIL`, run the same command again.
+
+4. **Log out of the spare account and in again.** Don't open Accomplice. Run the same command.
+
+   **Check:** four more `PASS` lines (login, update, undo, take out), then `All done`.
+   **Way back:** if you can't finish, run the same command with `stop-early` in place of `run`.
+   That takes the test app out.
+
+5. **Log out, and return to your own account.** Then:
+
+   ```sh
+   ~/accomplice-app/tools/reingestion/spare-account.sh finish
+   ```
+
+   **Check:** it shows seven `PASS` lines. A `FAIL` is fine if the same check passed later.
+
+6. **Start the development service again,** unless you're installing right away:
+
+   ```sh
+   ~/accomplice-clean/tools/reingestion/switch.sh start
+   ```
+
+**If a check fails twice, don't install.** Keep the results, and never delete Keychain items to get
+past a failure. The spare account can be deleted when you are happy.
+
+Not covered: a real Slack token kept across an update, a database that changes shape in an update,
+and a full restart. The first real install and update are the first time these meet a real Mac.
+
+## Install it for real
+
+You need 10 GB free, and both Slack tokens at hand.
+
+1. **Decide the import length.** It can't change after Slack connects. The shortest is 30 days. The
+   time is about channels and direct messages × days ÷ 40, in minutes:
+
+   | Channels and direct messages | 30 days | 60 days |
+   | --- | --- | --- |
+   | 50 | 40 minutes | 1 hour 15 minutes |
+   | 100 | 1 hour 15 minutes | 2 hours 30 minutes |
+   | 200 | 2 hours 30 minutes | 5 hours |
+
+2. **Quit Accomplice, then install.** This stops the development service, moves the old data and
+   app aside, and puts the new app in Applications.
+
+   ```sh
+   ~/accomplice-app/tools/reingestion/installed.sh install
+   ```
+
+   **Check:** it names the old data's new folder and ends with `Installed.`
+   **Way back:** [go back](#go-back), from here on.
+
+3. **Restart the Mac.** macOS can still hold the old app's launch settings, and a restart clears
+   them.
+
+4. **Open Accomplice from Applications.** If macOS blocks it, use System Settings → Privacy &
+   Security → **Open Anyway**. If Accomplice asks for approval, choose **Open Login Items** and
+   turn it on. Don't connect Slack yet. Then:
+
+   ```sh
+   ~/accomplice-app/tools/reingestion/installed.sh check
+   ```
+
+   **Check:** `PASS: the installed service is running and ready.`
+
+   If it still says macOS has the old launch settings after a restart, open Accomplice's Settings →
+   Background Service, choose **Remove background service**, then **Set up background service**,
+   and check again.
+
+5. **Set the import length.** Use your own number in place of 60:
+
+   ```sh
+   ~/accomplice-app/tools/reingestion/installed.sh depth 60
+   ```
+
+   **Check:** `Import depth set to 60 days.`
+
+6. **Connect Slack.** In Accomplice choose Slack, then **I already have both tokens**. Paste the
+   same **User OAuth Token** and **App-level token** as before. They are on the Slack app's pages,
+   under **OAuth & Permissions** and **Basic Information**. Don't make new ones, or going back stops
+   working. **Skip "Set up AI."**
+
+   **Check:** Settings → Sources shows Slack connected and the import moving.
+   **Way back:** if the length was wrong, [go back](#go-back), then start again from step 2.
+
+7. **Leave the Mac awake and online.** `caffeinate -i` in a spare Terminal window does it. A
+   restart is fine; the import carries on. Look at any time with:
+
+   ```sh
+   ~/accomplice-app/tools/reingestion/installed.sh report
+   ```
+
+   **Check:** when it is finished the last line starts with `PASS`. `NOT YET` is normal until then.
+   Also look for:
+
+   - `WITHOUT a clean version`, `Gaps Slack would not fill` and every AI line are 0;
+   - `Clean but blank` is at most 1 in 100 messages;
+   - in the app, All shows recent conversations, with names rather than codes and no "Message
+     unavailable."
+
+## Update
+
+1. **Build the new version.** Start the Mac tests and look at the result, as in step 1 of
+   [Build](#build). Put the commit they passed on (`headSha`) in place of `COMMIT`.
+
+   ```sh
+   git -C ~/accomplice-app fetch
+   ```
+
+   ```sh
+   git -C ~/accomplice-app switch --detach COMMIT
+   ```
+
+   ```sh
+   ~/accomplice-app/tools/reingestion/installed.sh build
+   ```
+
+   **Check:** the last line says `Built` and the new commit. If it stops with a credential reset
+   warning, stop there: that version would need the Slack tokens and AI keys again.
+
+2. **Quit Accomplice, then update.** This stops the service, copies all the data, replaces the app,
+   prepares the database if needed, and starts it.
+
+   ```sh
+   ~/accomplice-app/tools/reingestion/installed.sh update
+   ```
+
+   **Check:** `PASS: updated.` Open Accomplice: your conversations are there, and macOS asks for
+   nothing. **Way back:** undo the update.
+
+To put back the version and data from just before the last update, quit Accomplice and run:
+
+```sh
+~/accomplice-app/tools/reingestion/installed.sh undo-update
+```
+
+**Check:** `PASS: back to the version and data from before the update.` Slack messages from since
+then arrive again. Anything you did in the app since then, such as Done or a changed setting, is
+only in the newer data, which is kept.
+
+Each update keeps its copy in `~/accomplice-installed/update-…`. It takes little room at first and
+more as the data changes. Delete old ones by hand, but never the newest.
+
+## Go back
+
+This returns to exactly what you had before installing, including the development service. Quit
+Accomplice, then:
+
+```sh
+~/accomplice-app/tools/reingestion/installed.sh go-back
+```
+
+**Check:** `PASS: everything is as it was before the install.` Then open the development app:
+
+```sh
+~/accomplice-clean/tools/reingestion/switch.sh app
+```
+
+The installed app's data is kept in `Accomplice-installed-…`. Installing again starts a new import.
+
+## For agents
+
+- `tools/verify/reingestion-installed.test.mjs` runs both scripts on a made-up Mac, on macOS only.
+  Its stand-ins cover `launchctl`, `codesign`, `hdiutil`, `security`, the app and its Node. No agent
+  runs the real thing.
+- To practice the steps without a real Mac's Accomplice, run
+  `node tools/verify/reingestion-installed.test-support.mjs <new folder>` and follow what it prints.
+- Saved apps have no `.app` ending, so macOS can't open or register one by mistake.
+- An update refuses an app whose Keychain helper has a different code hash, because that app
+  couldn't read the saved passwords.
+- `undo-update` puts back the full copy. The app's own `restore-browse-routing-backup` works only
+  before the updated version has started.
+- The spare-account check makes its second version by changing the build number and signing only the
+  outside again. The Keychain helper stays byte for byte the same, as in a real update.
+- In these scripts, don't let `awk`, `sed` or `head` stop reading early. With `pipefail`, the
+  command still writing fails, and so does the script.

@@ -215,6 +215,9 @@ Actual login-Keychain behavior is a spare-account check, not simulated by privat
 
 ## Manual replacement
 
+The owner's daily steps, with a full data copy and a way back, are in
+[set up the installed app](installed-setup.md). This section is what they are built on.
+
 Run the exact stop command while the old app is still installed. The service stops without
 unregistering. If the command fails, don't replace an app with an unverified stop; the
 maintenance intent might already be held. Retry the stop command after correcting the issue.

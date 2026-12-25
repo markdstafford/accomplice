@@ -5,6 +5,7 @@ import {
   internalImageFallback,
   internalLinkFallback,
 } from './destinations.js';
+import { countGraphemes } from './excerpt.js';
 import { projectPlainText } from './plain-text.js';
 import {
   collectReferenceCandidates,
@@ -193,11 +194,28 @@ export interface DisplayReferences {
   ): string | undefined;
 }
 
+function compactWebDestination(url: string) {
+  return /^https?:/i.test(url) &&
+    classifyDestination(url, 'link').kind === 'external' &&
+    safeReferenceWording(url) === url
+    ? new URL(url).hostname
+    : 'Link';
+}
+
+function compactLiteral(value: string) {
+  return safeReferenceWording(value).replace(
+    /\b(?:https?:\/\/|www\.)[^\s<>]*/giu,
+    (token) =>
+      compactWebDestination(/^www\./i.test(token) ? 'http://' + token : token),
+  );
+}
+
 /** No original reference label, destination, or metadata survives resolution. */
-export function* projectDisplayBody(
+function* projectTree(
   body: DisplayBody,
   references?: DisplayReferences,
-): Generator<void, { text: string; markdown: string; shortened: boolean }> {
+  compact = false,
+): Generator<void, { tree: Root; over: boolean; code: boolean }> {
   const definitions = indexDefinitions(body.tree);
   const tree: Root = { type: 'root', children: [] };
   const frames: {
@@ -209,13 +227,14 @@ export function* projectDisplayBody(
   let work = 0;
   let projectedLength = 0;
   let over = false;
+  let code = false;
   const add = (output: Nodes[], node: Nodes) => {
     output.push(node);
     if ('url' in node) projectedLength += node.url.length + 8;
     if ('value' in node && typeof node.value === 'string')
       projectedLength += node.value.length;
     if ('alt' in node) projectedLength += node.alt?.length ?? 0;
-    over ||= projectedLength > displayBodyBytes;
+    over ||= !compact && projectedLength > displayBodyBytes;
   };
   const literal = (value: string): Nodes => ({ type: 'text', value });
   while (frames.length && !over) {
@@ -261,7 +280,7 @@ export function* projectDisplayBody(
           if (image) {
             const wording = internalImageFallback(url, alt ?? '');
             const picture =
-              target?.kind === 'emoji'
+              !compact && target?.kind === 'emoji'
                 ? references?.picture(target, wording)
                 : undefined;
             const external = picture && classifyDestination(picture, 'image');
@@ -281,7 +300,7 @@ export function* projectDisplayBody(
                 : undefined;
             const wording =
               label && target
-                ? (target.kind === 'account' ? '@' : '#') +
+                ? (target.kind === 'account' ? '@' : '') +
                   safeReferenceWording(label)
                 : internalLinkFallback(url);
             if (!references) {
@@ -289,7 +308,7 @@ export function* projectDisplayBody(
             } else {
               add(
                 output,
-                label && target
+                !compact && label && target
                   ? {
                       type: 'link',
                       url: referenceAddress(target)!,
@@ -310,31 +329,39 @@ export function* projectDisplayBody(
           destination.kind === 'external' && safeReferenceWording(url) === url;
         if (image) {
           const wording =
-            !allowed && alt === url && url
-              ? 'image'
-              : safeReferenceWording(alt ?? '');
+            (compact || !allowed) && alt === url && url
+              ? compact
+                ? 'Image'
+                : 'image'
+              : compact
+                ? safeReferenceWording(alt ?? '').trim() || 'Image'
+                : safeReferenceWording(alt ?? '');
           add(
             output,
-            allowed ? { type: 'image', url, alt: wording } : literal(wording),
+            !compact && allowed
+              ? { type: 'image', url, alt: wording }
+              : literal(wording),
           );
         } else {
           const children: typeof node.children = [];
-          const link: Link | undefined = allowed
-            ? { type: 'link', url, children }
-            : undefined;
+          const link: Link | undefined =
+            !compact && allowed ? { type: 'link', url, children } : undefined;
           if (link) add(output, link);
           if (
-            !allowed &&
+            (compact || !allowed) &&
             url &&
             node.children.length === 1 &&
             node.children[0]?.type === 'text' &&
-            node.children[0].value === url
+            (node.children[0].value === url ||
+              (compact &&
+                (url === 'http://' + node.children[0].value ||
+                  url === 'mailto:' + node.children[0].value)))
           ) {
-            add(output, literal('link'));
+            add(output, literal(compact ? compactWebDestination(url) : 'link'));
           } else
             frames.push({
               input: node.children,
-              output: allowed ? children : output,
+              output: link ? children : output,
               next: 0,
               ...(link && { link }),
             });
@@ -342,13 +369,27 @@ export function* projectDisplayBody(
         break;
       }
       case 'code':
+        if (compact) {
+          code = true;
+          break;
+        }
         add(output, { type: 'code', value: safeReferenceWording(node.value) });
         break;
       case 'text':
       case 'inlineCode':
+        if (
+          compact &&
+          node.type === 'inlineCode' &&
+          countGraphemes(node.value) > 32
+        ) {
+          code = true;
+          break;
+        }
         add(output, {
           type: node.type,
-          value: safeReferenceWording(node.value),
+          value: compact
+            ? compactLiteral(node.value)
+            : safeReferenceWording(node.value),
         });
         break;
       default:
@@ -358,8 +399,16 @@ export function* projectDisplayBody(
           frames.push({ input: node.children, output: children, next: 0 });
         } else add(output, node);
     }
-    over ||= projectedLength > displayBodyBytes;
+    over ||= !compact && projectedLength > displayBodyBytes;
   }
+  return { tree, over, code };
+}
+
+export function* projectDisplayBody(
+  body: DisplayBody,
+  references?: DisplayReferences,
+): Generator<void, { text: string; markdown: string; shortened: boolean }> {
+  const { tree, over } = yield* projectTree(body, references);
   yield;
   const text = safeReferenceWording(projectPlainText(tree, true));
   const markdown = over ? '' : serializeMarkdown(tree);
@@ -397,4 +446,39 @@ export function* projectDisplayBody(
     markdown: display,
     shortened: suffix,
   };
+}
+
+/** Compact reader wording, without serializing message Markdown. */
+export function* projectDisplayExcerpt(
+  body: DisplayBody,
+  label: DisplayReferences['label'],
+): Generator<void, string> {
+  const { tree, code } = yield* projectTree(
+    body,
+    { label, picture: () => undefined },
+    true,
+  );
+  const inline = (node: Nodes): string => {
+    if (node.type === 'text' || node.type === 'inlineCode') return node.value;
+    if (node.type === 'break') return ' ';
+    if ('children' in node) return node.children.map(inline).join('');
+    return '';
+  };
+  function block(node: Nodes): string {
+    switch (node.type) {
+      case 'root':
+      case 'blockquote':
+      case 'listItem':
+        return node.children.map(block).filter(Boolean).join(' ');
+      case 'list':
+      case 'table':
+      case 'tableRow':
+        return node.children.map(block).filter(Boolean).join(' · ');
+      default:
+        return inline(node)
+          .replace(/[\s\p{Cc}]+/gu, ' ')
+          .trim();
+    }
+  }
+  return safeReferenceWording(block(tree)) || (code ? 'Code' : '');
 }

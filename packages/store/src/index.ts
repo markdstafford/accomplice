@@ -60,6 +60,7 @@ export {
 } from './secret-metadata.js';
 export {
   previewContentChange,
+  previewWordingChange,
   previewItemPurge,
   trackPreviewContentChanges,
 } from './preview-content-changes.js';

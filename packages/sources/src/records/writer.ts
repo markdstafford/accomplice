@@ -575,6 +575,24 @@ export class CommonRecords {
   ) {
     this.#placeHeadingObservers.push(observe);
   }
+  readonly #accountNameObservers: ((
+    tx: DatabaseTransaction,
+    row: Pick<
+      typeof sourceAccounts.$inferSelect,
+      'id' | 'sourceId' | 'identifier' | 'handle'
+    >,
+  ) => void)[] = [];
+  beforeAccountNameWrite(
+    observe: (
+      tx: DatabaseTransaction,
+      row: Pick<
+        typeof sourceAccounts.$inferSelect,
+        'id' | 'sourceId' | 'identifier' | 'handle'
+      >,
+    ) => void,
+  ) {
+    this.#accountNameObservers.push(observe);
+  }
   #project(tx: DatabaseTransaction, change: RecordProjectionChange): void {
     for (const project of this.#projections) project(tx, change);
   }
@@ -600,6 +618,21 @@ export class CommonRecords {
         compareSourceVersion(version, previous.sourceVersion) <= 0
       )
         return;
+      if (visible && !previous?.visible && this.#accountNameObservers.length) {
+        const account = tx.db
+          .select({
+            id: sourceAccounts.id,
+            sourceId: sourceAccounts.sourceId,
+            identifier: sourceAccounts.identifier,
+            handle: sourceAccounts.handle,
+          })
+          .from(sourceAccounts)
+          .where(eq(sourceAccounts.id, id))
+          .get();
+        if (account)
+          for (const observe of this.#accountNameObservers)
+            observe(tx, account);
+      }
       const row = { accountId: id, viewer, visible, sourceVersion: version };
       tx.db
         .insert(sourceAccountAccess)
@@ -1660,6 +1693,12 @@ export class CommonRecords {
         });
       if (displayOnly && !changed) return before!;
       if (changed) row.materialVersion++;
+      if (
+        (before?.name ?? null) !== row.name ||
+        (before?.handle ?? null) !== row.handle
+      )
+        for (const observe of this.#accountNameObservers)
+          observe(tx, before ?? { ...row, handle: null });
       tx.db
         .insert(sourceAccounts)
         .values(row)
@@ -1822,6 +1861,7 @@ export class CommonRecords {
       if (
         before?.name !== row.name ||
         before?.type !== row.type ||
+        before?.dmPeer !== row.dmPeer ||
         before?.removed !== row.removed
       )
         for (const observe of this.#placeHeadingObservers) observe(tx, row.id);

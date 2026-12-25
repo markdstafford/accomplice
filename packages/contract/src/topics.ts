@@ -1,3 +1,4 @@
+import { displayName } from './display-text.js';
 import { z } from 'zod';
 import { participantParams, participantQuery } from './participants/index.js';
 
@@ -96,6 +97,7 @@ export const assignmentPage = z.strictObject({
     z.strictObject({
       address: z.string(),
       label: z.string().nullable(),
+      placeLabel: displayName.optional(),
       decision: topicDecision,
     }),
   ),

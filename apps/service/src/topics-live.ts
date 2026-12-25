@@ -10,13 +10,23 @@ export const topicsLive: LiveProvider = {
     return {
       view: () => ({ snapshot: () => [] }),
       visibility: {
-        isVisible: () => false,
+        // A content-free installation invalidation has no topic authority.
+        isVisible: (id) => id === 'installation',
         denied: () => [],
         withdrawal: ({ subjectId }) => ({ kind: 'topic', id: subjectId }),
-        project: ({ position }, views) =>
-          views.has(viewId)
-            ? [{ type: 'count', viewId, position, count: 0 }]
-            : [],
+        project: ({ kind, position }, views) =>
+          !views.has(viewId)
+            ? []
+            : kind === 'topic.presentation.changed'
+              ? [
+                  {
+                    type: 'property',
+                    itemRef: { kind: 'topic', id: 'installation' },
+                    fields: {},
+                    position,
+                  },
+                ]
+              : [{ type: 'count', viewId, position, count: 0 }],
       },
     };
   },

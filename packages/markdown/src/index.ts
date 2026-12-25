@@ -38,7 +38,9 @@ export {
   displayBodyBytes,
   parseDisplayBody,
   projectDisplayBody,
+  projectDisplayExcerpt,
   safeReferenceWording,
   type DisplayBody,
 } from './read-projection.js';
 export { projectModelBody, modelExcerpt } from './model-body.js';
+export { clipExcerpt, countGraphemes, sameExcerptContent } from './excerpt.js';

@@ -71,6 +71,7 @@ export interface VisibilityProjection {
   structure?(
     row: ChangeRow,
   ): { refs: readonly ItemRef[]; retired: readonly ItemRef[] } | undefined;
+  prepareRows?(changes: readonly ChangeRow[], views: ReadonlySet<string>): void;
   projectGroups?(
     changes: readonly ChangeRow[],
     range: readonly ChangeRow[],
@@ -221,6 +222,13 @@ export class LiveProviders {
       structure: (row: ChangeRow) => {
         const provider = kinds.get(row.subjectKind);
         return provider && read(provider).visibility.structure?.(row);
+      },
+      prepareRows: (
+        changes: readonly ChangeRow[],
+        views: ReadonlySet<string>,
+      ) => {
+        const provider = kinds.get('conversation');
+        if (provider) read(provider).visibility.prepareRows?.(changes, views);
       },
       projectGroups: (
         changes: readonly ChangeRow[],

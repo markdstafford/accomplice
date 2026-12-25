@@ -1,10 +1,17 @@
 import { z } from 'zod';
+import { displayName } from './display-text.js';
 import { viewActionContext, viewDirectory, viewProperty } from './views.js';
 import { identifier } from './service.js';
 
 export const marker = z.string().min(1).max(256).brand<'ViewMarker'>();
 export const itemRef = z.object({ kind: identifier, id: identifier });
-export const fields = z.record(z.string(), z.json());
+export const fields = z
+  .record(z.string(), z.json())
+  .refine(
+    (value) =>
+      value.placeLabel === undefined ||
+      displayName.safeParse(value.placeLabel).success,
+  );
 export const viewRow = z.object({
   itemRef,
   fields,
@@ -132,7 +139,10 @@ export const streamEvent = z.discriminatedUnion('type', [
     replacements: z.array(viewGroup),
   }),
   frame.extend({ type: z.literal('view-directory'), directory: viewDirectory }),
-  frame.extend({ type: z.literal('preview-content-invalidated') }),
+  frame.extend({
+    type: z.literal('preview-content-invalidated'),
+    soft: z.literal(true).optional(),
+  }),
   frame.extend({
     type: z.literal('preview-invalidated'),
     itemRef,

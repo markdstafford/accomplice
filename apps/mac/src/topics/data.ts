@@ -7,12 +7,18 @@ export type Loaded<T> =
   { phase: 'loading' } | { phase: 'failed' } | { phase: 'ready'; data: T };
 
 export function useInvalidations(client: Client) {
-  const [state, set] = useState({ live: false, epoch: 0, failed: false });
+  const [state, set] = useState({
+    live: false,
+    epoch: 0,
+    failed: false,
+    wording: 0,
+  });
   const [attempt, retry] = useState(0);
   useEffect(() => {
     let active = true;
     const invalidate = (live: boolean) => {
-      if (active) set((old) => ({ live, epoch: old.epoch + 1, failed: false }));
+      if (active)
+        set((old) => ({ ...old, live, epoch: old.epoch + 1, failed: false }));
     };
     const stream = client.openViewStream({
       views: ['personal-topics'],
@@ -20,11 +26,22 @@ export function useInvalidations(client: Client) {
       onEvent: (event) => {
         if (event.type === 'count' || event.type === 'withdrawn')
           set((old) => ({ ...old, epoch: old.epoch + 1 }));
+        else if (
+          event.type === 'property' &&
+          event.itemRef.kind === 'topic' &&
+          event.itemRef.id === 'installation'
+        )
+          set((old) => ({ ...old, wording: old.wording + 1 }));
       },
     });
     void stream.completion.catch(() => {
       if (active)
-        set((old) => ({ live: false, epoch: old.epoch + 1, failed: true }));
+        set((old) => ({
+          ...old,
+          live: false,
+          epoch: old.epoch + 1,
+          failed: true,
+        }));
     });
     return () => {
       active = false;

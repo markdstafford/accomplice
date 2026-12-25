@@ -129,18 +129,34 @@ function rowDate(value: unknown) {
     : date(value);
 }
 
+function shownProperty(
+  p: NonNullable<ViewRow['properties']>[number],
+  def: Parameters<typeof propertyText>[1],
+) {
+  if (p.state === 'set' && p.displayLabels) {
+    const { names, more } = p.displayLabels;
+    return names.join(', ') + (more ? ' +' + more : '');
+  }
+  if (p.fallbackText) return p.fallbackText;
+  if (
+    p.state !== 'set' ||
+    ['places', 'participants', 'topics'].includes(p.property)
+  )
+    return '';
+  return propertyText(p.value, def);
+}
+
 export function rowDisplay(row: ViewRow, preset: ViewPreset | undefined) {
   const properties = row.properties ?? [];
   let time: string | undefined;
   const chips = properties.flatMap((p) => {
-    if (p.state !== 'set' || p.property === 'title' || p.property === 'state')
-      return [];
+    if (p.property === 'title' || p.property === 'state') return [];
     if (p.property === 'waitedSince' || p.property === 'lastActivityAt') {
-      time ??= rowDate(p.value);
+      if (p.state === 'set') time ??= rowDate(p.value);
       return [];
     }
     const def = preset?.catalog.find((c) => c.property === p.property);
-    const formatted = propertyText(p.value, def);
+    const formatted = shownProperty(p, def);
     const label =
       formatted && def?.kind === 'reference'
         ? `${def.label}: ${formatted}`
@@ -158,14 +174,19 @@ export function rowDisplay(row: ViewRow, preset: ViewPreset | undefined) {
           {label}
         </SelectValue>,
       ];
-    if (def?.kind === 'labels' && Array.isArray(p.value))
+    if (p.state === 'set' && def?.kind === 'labels' && Array.isArray(p.value))
       return p.value.map((v) => (
         <Tag key={p.property + ':' + text(v)}>{text(v)}</Tag>
       ));
-    return [<Tag key={p.property}>{label}</Tag>];
+    return [
+      <Tag key={p.property}>
+        <bdi>{label}</bdi>
+      </Tag>,
+    ];
   });
   return {
     title: text(row.fields.title),
+    placeLabel: text(row.fields.placeLabel) || undefined,
     state: text(row.fields.state) || undefined,
     time,
     unread: row.unread ?? false,
@@ -273,11 +294,13 @@ export function useItemActions({
     ':' +
     (key ? (live?.withdrawnAt.get(key) ?? '') : '') +
     ':' +
-    (live?.previewContentAt ?? '') +
+    (live?.previewResetAt ?? '') +
     ':' +
     (purgeAt ?? '');
   const stamp =
     documentStamp +
+    ':' +
+    (live?.previewContentAt ?? '') +
     ':' +
     (key ? (live?.projection.invalidations?.get(key) ?? '') : '') +
     ':' +
@@ -1011,12 +1034,12 @@ export function useItemActions({
               ),
             )}
           >
-            {current.place ?? 'Conversation'}
+            {current.place && <bdi>{current.place}</bdi>}
           </PreviewHeader>
         )}
         {triage ? (
           <div className="ac-ui-triage-title">
-            <h2>{current.title}</h2>
+            <h2 dir="auto">{current.title}</h2>
             <IconButton
               variant="ghost"
               icon={icons.openInSource}
@@ -1027,20 +1050,19 @@ export function useItemActions({
             />
           </div>
         ) : (
-          <h2>{current.title}</h2>
+          <h2 dir="auto">{current.title}</h2>
         )}
         <PreviewProperties
           pins={current.pins
-            .filter((p) => p.state === 'set' && p.property !== 'title')
-            .map((p) => {
+            .filter((p) => p.property !== 'title')
+            .flatMap((p) => {
               const definition = preset?.catalog.find(
                 (c) => c.property === p.property,
               );
-              return {
-                label: definition?.label ?? p.property,
-                value:
-                  p.state === 'set' ? propertyText(p.value, definition) : '',
-              };
+              const value = shownProperty(p, definition);
+              return value
+                ? [{ label: definition?.label ?? p.property, value }]
+                : [];
             })}
         />
         {current.attention?.state !== 'pending' &&

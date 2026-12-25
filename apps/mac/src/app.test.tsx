@@ -1004,6 +1004,172 @@ test('uses only the SDK replacement snapshot after replay rejection and never an
   expect(animate).not.toHaveBeenCalled();
 });
 
+test('oversize recovery restores fresh wording, selection and both scroll anchors', async () => {
+  const service = new Fixture();
+  const viewId = 'local-all';
+  const target = { kind: 'conversation', id: 'r-' + 'b'.repeat(43) };
+  const neighbor = { kind: 'conversation', id: 'r-' + 'a'.repeat(43) };
+  const checkpoint = (position: number) =>
+    marker.parse(
+      btoa(JSON.stringify([1, 'test-database', position])).replace(/=+$/, ''),
+    );
+  const rowAt = (fresh: boolean): ViewRow => ({
+    itemRef: target,
+    fields: {
+      title: 'Review the draft',
+      placeLabel: fresh ? 'Current peer' : 'Former peer',
+    },
+    properties: [
+      {
+        property: 'participants',
+        state: 'set',
+        stale: false,
+        value: [{ itemKind: 'participant', itemId: 'opaque-person' }],
+        displayLabels: {
+          names: [fresh ? 'Robin' : 'Former name', 'Juno'],
+          more: 2,
+        },
+      },
+      {
+        property: 'summary',
+        state: 'pending',
+        fallbackText: fresh ? 'Current excerpt' : 'Former excerpt',
+      },
+    ],
+  });
+  const itemsAt = (fresh: boolean): ViewRow[] => [
+    { itemRef: neighbor, fields: { title: 'Neighbor' } },
+    rowAt(fresh),
+  ];
+  const replacement = deferred<Response>();
+  const fetch = service.fetch;
+  let snapshots = 0;
+  let previews = 0;
+  let fresh = false;
+  const snapshotAt = (position: number, fresh: boolean) =>
+    json({
+      viewId,
+      marker: checkpoint(position),
+      count: 2,
+      items: itemsAt(fresh),
+      directory: {
+        views: [
+          {
+            key: 'all',
+            definition: {
+              id: viewId,
+              ownerId: 'local',
+              itemKind: 'conversation',
+              name: 'All',
+              sort: [],
+              rowProperties: ['participants', 'summary'],
+              pinnedPreviewProperties: ['participants', 'summary'],
+              shipped: true,
+              pinned: true,
+            },
+            catalog: [
+              {
+                property: 'participants',
+                label: 'Participants',
+                kind: 'reference',
+                sortable: false,
+                groupable: true,
+              },
+            ],
+            counts: { total: 2, unread: 0 },
+          },
+        ],
+      },
+    });
+  service.fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/v1/views/' + viewId + '/snapshot')
+      return ++snapshots === 1 ? snapshotAt(1, false) : replacement.promise;
+    if (path === '/v1/items/' + target.id + '/preview') {
+      previews++;
+      const { fields, properties } = rowAt(fresh);
+      return json({
+        marker: checkpoint(fresh ? 6 : 1),
+        itemRef: target,
+        title: fields.title,
+        place: fields.placeLabel,
+        pins: properties,
+        places: [],
+        messages: ['one', 'two'].map((id, i) => ({
+          id,
+          at: i + 1,
+          text: fresh ? 'Current message' : 'Former message',
+          author: null,
+          authorKey: null,
+          placeKey: null,
+          originalUrl: null,
+        })),
+        asks: null,
+        attention: null,
+        links: [],
+      });
+    }
+    return fetch(input, init);
+  };
+  const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+  geometry.mockImplementation(function (this: HTMLElement) {
+    for (const [selector, port] of [
+      ['[data-row-key][data-item-key]', list()],
+      ['[id^="message-"]', preview()],
+    ] as const) {
+      if (port?.contains(this) && this.matches(selector)) {
+        const index = [...port.querySelectorAll(selector)].indexOf(this);
+        return new DOMRect(0, 20 * index - port.scrollTop, 100, 20);
+      }
+    }
+    return new DOMRect(0, 0, 100, 20);
+  });
+  try {
+    await mount(service, true, undefined, viewId);
+    await send(service, caught(1, checkpoint(1)));
+    expect(options()[1]?.textContent).toContain('Former peer');
+    expect(options()[1]?.textContent).toContain(
+      'Participants: Former name, Juno +2',
+    );
+    expect(options()[1]?.textContent).toContain('Former excerpt');
+    await act(async () => (options()[1] as HTMLElement).click());
+    const pane = preview()!;
+    expect(pane.textContent).toContain('Participants');
+    expect(pane.textContent).toContain('Former name, Juno +2');
+    expect(pane.textContent).toContain('Former excerpt');
+    list().scrollTop = 23;
+    pane.scrollTop = 27;
+    await send(service, {
+      type: 'snapshot-required',
+      position: 5,
+      reason: 'not-replayable',
+    });
+    expect(options()).toHaveLength(0);
+    expect(host.textContent).not.toMatch(/Former (peer|name|excerpt|message)/);
+    await tick(200);
+    expect(
+      host.querySelector('.ac-ui-preview-pane[aria-hidden="true"]'),
+    ).not.toBeNull();
+    fresh = true;
+    await act(async () => replacement.resolve(snapshotAt(6, true)));
+    await tick();
+    await send(service, caught(6, checkpoint(6)));
+    await tick();
+    expect(snapshots).toBe(2);
+    expect(previews).toBe(2);
+    expect(options()[1]?.getAttribute('aria-selected')).toBe('true');
+    expect(options()[1]?.textContent).toContain('Current peer');
+    expect(options()[1]?.textContent).toContain('Participants: Robin, Juno +2');
+    expect(preview()?.textContent).toContain('Current message');
+    expect(preview()?.textContent).toContain('Current excerpt');
+    expect(list().scrollTop).toBe(23);
+    expect(preview()?.scrollTop).toBe(27);
+    expect(animate).not.toHaveBeenCalled();
+  } finally {
+    geometry.mockRestore();
+  }
+});
+
 test('arrows retain item identity on move, stop at list bounds, then choose next or previous survivor', async () => {
   const service = new Fixture();
   await mount(service);

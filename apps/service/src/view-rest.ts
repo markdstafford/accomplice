@@ -1,8 +1,9 @@
+import { chunks } from './display-names.js';
+import type { Lead } from './conversation-presentation.js';
 import {
   displayBodyBytes,
   parseDisplayBody,
   projectDisplayBody,
-  safeReferenceWording,
 } from '@accomplice/markdown';
 import { readSlackSource } from '@accomplice/sources';
 import {
@@ -28,9 +29,7 @@ import {
 import {
   conversationViewCandidatePage,
   conversationViewHasRow,
-  conversationViewText,
   currentConversationBinding,
-  currentConversationPlace,
   resolveBrowseCohorts,
   type BrowseReconstruction,
   type BrowseCohorts,
@@ -61,6 +60,8 @@ import {
   validRow,
   viewMaterial,
   viewReferenceNames,
+  viewPresentation,
+  propertyRecord,
   viewRowFields,
   viewTimeZone,
 } from './view-reads.js';
@@ -73,7 +74,6 @@ import {
 import { encodeJson, type RestBody } from './live/rest-body.js';
 import { errorReply } from './actions.js';
 import {
-  cohortMessage,
   previewMessageInput,
   previewMessageSlot,
   readCohortValues,
@@ -92,26 +92,6 @@ const wire = ({ itemKind: kind, itemId: id }: ItemRef): WireRef => ({
   id,
 });
 
-function* fallbackTitle(text: string | undefined): Generator<void, string> {
-  let result = '';
-  let gap = false;
-  if (text) {
-    // Match trim().replace(/\s+/g, ' ').slice(0, 100), including whitespace
-    // runs longer than a turn and the original UTF-16 boundary.
-    for (let i = 0; i < text.length && result.length < 100; i++) {
-      const ch = text[i]!;
-      if (/\s/.test(ch)) gap = result.length !== 0;
-      else {
-        if (gap) result += ' ';
-        result += ch;
-        gap = false;
-      }
-      if (i % 1024 === 1023) yield;
-    }
-  }
-  return result.slice(0, 100) || 'Conversation';
-}
-
 function readers(
   db: () => ReadDatabase,
   binding = currentConversationBinding(db()),
@@ -119,15 +99,12 @@ function readers(
   type Proof = {
     after: number;
     visible: boolean;
-    textId?: string;
     end: boolean;
   };
   const proofs = new Map<string, Proof>();
+  const presentation = viewPresentation(db, binding);
 
-  function* prove(
-    ref: ItemRef,
-    needText: boolean,
-  ): Generator<void, string | undefined> {
+  function* prove(ref: ItemRef): Generator<void> {
     if (
       !binding ||
       ref.itemKind !== 'conversation' ||
@@ -142,7 +119,7 @@ function readers(
       proofs.set(address, proof);
       yield;
     }
-    while (!proof.end && (!proof.visible || (needText && !proof.textId))) {
+    while (!proof.end && !proof.visible) {
       const page = conversationViewCandidatePage(
         db(),
         binding,
@@ -155,25 +132,45 @@ function readers(
         proof.after = candidate.ordinal;
         if (candidate.id !== null) {
           proof.visible = true;
-          if (candidate.hasText) proof.textId = candidate.id;
         }
         yield;
-        if (proof.visible && (!needText || proof.textId)) break;
+        if (proof.visible) break;
       }
       if (proof.after === page.at(-1)?.ordinal && page.length < 32)
         proof.end = true;
     }
     if (!proof.visible) return unsafe();
-    return proof.textId;
+  }
+
+  function* proveLeads(refs: readonly ItemRef[]) {
+    if (
+      !binding ||
+      refs.some(
+        (ref) => ref.itemKind !== 'conversation' || !validRow.test(ref.itemId),
+      )
+    )
+      return unsafe();
+    const leads = yield* presentation.prepareLeads(
+      refs.map((ref) => ref.itemId.slice(2)),
+    );
+    for (const ref of refs) {
+      const address = ref.itemId.slice(2);
+      if (!leads.get(address)?.place) return unsafe();
+      proofs.set(address, { after: -1, visible: true, end: true });
+    }
+    return leads;
   }
 
   function* referenceName(ref: ItemRef): Generator<void, string | undefined> {
     if (!binding) return;
-    if (ref.itemKind === 'source-place')
-      return (
-        currentConversationPlace(db(), binding, ref.itemId, 'opaque')?.name ??
-        undefined
-      );
+    if (ref.itemKind === 'source-place') {
+      yield* presentation.presenter!.names.loadPlaces([ref.itemId], 'opaque');
+      return presentation.presenter!.names.places.get(ref.itemId)?.name;
+    }
+    if (ref.itemKind === 'topic') {
+      yield* presentation.labels?.load([ref]) ?? [];
+      return presentation.labels?.get(ref);
+    }
     const def = viewReferenceNames.get(ref.itemKind);
     if (!def) return;
     const value = yield* readStoredViewProperty(db, ref, def, viewMaterial);
@@ -224,80 +221,101 @@ function readers(
   return {
     binding,
     prove,
+    proveLeads,
     referenceName,
     row,
-    *title(ref: ItemRef, value: ViewValue): Generator<void, string> {
-      if (value.state === 'set' && typeof value.value === 'string')
-        return value.value;
-      const id = yield* prove(ref, true);
-      const text =
-        id === undefined ? undefined : conversationViewText(db(), id);
-      yield;
-      return yield* fallbackTitle(text ?? undefined);
-    },
+    presentation,
   };
 }
 
-function* encodeRow(
+type RestRow = ReturnType<ReturnType<typeof readers>['row']>;
+type StagedRow = {
+  ref: ItemRef & { unread: boolean };
+  row: RestRow;
+  lead?: Lead;
+  reconstructed?: boolean;
+};
+
+/** Stage one bounded page before encoding its rows. */
+function* encodeRows(
   body: RestBody,
   ports: ReturnType<typeof readers>,
   definition: ViewDefinition,
-  ref: ItemRef & { unread: boolean },
-  row: ReturnType<ReturnType<typeof readers>['row']>,
-  replacementTitle?: string,
+  inputs: readonly StagedRow[],
+  comma: boolean,
 ): Generator<void> {
-  const title =
-    replacementTitle ?? (yield* ports.title(ref, yield* row.value('title')));
-  const state = yield* row.value('state');
-  const detail = yield* row.detail();
-  const fields = viewRow.parse(
-    viewRowFields(definition, ref, ref.unread, title, state, detail),
+  const candidates = [];
+  for (const { ref, row, lead, reconstructed } of inputs) {
+    const values = new Map<string, ViewValue>();
+    for (const property of new Set(['title', ...definition.rowProperties]))
+      values.set(property, yield* row.value(property));
+    candidates.push({
+      ref,
+      value: (name: string) => values.get(name) ?? pending(),
+      ...(lead && { lead }),
+      ...(reconstructed && { reconstructed }),
+    });
+  }
+  const staged = yield* ports.presentation.stage(
+    candidates,
+    definition.rowProperties,
   );
-  body.append('{');
-  for (const [key, value] of Object.entries(fields)) {
-    yield* encodeJson(body, key);
-    body.append(':');
-    yield* encodeJson(body, value);
-    body.append(',');
-  }
-  body.append('"properties":[');
-  let first = true;
-  for (const property of definition.rowProperties) {
-    const value = yield* row.value(property);
-    if (!first) body.append(',');
-    first = false;
-    if (value.state === 'set') {
-      // Validate the fixed slots with the component schema. The JSON value
-      // itself is checked/encoded incrementally rather than cloned by z.json.
-      viewProperty.parse({
-        property,
-        state: value.state,
-        stale: value.stale,
-        value: null,
-      });
-      body.append(
-        JSON.stringify({
-          property,
-          state: value.state,
-          stale: value.stale,
-        }).slice(0, -1),
-      );
-      body.append(',"value":');
-      yield* encodeJson(body, value.value);
-      body.append('}');
-    } else {
-      yield* encodeJson(
-        body,
-        viewProperty.parse(
-          value.state === 'empty'
-            ? { property, state: value.state, stale: value.stale }
-            : { property, state: value.state },
-        ),
-      );
+  for (const [i, { ref, row }] of inputs.entries()) {
+    if (comma) body.append(',');
+    comma = true;
+    const shown = yield* ports.presentation.wording(staged[i]!);
+    const state = yield* row.value('state');
+    const detail = yield* row.detail();
+    const fields = viewRow.parse(
+      viewRowFields(
+        definition,
+        ref,
+        ref.unread,
+        shown.title,
+        state,
+        detail,
+        shown.placeLabel,
+      ),
+    );
+    body.append('{');
+    for (const [key, value] of Object.entries(fields)) {
+      yield* encodeJson(body, key);
+      body.append(':');
+      yield* encodeJson(body, value);
+      body.append(',');
     }
-    yield;
+    body.append('"properties":[');
+    let first = true;
+    for (const [property, { value, display }] of shown.properties) {
+      if (!first) body.append(',');
+      first = false;
+      if (value.state === 'set') {
+        // Validate the fixed slots while encoding the possibly large value
+        // incrementally instead of cloning it with z.json.
+        const checked = viewProperty.parse(
+          propertyRecord(property, { ...value, value: null }, display),
+        );
+        body.append(
+          JSON.stringify({
+            property: checked.property,
+            state: checked.state,
+            stale: value.stale,
+            ...display,
+          }).slice(0, -1),
+        );
+        body.append(',"value":');
+        yield* encodeJson(body, value.value);
+        body.append('}');
+      } else {
+        yield* encodeJson(
+          body,
+          viewProperty.parse(propertyRecord(property, value, display)),
+        );
+      }
+      yield;
+    }
+    body.append(']}');
   }
-  body.append(']}');
 }
 
 function* encodeGroups(
@@ -409,25 +427,6 @@ function* encodeCorrectedGroups(body: RestBody, groups: readonly Group[]) {
   body.append(']');
 }
 
-function* previewFallbackTitle(
-  db: ReadDatabase,
-  binding: NonNullable<ReturnType<typeof currentConversationBinding>>,
-  id: string,
-) {
-  const input = previewMessageInput(db, binding, id);
-  yield;
-  if (!input) return 'Conversation';
-  const parsed = parseDisplayBody(input.markdown, input.clipped);
-  yield;
-  const { text } = yield* projectDisplayBody(parsed, {
-    label: () => undefined,
-    picture: () => undefined,
-  });
-  return yield* fallbackTitle(
-    text && text !== 'Message shortened.' ? text : undefined,
-  );
-}
-
 function* safePreviewField(value: string): Generator<void, string | undefined> {
   if (
     value.length > displayBodyBytes ||
@@ -515,11 +514,15 @@ function* encodePreview(
   };
   const entries: Entry[] = [];
   const byId = new Map<string, Entry>();
+  let firstEligiblePlace: string | undefined;
+  let firstEligibleTimestamp: string | undefined;
   const stage = (id: string) => {
     stats.slotReads++;
     const slot = previewMessageSlot(db(), binding, id);
     if (slot) {
-      const { bytes, at } = slot;
+      const { bytes, at, place, timestamp } = slot;
+      firstEligiblePlace ??= place;
+      firstEligibleTimestamp ??= timestamp;
       const entry: Entry = {
         id,
         at,
@@ -541,6 +544,7 @@ function* encodePreview(
       if (bytes !== null) byId.set(id, entry);
     }
   };
+  let firstPlace: string | undefined;
   if (restored) {
     for (const member of restored) {
       stage(member);
@@ -556,6 +560,7 @@ function* encodePreview(
       for (const candidate of page) {
         if (candidate.id !== null) {
           found = true;
+          firstPlace ??= candidate.place ?? undefined;
           if (candidate.hasText) {
             stage(candidate.id);
             yield;
@@ -571,30 +576,42 @@ function* encodePreview(
   const values = restored && (yield* readCohortValues(db, binding, restored));
   if (restored && !values) return unsafe();
   const row = ports.row(ref);
-  const firstId = values ? values.firstText : entries[0]?.id;
-  const first = firstId ? cohortMessage(db(), binding, firstId) : undefined;
-  const place =
-    first &&
-    (values && values.places.has(first.placeId)
-      ? values.places.get(first.placeId)
-      : currentConversationPlace(db(), binding, first.placeId));
-  const savedTitle = values ? undefined : yield* row.value('title');
-  let title = 'Conversation';
-  if (savedTitle?.state === 'set' && typeof savedTitle.value === 'string') {
-    title = (yield* safePreviewField(savedTitle.value)) ?? title;
-  } else if (firstId && !optionalExpired()) {
-    stats.bodyReads++;
-    title = yield* previewFallbackTitle(db(), binding, firstId);
-  }
+  const firstId = values ? values.firstEligible : entries[0]?.id;
+  const lead = {
+    id: firstId,
+    place: values ? values.leadPlace : (firstEligiblePlace ?? firstPlace),
+  };
+  const pinNames = savedDefinition(saved).pinnedPreviewProperties;
+  const pinValues = new Map<string, ViewValue>();
+  for (const name of new Set(['title', ...pinNames]))
+    pinValues.set(name, values ? values.value(name) : yield* row.value(name));
+  if (firstId) stats.bodyReads++;
+  const [staged] = yield* ports.presentation.stage(
+    [
+      {
+        ref,
+        lead,
+        reconstructed: !!values,
+        value: (name) => pinValues.get(name) ?? pending(),
+      },
+    ],
+    pinNames,
+  );
+  const shown = yield* ports.presentation.wording(staged!);
+  const presenter = ports.presentation.presenter!;
+  const place = presenter.place(lead);
+  const native = presenter.leadNative(lead);
   const link =
-    first && place ? slackOriginalUrl(place.identifier, first.timestamp) : null;
+    place && native && firstId
+      ? slackOriginalUrl(native, firstEligibleTimestamp ?? '')
+      : null;
   const meta = previewBody
     .omit({ messages: true, pins: true, places: true })
     .parse({
       itemRef: wire(ref),
-      title,
+      title: shown.title,
       marker,
-      place: place?.name ? safeReferenceWording(place.name) : null,
+      place: place?.name ?? null,
       asks: values ? null : yield* readPreviewAsks(db, binding, address),
       attention: values ? null : ((yield* row.detail()) ?? null),
       links: link ? [{ label: 'Open in Slack', url: link }] : [],
@@ -607,33 +624,25 @@ function* encodePreview(
     yield* encodeJson(body, value);
   }
   body.append(',"pins":[');
-  for (const [i, property] of savedDefinition(
-    saved,
-  ).pinnedPreviewProperties.entries()) {
-    const value = values ? values.value(property) : yield* row.value(property);
-    const safeValue =
+  for (const [i, [property, { value, display }]] of [
+    ...shown.properties,
+  ].entries()) {
+    let safe = value;
+    if (
       value.state === 'set' &&
+      property !== 'summary' &&
+      property !== 'title' &&
       typeof value.value === 'string' &&
       storedViewProperties.get(property)?.kind === 'text'
-        ? yield* safePreviewField(value.value)
-        : value.state === 'set'
-          ? value.value
-          : undefined;
-    const pin =
-      value.state === 'set'
-        ? safeValue === undefined
-          ? { property, state: 'pending' }
-          : {
-              property,
-              state: value.state,
-              value: safeValue,
-              stale: value.stale,
-            }
-        : value.state === 'empty'
-          ? { property, state: value.state, stale: value.stale }
-          : { property, state: value.state };
+    ) {
+      const wording = yield* safePreviewField(value.value);
+      safe = wording === undefined ? pending() : { ...value, value: wording };
+    }
     if (i) body.append(',');
-    yield* encodeJson(body, pin);
+    yield* encodeJson(
+      body,
+      viewProperty.parse(propertyRecord(property, safe, display)),
+    );
   }
   body.append('],"messages":[');
   const workspace = optionalExpired()
@@ -643,14 +652,9 @@ function* encodePreview(
   const resolver = referenceResolution(db, binding, workspace, {
     lookup: () => stats.referenceBatches++,
     queried: () => stats.referenceSql++,
-    preview: {
-      containing: values
-        ? values.places
-        : new Map(first ? [[first.placeId, place]] : []),
-      queried: () => stats.containingPlaceSql++,
-    },
+    names: presenter.names,
+    preview: { queried: () => stats.containingPlaceSql++ },
   });
-  yield* resolver.seedPlaces();
   const places = new Map<string, PreviewPlace>();
   const needed = new Set<string>();
   function* newest() {
@@ -815,7 +819,7 @@ export function prepareConversationRead(
           for (const ref of page) {
             after = ref.ordinal;
             if (corrections.has(ref.itemId.slice(2))) continue;
-            yield* ports.prove(ref, false);
+            yield* ports.prove(ref);
             if (render) {
               const row = ports.row(ref);
               const keys = new Map<string, ViewValue>();
@@ -854,46 +858,46 @@ export function prepareConversationRead(
           yield;
         }
         if (render) {
-          let first = true;
-          for (const input of yield* sortInputs(inputs, (a, b) =>
+          let comma = false;
+          const ordered = yield* sortInputs(inputs, (a, b) =>
             order(definition, liveCatalog, a, b),
-          )) {
-            if (!first) body.append(',');
-            first = false;
-            const replacement = input.replacement;
-            const row: ReturnType<typeof ports.row> = replacement
-              ? {
-                  *value(name) {
-                    yield;
-                    return replacement.value(name);
+          );
+          for (const batch of chunks(ordered)) {
+            const staged = [];
+            for (const input of batch) {
+              const replacement = input.replacement;
+              const row: RestRow = replacement
+                ? {
+                    *value(name) {
+                      yield;
+                      return replacement.value(name);
+                    },
+                    *detail() {
+                      yield;
+                      return undefined;
+                    },
+                  }
+                : ports.row(input.ref);
+              staged.push({
+                ref: { ...input.ref, unread: input.unread },
+                row,
+                ...(replacement && {
+                  reconstructed: true,
+                  lead: {
+                    id: replacement.firstEligible,
+                    place: replacement.leadPlace,
                   },
-                  *detail() {
-                    yield;
-                    return undefined;
-                  },
-                }
-              : ports.row(input.ref);
-            const text = replacement?.firstText
-              ? conversationViewText(db(), replacement.firstText)
-              : undefined;
-            yield;
-            const title = replacement
-              ? yield* fallbackTitle(text ?? undefined)
-              : undefined;
-            yield* encodeRow(
-              body,
-              ports,
-              definition,
-              { ...input.ref, unread: input.unread },
-              row,
-              title,
-            );
-            if (grouping)
-              yield* grouping.add(
-                input.ref,
-                yield* row.value(definition.group!),
-                ports.referenceName,
-              );
+                }),
+              });
+              if (grouping)
+                yield* grouping.add(
+                  input.ref,
+                  yield* row.value(definition.group!),
+                  ports.referenceName,
+                );
+            }
+            yield* encodeRows(body, ports, definition, staged, comma);
+            comma = true;
           }
         }
         return { total, unread };
@@ -905,23 +909,28 @@ export function prepareConversationRead(
         const page = viewMemberPage(db(), definition.id, after);
         yield;
         if (!page.length) return { total, unread };
-        for (const ref of page) {
-          yield* ports.prove(ref, false);
-          if (render) {
-            const row = ports.row(ref);
-            if (total) body.append(',');
-            yield* encodeRow(body, ports, definition, ref, row);
-            if (grouping)
-              yield* grouping.add(
-                ref,
-                yield* row.value(definition.group!),
-                ports.referenceName,
-              );
+        for (const batch of chunks(page)) {
+          const staged = [];
+          const comma = total > 0;
+          const leads = render ? yield* ports.proveLeads(batch) : undefined;
+          for (const ref of batch) {
+            if (!render) yield* ports.prove(ref);
+            if (render) {
+              const row = ports.row(ref);
+              staged.push({ ref, row, lead: leads!.get(ref.itemId.slice(2))! });
+              if (grouping)
+                yield* grouping.add(
+                  ref,
+                  yield* row.value(definition.group!),
+                  ports.referenceName,
+                );
+            }
+            total++;
+            if (ref.unread) unread++;
+            after = ref.ordinal;
+            yield;
           }
-          total++;
-          if (ref.unread) unread++;
-          after = ref.ordinal;
-          yield;
+          if (render) yield* encodeRows(body, ports, definition, staged, comma);
         }
       }
     }

@@ -34,6 +34,7 @@ import type { z } from 'zod';
 import {
   Conversations,
   currentConversationBinding,
+  conversationLeadBlocks,
   currentConversationMessage,
   currentConversationPlace,
   currentConversationViewLookups,
@@ -1511,18 +1512,18 @@ test('explicit tombstones retain their structure, never text or old edit activit
   });
 });
 
-test('view lookups distinguish row visibility from readable fallback text', () => {
+test('view lookups distinguish row visibility from eligible normalized-body identity', () => {
   const f = fixture();
   f.channel('A');
   const id = f.write(message('A', '1.000000'));
   const address = f.address(id);
   f.db.transaction(({ db }) => {
-    const lookups = currentConversationViewLookups(
-      db,
-      currentConversationBinding(db)!,
-    );
+    const binding = currentConversationBinding(db)!;
+    const lookups = currentConversationViewLookups(db, binding);
+    const lead = () =>
+      conversationLeadBlocks(db, binding, [{ address, after: -1 }])[0];
     expect(lookups.visible(address)).toBe(true);
-    expect(lookups.firstText(address)).toBe('synthetic');
+    expect(lead()?.eligible).toBe(JSON.stringify([id, 'A']));
 
     // A missing original can still prove visibility, but must not supply a
     // title. Mutate the proof inputs without refreshing the projection.
@@ -1534,12 +1535,12 @@ test('view lookups distinguish row visibility from readable fallback text', () =
         .run();
     markMissing(true);
     expect(lookups.visible(address)).toBe(true);
-    expect(lookups.firstText(address)).toBeUndefined();
+    expect(lead()).toMatchObject({ eligible: null, firstPlace: 'A' });
     markMissing(false);
 
     db.update(sourcePlaceAccess).set({ visible: false }).run();
     expect(lookups.visible(address)).toBe(false);
-    expect(lookups.firstText(address)).toBeUndefined();
+    expect(lead()).toMatchObject({ eligible: null, firstPlace: null });
   });
 });
 

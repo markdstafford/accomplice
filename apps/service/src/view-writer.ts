@@ -1,15 +1,22 @@
+import {
+  attachViewLabelWrites,
+  type NameDiscoverySample,
+} from './view-label-writes.js';
+import type { Topics } from '@accomplice/topics';
+import { conversationLeads } from './conversation-presentation.js';
+import { finish } from './display-names.js';
 import { previewItemCoverage } from './attention-live.js';
 import {
   trackPreviewContentChanges,
   type ApplicationDatabase,
-  type DatabaseTransaction,
 } from '@accomplice/store';
 import type { Jobs } from '@accomplice/jobs';
 import {
   currentConversationPublication,
+  currentConversationAddress,
+  currentConversationBinding,
   type Conversations,
 } from '@accomplice/conversations';
-import type { ItemRef } from '@accomplice/properties';
 import type { Participants } from '@accomplice/participants';
 import type { CommonRecords } from '@accomplice/sources';
 import {
@@ -20,9 +27,11 @@ import {
   viewGroupsChanged,
   viewFence,
   viewIds,
+  savedViews,
+  viewMember,
+  viewOwner,
 } from '@accomplice/views';
 import {
-  authorizedReferenceName,
   conversationViewReads,
   liveCatalog,
   viewTimeZone,
@@ -37,9 +46,13 @@ export function attachConversationViews(
   {
     holdReconcile,
     participants,
+    topics,
+    measureNames,
   }: {
     holdReconcile?: () => string | undefined;
     participants?: Participants;
+    topics?: Topics;
+    measureNames?: (sample: NameDiscoverySample) => void;
   } = {},
 ) {
   const writer = new ViewProjectionWriter(db, jobs, {
@@ -50,32 +63,6 @@ export function attachConversationViews(
     publicationPosition: currentConversationPublication,
     ...(holdReconcile && { holdReconcile }),
   });
-  // Capture once per target before its first write and compare at commit.
-  // Neither the former nor the current label is an input to the change log.
-  const names = new WeakMap<
-    DatabaseTransaction,
-    Map<string, { target: ItemRef; before: string | undefined }>
-  >();
-  const beforeHeadingWrite =
-    (itemKind: 'source-place' | 'participant') =>
-    (tx: DatabaseTransaction, itemId: string) => {
-      const target = { itemKind, itemId };
-      const key = itemKind + ':' + itemId;
-      const captured = names.get(tx) ?? new Map();
-      names.set(tx, captured);
-      if (!captured.has(key))
-        captured.set(key, {
-          target,
-          before: authorizedReferenceName(tx.db, target),
-        });
-    };
-  db.finalizeChanges((tx) => {
-    for (const { target, before } of names.get(tx)?.values() ?? [])
-      if (before !== authorizedReferenceName(tx.db, target))
-        writer.referenceHeadingChanged(tx, target);
-  });
-  records.beforePlaceHeadingWrite(beforeHeadingWrite('source-place'));
-  participants?.beforeNameWrite(beforeHeadingWrite('participant'));
   db.changeLog.onRecord((tx, change) => {
     if (
       change.kind === topologyChange ||
@@ -85,18 +72,36 @@ export function attachConversationViews(
       change.kind === viewFence
     )
       return;
-    if (change.subjectKind === 'topic')
+    if (
+      change.subjectKind === 'topic' &&
+      change.kind !== 'topic.presentation.changed' &&
+      (change.kind !== 'topic.edited' || change.withdrawal)
+    ) {
       writer.referenceChanged(
         tx,
         'topic',
         change.withdrawal || change.kind === 'topic.access.changed',
       );
+      if (change.withdrawal || change.kind === 'topic.access.changed')
+        writer.sourceChanged(tx);
+    }
+    if (
+      change.subjectKind === 'source-account' &&
+      change.kind === 'property.changed' &&
+      change.data.name === 'personalReferenceLabel' &&
+      change.withdrawal
+    ) {
+      writer.sourceChanged(tx);
+      topics?.assignmentWordingChanged(tx, true);
+    }
     if (
       change.subjectKind === 'participant' &&
       change.withdrawal &&
       (change.kind !== 'property.changed' || change.data.name === 'name')
-    )
+    ) {
       writer.referenceChanged(tx, 'participant', true);
+      writer.sourceChanged(tx);
+    }
     if (
       change.subjectKind === 'conversation' &&
       change.subjectId === 'attention-policy' &&
@@ -116,13 +121,33 @@ export function attachConversationViews(
       );
     }
   });
+  // A normalized repair can arrive without a source-row edit. It has no
+  // ordinary reconciliation record, but can change the chosen excerpt.
+  records.onProjectionChange((tx, change) => {
+    if (change.kind !== 'message-body') return;
+    const binding = currentConversationBinding(tx.db);
+    const address =
+      binding && currentConversationAddress(tx.db, binding, change.id);
+    if (!address || !binding) return;
+    const lead = finish(conversationLeads(() => tx.db, binding, [address])).get(
+      address,
+    );
+    if (lead?.id !== change.id) return;
+    const id = 'r-' + address;
+    for (const view of savedViews(tx.db, viewOwner))
+      if (viewMember(tx.db, view.id, id))
+        writer.presentationChanged(tx, view.id, id);
+    topics?.assignmentWordingChanged(tx, true);
+  });
   records.onProjectionChange((tx, change) => {
     if (
       (change.kind === 'place' && change.change === 'deleted') ||
       (change.kind === 'place-access' && !change.visible) ||
       (change.kind === 'account-access' && !change.visible)
-    )
+    ) {
       writer.sourceChanged(tx);
+      topics?.assignmentWordingChanged(tx, true);
+    }
   });
   formation.observeProjection({
     observeImportPrefix: true,
@@ -202,6 +227,14 @@ export function attachConversationViews(
     wakeSource() {},
     seed() {},
   });
-  trackPreviewContentChanges(db, viewIds, previewItemCoverage);
+  attachViewLabelWrites(
+    db,
+    writer,
+    records,
+    participants,
+    topics,
+    measureNames,
+  );
+  trackPreviewContentChanges(db, viewIds, previewItemCoverage, true);
   return writer;
 }

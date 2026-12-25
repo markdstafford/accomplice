@@ -815,7 +815,7 @@ for (const when of ['before publication', 'while waiting'] as const) {
       old.body,
     );
     expect(previous.groups?.map(({ label }) => label)).toContain(
-      'Synthetic place 29',
+      '#Synthetic place 29',
     );
     if (when === 'before publication') {
       await revokeCatchUp(f);

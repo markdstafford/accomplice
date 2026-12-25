@@ -217,7 +217,8 @@ At 1280×800, compact:
 - `PreviewHeader` places the source name beside ghost action icons. `PreviewMessage` preserves
   plain text and line breaks, with a local timestamp and an author only when supplied.
   Separate title, metadata and messages by 12px.
-  `PreviewProperties` uses a 72px label column and the saved pin order. The
+  `PreviewProperties` uses the saved pin order and a shared label column with
+  a 72px minimum that grows to fit labels such as Participants on one line. The
   compact shell stacks the preview rather than removing it. A completed
   splitter gesture, not a resize of the window, writes the preferred fraction.
 - `ViewSettingsPanel` and `ViewSettingRow` use the shared viewport-constrained
@@ -267,6 +268,11 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
 - A row: unread dot, title (600 weight when unread), state line (muted, takes the remaining width and
   truncates), property chips right-aligned, time. It rests clear on the list's page tone and takes
   the sunken fill on hover.
+- Direct-message wording sits beside the title in a muted, single-line metadata slot.
+  The label keeps its natural width up to 40% of the row's text area; the title
+  truncates first. It is not an author prefix. The Live view controls specimen
+  pairs a long title with `Juno Marsh`, and shows named properties and a Summary
+  preview pin. Titles and display labels isolate their text direction.
 - **Selected row:** `color-accent-tint` fill, an inset 2px `color-accent` ring, 6px radius. Row content
   keeps its own colors.
 - **Current nav item and active chip:** tint with 600-weight nav text and medium chip text, no ring or check mark. A nav item
@@ -301,7 +307,7 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
   tooltip. Do not move focus back or close the menu on widening. Access changes and existing
   selection reconciliation take precedence. Triage always keeps Open in source inline and
   has no More fallback. Reading mode is unchanged.
-- Below the lead: the title, a property list (label column 72px), and the messages, separated
+- Below the lead: the title, a property list (label column at least 72px, wide enough for an unbroken Participants label), and the messages, separated
   by space, not a line. The row's context menu is separate from preview More.
 
 ## Components

@@ -13,3 +13,8 @@ export {
   judgment as topicAssignmentSchema,
   validateJudgments as validateTopicAssignment,
 } from './assignment/judge.js';
+
+export {
+  viewTopicAssignments,
+  viewTopicNames,
+} from './assignment/projection.js';

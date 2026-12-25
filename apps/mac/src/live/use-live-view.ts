@@ -42,6 +42,7 @@ export type ViewPresentation =
       withdrawnAt: ViewState['withdrawnAt'];
       marker?: ViewMarker;
       previewContentAt?: number;
+      previewResetAt?: number;
       previewHeld?: boolean;
       previewPurges?: ViewState['previewPurges'];
     });
@@ -85,6 +86,10 @@ export function useLiveView(
     engine.subscribeCache,
     engine.getPreviewContentAt,
   );
+  const previewResetAt = useSyncExternalStore(
+    engine.subscribeCache,
+    engine.getPreviewResetAt,
+  );
   const previewHeld = useSyncExternalStore(
     engine.subscribeCache,
     engine.getPreviewHeld,
@@ -103,6 +108,7 @@ export function useLiveView(
           withdrawnAt,
           ...(marker ? { marker } : {}),
           ...(previewContentAt !== undefined && { previewContentAt }),
+          ...(previewResetAt !== undefined && { previewResetAt }),
           ...(previewHeld && { previewHeld }),
           ...(previewPurges && { previewPurges }),
         }
@@ -114,6 +120,7 @@ export function useLiveView(
     withdrawnAt,
     marker,
     previewContentAt,
+    previewResetAt,
     previewHeld,
     previewPurges,
   ]);
@@ -349,6 +356,7 @@ export class LiveView {
   }
 
   getPreviewContentAt = () => this.#get()?.previewContentAt;
+  getPreviewResetAt = () => this.#get()?.previewResetAt;
   getPreviewHeld = () => this.#get()?.previewHeld;
   getPreviewPurges = () => this.#get()?.previewPurges;
 

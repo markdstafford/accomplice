@@ -5,6 +5,7 @@ export {
   materialSnapshotAccessible,
   readStoredProperty,
   readStoredProperties,
+  readLastKnownMaterials,
   readStoredViewProperty,
 } from './properties.js';
 export type {

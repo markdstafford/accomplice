@@ -151,9 +151,8 @@ eval "$(fnm env)"; fnm use --install-if-missing
    node tools/reingestion/show-app.mjs "$REHEARSAL/new/profile"
    ```
 
-   Many titles show raw codes such as `<@UJUNO>`. That is a [known limit](#known-limits).
-   Find the conversation titled `Build *passed*`; it can be anywhere in the
-   list. It is in the channel `launch` and has five
+   With AI off, look for the conversation titled `Build passed`, without Slack's
+   formatting marks. It can be anywhere in the list. It is in `#launch` and has five
    messages: `Build passed`, `launch-notes.pdf`, `Edited plan here`, `Plain text only :shipit:`,
    and `Morning @Robin Vale, see #planning :shipit:` with a party emoji. The deleted message
    isn't there. Press Control-C in the terminal when done.
@@ -468,8 +467,9 @@ sandbox refused pnpm's store operation lock. Packaging was not selected.
   from bots, with no structure. `:shipit:` stays as typed.
 - **No formatting in the app** until #154: bold and links show as plain text. Both are stored.
 - **Custom emoji** show as their `:shortcode:` text in the app for now. They are stored properly.
-- **Raw codes in list titles:** with AI off, a title is the start of the message as Slack sent
-  it, so it can show `<@U012AB3CD>`. The message itself shows the name.
+- **List titles with AI off** use a short excerpt of the normalized message. Mentions
+  use permitted names or neutral wording such as `@someone` and `#channel`. If
+  there is no usable normalized excerpt, the title is `Conversation`.
 - **People Slack no longer lists** show as an unknown person, not a name.
 - **Deleted before the import** means gone. Slack doesn't return those messages, even if the
   old profile still has them.

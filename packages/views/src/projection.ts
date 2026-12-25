@@ -805,6 +805,11 @@ export class ViewProjectionWriter {
     this.#log(tx, id, id, 'settings');
     return { kind: 'saved', definition: result.data } as const;
   }
+  /** Field-only publication shares the owner transaction, without dirtying placement. */
+  presentationChanged(tx: DatabaseTransaction, view: string, itemId: string) {
+    this.#log(tx, view, itemId, 'field');
+  }
+
   #log(
     tx: DatabaseTransaction,
     view: string,

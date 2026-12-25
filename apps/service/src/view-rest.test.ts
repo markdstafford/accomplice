@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
 import { routes } from '@accomplice/contract';
+import * as conversations from '@accomplice/conversations';
 import { Jobs } from '@accomplice/jobs';
 import { Properties } from '@accomplice/properties';
 import {
@@ -25,7 +26,11 @@ import {
   writeSlackConnection,
   writeSourceHealth,
 } from '@accomplice/sources';
-import { ApplicationDatabase, openCommittedReader } from '@accomplice/store';
+import {
+  ApplicationDatabase,
+  openCommittedReader,
+  readLogHead,
+} from '@accomplice/store';
 import { builtinDefinition, builtinKeys, groupId } from '@accomplice/views';
 import { attentionLive } from './attention-live.js';
 import { buildApp } from './app.js';
@@ -33,6 +38,283 @@ import { PublicationPermit } from './live/permit.js';
 import { LiveProviders } from './live/providers.js';
 import { LiveTransport } from './live/transport.js';
 import { readSettings } from './settings.js';
+
+function restRow(writer: ApplicationDatabase) {
+  return writer.read((db) => {
+    const body = new RestBody();
+    const { databaseId, head } = readLogHead(db);
+    const plan = prepareConversationRead(
+      () => db,
+      body,
+      'local-all',
+      encodeMarker(databaseId, head),
+      false,
+    );
+    while (!plan.steps.next().done) {
+      /* Drive the bounded REST read. */
+    }
+    const assembly = body.assemble();
+    for (;;) {
+      const result = assembly.next();
+      if (result.done)
+        return routes.getViewSnapshot.responses[200].schema.parse(
+          JSON.parse(result.value.toString()),
+        ).items[0]!;
+    }
+  });
+}
+
+test('live, REST and preview share the first readable normalized wording, independent of Summary', () => {
+  const writer = new ApplicationDatabase(':memory:');
+  try {
+    writer.migrate();
+    referenceFixture(writer);
+    writer.transaction((tx) => {
+      addMessage(tx, 0, 'Missing original', { missing: true });
+      addMessage(tx, 1, 'Denied original', { place: 'CDENIED' });
+      addMessage(tx, 2, 'Deleted original', { deleted: true });
+      addMessage(tx, 3, 'Temporary body');
+      addMessage(tx, 4, 'Later body must not replace an empty first pair');
+      tx.db.run(
+        sql`UPDATE source_places SET type = 'dm', name = NULL, dm_peer = 'UALEX' WHERE id = 'place-room'`,
+      );
+    });
+    const cases = [
+      [
+        '[old](accomplice://accounts/account-alex) can you review?',
+        '@Alex can you review?',
+      ],
+      ['Ask in [old](accomplice://places/place-reference)', 'Ask in #rollout'],
+      [
+        '[Budget draft](https://example.test/budget?token=secret)',
+        'Budget draft',
+      ],
+      ['https://example.test/budget?token=secret', 'example.test'],
+      ['Run \x60check()\x60', 'Run check()'],
+      [
+        '\x60\x60\x60\nsecret\n\x60\x60\x60\nPlease review the output',
+        'Please review the output',
+      ],
+      ['    secret only', 'Code'],
+      ['[budget.pdf](https://example.test/file?token=secret)', 'budget.pdf'],
+      ['![Release chart](https://example.test/chart)', 'Release chart'],
+      ['![](https://example.test/chart)', 'Image'],
+      ['👩🏽‍💻', '👩🏽‍💻'],
+      ['![:shipit:](accomplice://emoji/emoji-id)', ':shipit:'],
+      ['![bad](accomplice://emoji/emoji-id)', ':emoji:'],
+      ['> Review on Friday', 'Review on Friday'],
+      ['- Review draft\n- Send notes', 'Review draft · Send notes'],
+      [
+        'Name | Status\n--- | ---\nRobin | Ready',
+        'Name · Status · Robin · Ready',
+      ],
+      [
+        'راجع الميزانية [old](accomplice://accounts/account-alex)',
+        'راجع الميزانية @Alex',
+      ],
+      ['[raw](accomplice://conversations/hidden)', 'conversation'],
+      ['', 'Conversation'],
+    ];
+    for (const [markdown, title] of cases) {
+      writer.transaction(({ db }) =>
+        db.run(
+          sql`UPDATE source_message_bodies SET markdown = ${markdown} WHERE message_id = 'message-3'`,
+        ),
+      );
+      const live = writer.read(
+        (db) =>
+          attentionLive
+            .read(db, () => {})
+            .view('local-all')
+            .snapshot()[0],
+      );
+      const row = restRow(writer);
+      expect(live?.fields).toEqual(row.fields);
+      expect(row.fields).toMatchObject({ title, placeLabel: 'Alex' });
+      expect(
+        row.properties?.some((record) => record.property === 'summary'),
+      ).toBe(false);
+      expect(renderPreview(writer).body).toMatchObject({
+        title,
+        place: 'Alex',
+      });
+    }
+    writer.transaction(({ db }) =>
+      db.run(
+        sql`DELETE FROM source_message_bodies WHERE message_id = 'message-3'`,
+      ),
+    );
+    expect(restRow(writer).fields).toMatchObject({
+      title: 'Conversation',
+      placeLabel: 'Alex',
+    });
+    writer.transaction(({ db }) =>
+      db.run(sql`UPDATE source_messages SET original_missing = 1`),
+    );
+    expect(restRow(writer).fields).toMatchObject({
+      title: 'Conversation',
+      placeLabel: 'Alex',
+    });
+    expect(renderPreview(writer).body).toMatchObject({
+      title: 'Conversation',
+      place: 'Alex',
+      messages: [],
+    });
+  } finally {
+    writer.close();
+  }
+});
+
+test('a configured pending Summary keeps its state and carries only additional wording', () => {
+  const writer = new ApplicationDatabase(':memory:');
+  const source =
+    'Please review the launch budget with the finance team before the planning meeting on Friday morning. Send comments in the draft.';
+  try {
+    writer.migrate();
+    referenceFixture(writer);
+    writer.transaction((tx) => {
+      addMessage(tx, 0, source);
+      tx.db.run(
+        sql`UPDATE views SET definition_json = json_set(definition_json, '$.rowProperties', json('["summary","state"]'), '$.pinnedPreviewProperties', json('["summary"]')) WHERE id = 'local-all'`,
+      );
+    });
+    const row = restRow(writer);
+    expect(row.fields.title).toBe(
+      'Please review the launch budget with the finance team before the planning meeting on Friday morning…',
+    );
+    const summary = {
+      property: 'summary',
+      state: 'pending',
+      fallbackText: source,
+    };
+    expect(row.properties?.[0]).toEqual(summary);
+    expect(renderPreview(writer).body.pins).toEqual([summary]);
+    writer.transaction(({ db }) =>
+      db.run(sql`UPDATE source_message_bodies SET markdown = 'Review Friday?'`),
+    );
+    expect(restRow(writer).properties?.[0]).toEqual({
+      state: 'pending',
+      property: 'summary',
+    });
+  } finally {
+    writer.close();
+  }
+});
+
+test('REST replacement rows present only the admitted reconstructed cohort', () => {
+  const writer = new ApplicationDatabase(':memory:');
+  const replacement = 'b'.repeat(43);
+  // Leave the historical proof algorithm to its own fixture. Inject only
+  // its result; the real replacement branch must read and format the inputs.
+  const restore = vi
+    .spyOn(conversations, 'resolveBrowseCohorts')
+    .mockImplementation(function* () {
+      yield;
+      return new Map([
+        [
+          itemId.slice(2),
+          [{ address: replacement, members: ['message-1', 'message-2'] }],
+        ],
+      ]);
+    });
+  try {
+    writer.migrate();
+    referenceFixture(writer);
+    const source =
+      'Review the release notes. '.repeat(4) +
+      '[old](accomplice://accounts/account-alex) checks the draft';
+    writer.transaction((tx) => {
+      addMessage(tx, 0, 'The displaced row must not be reused');
+      addMessage(tx, 1, 'Unavailable original', {
+        missing: true,
+        place: 'CSECOND',
+      });
+      addMessage(tx, 2, source);
+      tx.db.run(
+        sql`UPDATE source_places SET type = 'dm', name = NULL, dm_peer = 'UALEX' WHERE id = 'place-room'`,
+      );
+      tx.db.run(
+        sql`UPDATE views SET definition_json = json_set(definition_json, '$.rowProperties', json('["summary"]')) WHERE id = 'local-all'`,
+      );
+    });
+    const row = restRow(writer);
+    expect(row.itemRef.id).toBe('r-' + replacement);
+    expect(row.fields).toMatchObject({
+      title: expect.stringMatching(/^Review the release notes\..+…$/),
+      placeLabel: 'Alex',
+    });
+    expect(row.properties).toEqual([
+      {
+        property: 'summary',
+        state: 'pending',
+        fallbackText:
+          'Review the release notes. '.repeat(4) + '@Alex checks the draft',
+      },
+    ]);
+  } finally {
+    restore.mockRestore();
+    writer.close();
+  }
+});
+
+test('DM labels use proved peers and exact, unambiguous source handles; titles stay distinct', () => {
+  const writer = new ApplicationDatabase(':memory:');
+  try {
+    writer.migrate();
+    referenceFixture(writer);
+    writer.transaction((tx) => {
+      addMessage(tx, 0, 'Review the budget');
+      addMessage(tx, 1, 'Second turn message');
+      tx.db.run(sql`UPDATE source_places SET type = 'group-dm',
+        name = 'mpdm-alex--other--juno--theo--owner-1' WHERE id = 'place-room'`);
+      tx.db.run(sql`UPDATE source_accounts SET handle = CASE identifier
+        WHEN 'UALEX' THEN 'alex' WHEN 'UOTHER' THEN 'other' ELSE 'denied' END`);
+      tx.db
+        .run(sql`INSERT INTO source_accounts (id, source_id, identifier, source_version, material_version, kind, name, handle)
+        VALUES ('juno', ${fixtureSource}, 'UJUNO', '{}', 1, 'human', 'Juno', 'juno'),
+          ('theo', ${fixtureSource}, 'UTHEO', '{}', 1, 'human', 'Theo', 'theo'),
+          ('owner', ${fixtureSource}, ${fixtureViewer}, '{}', 1, 'human', 'Viewer', 'owner')`);
+    });
+    expect(restRow(writer).fields).toMatchObject({
+      title: 'Review the budget',
+      placeLabel: 'Alex, Other +2',
+    });
+    const first = renderPreview(writer).body;
+    expect(first.place).toBe('Alex, Other +2');
+    expect(first.messages.map(({ placeKey }) => placeKey)).toEqual([
+      'place-room',
+      'place-room',
+    ]);
+    writer.transaction(({ db }) => {
+      db.run(
+        sql`UPDATE source_accounts SET handle = 'other' WHERE id = 'account-unnamed'`,
+      );
+      db.run(sql`INSERT INTO source_account_access (account_id, viewer, visible, source_version)
+        VALUES ('account-unnamed', ${fixtureViewer}, 0, '{}'), ('theo', ${fixtureViewer}, 0, '{}')`);
+    });
+    expect(restRow(writer).fields.placeLabel).toBe('Alex, Juno');
+    writer.transaction(({ db }) =>
+      db.run(
+        sql`UPDATE source_places SET name = 'not-a-machine-name' WHERE id = 'place-room'`,
+      ),
+    );
+    expect(restRow(writer).fields.placeLabel).toBe('Direct message');
+    writer.transaction(({ db }) => {
+      db.run(
+        sql`UPDATE source_places SET type = 'dm', name = NULL, dm_peer = ${fixtureViewer} WHERE id = 'place-room'`,
+      );
+      db.run(
+        sql`UPDATE source_message_bodies SET markdown = 'Pick a lunch spot' WHERE message_id = 'message-0'`,
+      );
+    });
+    expect(restRow(writer).fields).toMatchObject({
+      title: 'Pick a lunch spot',
+      placeLabel: 'Note to self',
+    });
+  } finally {
+    writer.close();
+  }
+});
 
 test('a high-fan-out row is proved and grouped across turns without truncating values', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'view-fanout-'));
@@ -169,7 +451,7 @@ test('a high-fan-out row is proved and grouped across turns without truncating v
         refs.unshift(ref);
         groups.push({
           id: groupId('places', ['reference', ref.itemKind, ref.itemId]),
-          label,
+          label: '#' + label,
           count: 1,
           items: [{ kind: 'conversation', id: itemId }],
         });
@@ -204,6 +486,10 @@ test('a high-fan-out row is proved and grouped across turns without truncating v
           now,
           viewer,
         );
+        if (i === valueSize - 1)
+          db.run(
+            sql`INSERT INTO source_message_bodies VALUES (${id}, 'Accessible   title', '{}')`,
+          );
         db.run(
           sql`INSERT INTO conversation_projected_members VALUES (${viewer}, ${id}, ${address}, ${i}, NULL)`,
         );
@@ -240,7 +526,13 @@ test('a high-fan-out row is proved and grouped across turns without truncating v
         unread: true,
         fields: { title: 'Accessible title' },
         properties: [
-          { property: 'places', state: 'set', stale: false, value: refs },
+          {
+            property: 'places',
+            state: 'set',
+            stale: false,
+            value: refs,
+            displayLabels: { names: ['#Place 159', '#Place 158'], more: 158 },
+          },
         ],
       },
     ]);
@@ -306,6 +598,135 @@ test('a high-fan-out row is proved and grouped across turns without truncating v
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test.each(['account', 'dm'] as const)(
+  'preview retries when %s access is revoked after preparation',
+  async (lost) => {
+    const folder = mkdtempSync(join(tmpdir(), 'readable-preview-withdrawal-'));
+    const path = join(folder, 'preview.sqlite');
+    const writer = new ApplicationDatabase(path);
+    writer.migrate();
+    const { records } = referenceFixture(writer);
+    writer.transaction((tx) => {
+      tx.db
+        .run(sql`UPDATE source_places SET type = 'dm', name = NULL, dm_peer = 'UALEX'
+        WHERE id = 'place-room'`);
+      tx.db
+        .run(sql`UPDATE source_place_access SET source_version = '{"kind":"snapshot","sequence":1}'
+        WHERE place = 'CROOM'`);
+      addMessage(
+        tx,
+        0,
+        '[stale](accomplice://accounts/account-alex) reads the draft',
+      );
+      addMessage(tx, 1, 'Retained channel message', { place: 'CSECOND' });
+    });
+    const reader = openCommittedReader(path);
+    const debug = vi.fn();
+    let revoke = false;
+    const transport = new LiveTransport(
+      reader,
+      new PublicationPermit(),
+      new LiveProviders([attentionLive]),
+      1000,
+      { debug, warn: vi.fn() },
+      undefined,
+      undefined,
+      {
+        trace() {},
+        afterPrepare() {
+          if (!revoke) return;
+          revoke = false;
+          const version = { kind: 'snapshot', sequence: 2 } as const;
+          writer.transaction((tx) => {
+            if (lost === 'account')
+              records.accountAccess(
+                tx,
+                'account-alex',
+                fixtureViewer,
+                false,
+                version,
+              );
+            else
+              records.access(
+                tx,
+                {
+                  place: { sourceId: fixtureSource, identifier: 'CROOM' },
+                  viewer: fixtureViewer,
+                  visible: false,
+                  sourceVersion: version,
+                },
+                fixtureNow,
+              );
+          });
+        },
+      },
+    );
+    const settings = readSettings({});
+    const bearer = Buffer.alloc(32, 31);
+    const app = buildApp({
+      settings,
+      live: transport,
+      now: Date.now,
+      accessSecret: bearer,
+      database: {
+        async probe() {
+          return true;
+        },
+        async list() {
+          return { ok: true, value: [] };
+        },
+        async mutate() {
+          throw new Error('Read-only fixture');
+        },
+      },
+      lifecycle: { status: 'ready' },
+      version: 'test',
+      logger: { level: 'silent' },
+    });
+    const request = () =>
+      app.inject({
+        url: '/v1/items/' + itemId + '/preview?view=local-all',
+        headers: {
+          host: '127.0.0.1:' + settings.port,
+          authorization: 'Bearer ' + bearer.toString('base64url'),
+        },
+      });
+    try {
+      const original = await request();
+      expect(original.statusCode, original.body).toBe(200);
+      expect(original.json()).toMatchObject({
+        title: '@Alex reads the draft',
+        place: 'Alex',
+      });
+      revoke = true;
+      const response = await request();
+      expect(response.statusCode, response.body).toBe(200);
+      const body = routes.getItemPreview.responses[200].schema.parse(
+        response.json(),
+      );
+      if (lost === 'account') {
+        expect(body.title).toBe('@someone reads the draft');
+        expect(body.place).toBe('Direct message');
+        expect(response.body).not.toMatch(/Alex|account-alex/);
+      } else {
+        expect(body.title).toBe('Retained channel message');
+        expect(body.place).toBe('#second');
+        expect(response.body).not.toMatch(/reads the draft|place-room|CROOM/);
+      }
+      expect(debug.mock.calls.at(-1)?.[0]).toMatchObject({
+        code: 'preview_admitted',
+        restarts: 1,
+      });
+    } finally {
+      transport.closeStreams();
+      await app.close();
+      reader.close();
+      writer.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  },
+);
 
 test('preview resolves 300 chronological slots with one containing-place query and retries a same-head edit', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'reference-preview-'));
@@ -412,7 +833,7 @@ test('preview resolves 300 chronological slots with one containing-place query a
       entries: 300,
       placeholders: 0,
       referenceSql: oneSample.referenceSql,
-      referenceBatches: oneSample.referenceBatches,
+      referenceBatches: oneSample.referenceBatches + 1,
       containingPlaceSql: 1,
     });
     expect(oneSample.containingPlaceSql).toBe(0);

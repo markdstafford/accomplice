@@ -16,6 +16,7 @@ import {
 import {
   logRequiresResnapshot,
   previewContentChange,
+  previewWordingChange,
   previewItemPurge,
   readLogHead,
   readLogRange,
@@ -186,20 +187,34 @@ export function renderBatch(
     // This notice conveys no row data and can purge the preview before the
     // list is ready. Keep the server checkpoint at the last caught-up frame.
     let contentPrefix = '';
-    if (builtIn)
+    let soft = true;
+    if (builtIn) {
+      let latest: number | undefined;
       for (let i = rows.length - 1; i >= 0; i--) {
         check();
-        if (rows[i]!.kind === previewContentChange) {
-          contentPrefix = encodeEvent(
-            {
-              type: 'preview-content-invalidated',
-              position: rows[i]!.position,
-            },
-            true,
-          );
-          break;
+        const change = rows[i]!;
+        if (
+          change.kind === previewContentChange ||
+          change.kind === previewWordingChange
+        ) {
+          latest ??= change.position;
+          if (change.kind === previewContentChange) {
+            soft = false;
+            break;
+          }
         }
       }
+      if (latest !== undefined)
+        contentPrefix = encodeEvent(
+          {
+            type: 'preview-content-invalidated',
+            position: latest,
+            ...(soft && { soft: true }),
+          },
+          true,
+        );
+    }
+
     if (!providers.isReady(db, views)) {
       // Every commit burst leaves built views briefly behind their input. A
       // stream that is still opening waits for the reconciliation commit
@@ -214,8 +229,8 @@ export function renderBatch(
         throw new UnsafeProjection();
       return {
         head: after,
-        data: contentPrefix,
-        frames: contentPrefix ? 1 : 0,
+        data: soft ? '' : contentPrefix,
+        frames: !soft && contentPrefix ? 1 : 0,
       };
     }
     const logged: { ref: ItemRef; position: number }[] = [];
@@ -253,6 +268,7 @@ export function renderBatch(
         purges.set(coveredAt, refs);
       }
 
+    if (builtIn) scope.prepareRows(rows, views);
     const ordinary: string[] = [];
     const prefix: string[] = contentPrefix ? [contentPrefix] : [];
     let bytes = Buffer.byteLength(contentPrefix);
@@ -276,6 +292,7 @@ export function renderBatch(
       if (
         row.withdrawal ||
         row.kind === previewContentChange ||
+        row.kind === previewWordingChange ||
         row.kind === previewItemPurge
       )
         continue;

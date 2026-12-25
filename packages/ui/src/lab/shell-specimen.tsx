@@ -614,6 +614,7 @@ export function LiveViewSpecimen({
         >
           <ListOption
             title="Night garden"
+            placeLabel="Robin, Juno +2"
             unread
             state="Reviewing options"
             time="Dec 2"
@@ -629,6 +630,12 @@ export function LiveViewSpecimen({
           {choice && <FeedbackSlot id={retainedSlot} />}
           {marked && <FeedbackSlot id={slot} />}
           <ListOption title="Winter planting" time="Dec 1" selected={false} />
+          <ListOption
+            title="Review the delivery schedule and send the updated checklist before Friday"
+            placeLabel="Juno Marsh"
+            time="Nov 30"
+            selected={false}
+          />
           {failed && <FeedbackSlot id={failureSlot} />}
         </RowList>
       </FeedbackSurface>
@@ -705,6 +712,8 @@ export function LiveViewSpecimen({
         pins={[
           { label: 'Top ask', value: 'Choose a light for the garden path' },
           { label: 'State', value: 'Reviewing options' },
+          { label: 'Participants', value: 'Robin, Juno +2' },
+          { label: 'Summary', value: 'Review the path lights before Friday.' },
         ]}
       />
       <PreviewMessage author="Sam" at={Date.UTC(2026, 10, 30, 17)}>

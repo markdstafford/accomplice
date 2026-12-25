@@ -276,10 +276,10 @@ function PlaceChange({ place }: { place: Place | undefined }) {
             onOpen={place.action.open}
             label={`${source}: ${place.name}`}
           >
-            {place.name}
+            <bdi>{place.name}</bdi>
           </GuardedLink>
         ) : (
-          place.name
+          <bdi>{place.name}</bdi>
         )}
       </span>
     </div>

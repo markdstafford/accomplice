@@ -10,6 +10,7 @@ import {
   SettingsTextField,
   Select,
   Skeleton,
+  RowPlaceLabel,
   StatePane,
   type FieldFeedback,
 } from '@accomplice/ui';
@@ -24,7 +25,13 @@ import {
   type TopicDetail,
   type TopicLabel,
 } from '@accomplice/contract';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { ReportGate } from '../profile/editors.js';
 import { metadata, useInvalidations, useRead, type Client } from './data.js';
 
@@ -142,6 +149,7 @@ export function TopicsSettings({
           initial={saved?.id === selected ? saved : undefined}
           summaries={summaries}
           epoch={live.epoch}
+          wording={live.wording}
           live={live.live}
           report={report}
           back={() => select()}
@@ -521,6 +529,7 @@ function TopicEditor({
   initial,
   summaries,
   epoch,
+  wording,
   live,
   report,
   back,
@@ -531,6 +540,7 @@ function TopicEditor({
   initial: ReturnType<typeof metadata> | undefined;
   summaries: readonly Summary[];
   epoch: number;
+  wording: number;
   live: boolean;
   report?: ReportGate | undefined;
   back: () => void;
@@ -552,10 +562,51 @@ function TopicEditor({
   const [confirmationIntent, setConfirmationIntent] = useState<Write>();
   const running = useRef(false);
   const [refresh, refreshNow] = useState(0);
+  const requested = useRef({ epoch, id, size: 0 });
+  if (requested.current.epoch !== epoch || requested.current.id !== id)
+    requested.current = { epoch, id, size: 0 };
+  const previousPage = useRef<
+    { epoch: number; id: string; page: Page } | undefined
+  >(undefined);
   const load = useCallback(
-    (signal: AbortSignal) =>
-      client.getTopic({ params: { topicId: id }, query: {}, signal }),
-    [client, id],
+    async (signal: AbortSignal) => {
+      const size = requested.current.size;
+      const first = await client.getTopic({
+        params: { topicId: id },
+        query: {},
+        signal,
+      });
+      const assignments = [...first.assignments];
+      let nextCursor = first.nextCursor;
+      while (nextCursor && assignments.length < size && !signal.aborted) {
+        const next = await client.getTopic({
+          params: { topicId: id },
+          query: { after: nextCursor },
+          signal,
+        });
+        if (next.nextCursor === nextCursor) break;
+        assignments.push(...next.assignments);
+        nextCursor = next.nextCursor;
+      }
+      const before = previousPage.current;
+      const previous =
+        before?.epoch === epoch && before.id === id
+          ? new Map(before.page.assignments.map((row) => [row.address, row]))
+          : undefined;
+      return {
+        ...first,
+        nextCursor,
+        assignments: assignments.map((row) => {
+          const prior = previous?.get(row.address);
+          return prior && JSON.stringify(prior) === JSON.stringify(row)
+            ? prior
+            : row;
+        }),
+      };
+    },
+    // A wording change refetches behind the same safety key. Access loss,
+    // unlike cosmetic refresh, uses a new epoch and hides the old page.
+    [client, id, epoch, wording],
   );
   const topicState = useRead('topic:' + epoch + ':' + refresh, live, load);
   const authoritative =
@@ -579,13 +630,21 @@ function TopicEditor({
   const [extras, setExtras] = useState<{
     epoch: number;
     key: string;
+    base: TopicDetail | undefined;
     page: Page;
   }>();
   const [paging, setPaging] = useState(false);
   const page =
-    extras?.epoch === epoch && extras.key === id ? extras.page : authoritative;
-  const life = useRef({ epoch, id, live });
-  life.current = { epoch, id, live };
+    extras?.epoch === epoch &&
+    extras.key === id &&
+    extras.base === authoritative
+      ? extras.page
+      : authoritative;
+  useLayoutEffect(() => {
+    previousPage.current = page ? { epoch, id, page } : undefined;
+  }, [epoch, id, page]);
+  const life = useRef({ epoch, id, live, wording });
+  life.current = { epoch, id, live, wording };
   useEffect(() => {
     if (current) heading.current?.focus();
   }, [id, !!current]);
@@ -722,16 +781,21 @@ function TopicEditor({
       if (
         life.current.epoch === epoch &&
         life.current.id === id &&
+        life.current.wording === wording &&
         life.current.live
-      )
+      ) {
+        requested.current.size =
+          page.assignments.length + next.assignments.length;
         setExtras({
           epoch,
           key: id,
+          base: authoritative,
           page: {
             assignments: [...page.assignments, ...next.assignments],
             nextCursor: next.nextCursor,
           },
         });
+      }
     } catch {
       topicState.retry();
     } finally {
@@ -883,9 +947,17 @@ function TopicEditor({
         <Skeleton kind="row" label="Loading assignments" />
       ) : page.assignments.length ? (
         <ul>
-          {page.assignments.map(({ address, label, decision }) => (
+          {page.assignments.map(({ address, label, placeLabel, decision }) => (
             <li key={address}>
-              <p>{label ?? 'Conversation'}</p>
+              <p>
+                <bdi>{label ?? 'Conversation'}</bdi>
+                {placeLabel && (
+                  <>
+                    {' '}
+                    <RowPlaceLabel>{placeLabel}</RowPlaceLabel>
+                  </>
+                )}
+              </p>
               {[decision.winningBasis, ...decision.otherBases].flatMap(
                 (basis, index) =>
                   basis

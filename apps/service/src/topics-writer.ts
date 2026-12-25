@@ -1,3 +1,6 @@
+import { currentConversationBinding } from '@accomplice/conversations';
+import { chunks, finish } from './display-names.js';
+import { conversationViewReads, viewPresentation } from './view-reads.js';
 import { type ContractReply, type RouteInput } from '@accomplice/contract';
 import {
   executeAction,
@@ -232,8 +235,36 @@ function resolve(
   );
   return {
     status: result.status,
-    body: { ...detail, assignments: items, nextCursor: next },
+    body: {
+      ...detail,
+      assignments: assignmentWording(db, items),
+      nextCursor: next,
+    },
   };
+}
+
+/** Membership has already proved each assignment against current scope.
+ * The sealed read adds presentation only, without reinterpreting its bases. */
+function assignmentWording<T extends { address: string }>(
+  db: ReadDatabase,
+  rows: readonly T[],
+) {
+  const ports = conversationViewReads(db);
+  const presentation = viewPresentation(
+    () => db,
+    currentConversationBinding(db),
+  );
+  return [...chunks(rows)].flatMap((page) => {
+    const candidates = page.map(({ address }) => {
+      const ref = { itemKind: 'conversation', itemId: 'r-' + address };
+      return { ref, value: ports.read(ref).value };
+    });
+    const staged = finish(presentation.stage(candidates, []));
+    return staged.map((stage, i) => {
+      const { title, placeLabel } = finish(presentation.wording(stage));
+      return { ...page[i]!, label: title, ...(placeLabel && { placeLabel }) };
+    });
+  });
 }
 
 function page<T>(rows: readonly T[], limit: number, id: (item: T) => string) {
@@ -270,7 +301,11 @@ function read(
       const result = page(detail.assignments, limit, ({ address }) => address);
       return {
         status: 200,
-        body: { ...detail, assignments: result.items, nextCursor: result.next },
+        body: {
+          ...detail,
+          assignments: assignmentWording(db, result.items),
+          nextCursor: result.next,
+        },
       };
     }
     case 'listTopicMappings': {

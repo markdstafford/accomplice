@@ -284,3 +284,29 @@ test('control frames and events for other views do not change the projection', (
     expect(applyViewEvent(state, event)).toBe(state);
   }
 });
+
+test('cosmetic wording invalidation keeps the current list and document until the new read', () => {
+  const initial = installViewSnapshot(snapshot([row('a', 1)], 'local-all'));
+  const cosmetic = applyViewEvent(initial, {
+    type: 'preview-content-invalidated',
+    position: 2,
+    soft: true,
+  });
+  expect(cosmetic.committed).toBe(initial.committed);
+  expect(cosmetic.previewContentAt).toBe(2);
+  expect(cosmetic.previewHeld).toBeUndefined();
+  expect(cosmetic.previewResetAt).toBeUndefined();
+  const loss = applyViewEvent(cosmetic, {
+    type: 'preview-content-invalidated',
+    position: 3,
+  });
+  expect(loss.previewHeld).toBe(true);
+  const newer = applyViewEvent(loss, {
+    type: 'preview-content-invalidated',
+    position: 4,
+    soft: true,
+  });
+  expect(newer.previewHeld).toBe(true);
+  expect(newer.previewResetAt).toBe(3);
+  expect(commitViewBatch(newer, caughtUp(4)).previewHeld).toBe(false);
+});

@@ -1042,6 +1042,7 @@ async function start({
     });
     const viewWriter = attachConversationViews(db, jobs, formation, records, {
       participants,
+      topics,
       ...(traceRebuild && {
         holdReconcile: () =>
           holdRebuildReconcile ? rebuildReconcileHold : undefined,

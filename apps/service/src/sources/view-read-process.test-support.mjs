@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
-import { createClient } from '@accomplice/sdk';
+import { ApiError, createClient } from '@accomplice/sdk';
 import { sql } from 'drizzle-orm';
 import {
   componentOf,
@@ -372,6 +372,20 @@ try {
       };
     });
   }
+  // The app retries both of these. A slow runner can push one reader turn past
+  // the service's CPU limit, or a whole read past its 2 s limit. A full list that
+  // runs out of time answers view_catching_up; any other view_catching_up is a
+  // real failure. Baseline runs keep reporting the first answer.
+  const maxReadRetries = 4;
+  const fullList = '/v1/views/local-all/snapshot';
+  const refusalCode = (url, diagnostic) =>
+    !baseline && url === fullList && diagnostic?.code === 'view_request_timeout'
+      ? 'view_catching_up'
+      : 'storage_unavailable';
+  const retryable = (retry, diagnostic) =>
+    !baseline &&
+    retry < maxReadRetries &&
+    /_work_budget_exceeded$|^view_request_timeout$/.test(diagnostic?.code);
   async function get(url, phase, attempt, expectedBody, retry = 0) {
     probes.length = 0;
     refusal = undefined;
@@ -421,14 +435,8 @@ try {
       }),
     );
     if (status !== 200) {
-      assert.equal(body.error?.code, 'storage_unavailable');
-      // The app retries this. A slow runner can push one reader turn past the
-      // service's CPU limit; baseline runs keep reporting the first answer.
-      if (
-        !baseline &&
-        retry < 4 &&
-        /_work_budget_exceeded$|^view_request_timeout$/.test(diagnostic?.code)
-      ) {
+      assert.equal(body.error?.code, refusalCode(url, diagnostic));
+      if (retryable(retry, diagnostic)) {
         await sleep(100 * 2 ** retry);
         return get(url, phase, attempt, expectedBody, retry + 1);
       }
@@ -471,7 +479,7 @@ try {
   const idle = [];
   for (let i = 0; i < 4; i++) {
     idle.push(await get('/v1/views', 'idle', i, all));
-    idle.push(await get('/v1/views/local-all/snapshot', 'idle', i, all));
+    idle.push(await get(fullList, 'idle', i, all));
   }
   if ((!baseline || compareWriter) && target === 1500) {
     if (overTcp && !baseline) {
@@ -479,9 +487,31 @@ try {
         baseUrl: 'http://' + host,
         secret: accessSecret.toString('base64url'),
       });
-      const snapshot = await sdk.getViewSnapshot({
-        params: { viewId: 'local-all' },
-      });
+      const readFullList = async (retry = 0) => {
+        probes.length = 0;
+        try {
+          return await sdk.getViewSnapshot({ params: { viewId: 'local-all' } });
+        } catch (error) {
+          const diagnostic = probes.at(-1);
+          if (
+            !(error instanceof ApiError) ||
+            error.code !== refusalCode(fullList, diagnostic) ||
+            !retryable(retry, diagnostic)
+          )
+            throw error;
+          console.log(
+            JSON.stringify({
+              phase: 'sdk-retry',
+              retry,
+              error: error.code,
+              diagnostic,
+            }),
+          );
+          await sleep(100 * 2 ** retry);
+          return readFullList(retry + 1);
+        }
+      };
+      const snapshot = await readFullList();
       assert.equal(snapshot.count, target);
       let caughtUp;
       let rejectStream;

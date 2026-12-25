@@ -195,3 +195,8 @@ fill of 1,500 rows 30 s. Since #213, list values are saved when a conversation i
 a list is opened, so on the owner's Mac that fill went from 3.2 s to 11.8 s (three runs each, `b6a425a`
 against `70bc6c0`). #213 chose this, and its whole-import measurements did not get slower. The setup wait
 is now 120 s. The 25 ms read budgets the test checks are unchanged.
+
+`view-writer.test.ts` (unit) failed once in run 51704382205: 53 of 54 imported rows were listed. During an
+import, the first refresh stops after 20 ms of thread CPU time and later ones wait for the import to end,
+so a slow runner lists part of the first page. The rest arrive when it ends. The test now fixes the thread
+CPU clock. Do the same in any test that expects a whole page mid-import.

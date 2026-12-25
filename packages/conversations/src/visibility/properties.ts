@@ -18,13 +18,12 @@ import {
   type Support,
 } from '@accomplice/properties';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
-import { messageRef } from '../identity/proof.js';
 import type { StoredMessage } from '../identity/storage.js';
 import {
   conversationPropertyInputs,
   conversationPropertyRows,
 } from '../schema/conversations.js';
-import { placeKey, ticks } from '../units/partition.js';
+import { grouped, placeKey, ticks } from '../units/partition.js';
 import type { Row } from './replay.js';
 
 export type AuthorLookup = (
@@ -44,6 +43,7 @@ export const authorKey = ({ sourceId, identifier }: RecordIdentity) =>
   `author:${JSON.stringify([sourceId, identifier])}`;
 
 const kind = 'conversation';
+const ruleVersion = 2;
 const base = { itemKind: kind, scope: 'shared', origin: 'rule' } as const;
 export const conversationRuleProperties = [
   {
@@ -76,7 +76,6 @@ export const conversationRuleProperties = [
 export const rowMaterial = (id: string) => `conversation-row:${id}`;
 export const rowItemId = (address: string) => `r-${address}`;
 const collection = (id: string) => `conversation-members:${id}`;
-const structure = (id: string) => `conversation-message-structure:${id}`;
 const ref = <T extends 'source-place' | 'participant'>(
   itemKind: T,
   itemId: string,
@@ -86,7 +85,19 @@ const references = (
 ): PublishedValue =>
   refs.size ? { state: 'set', value: [...refs.values()] } : { state: 'empty' };
 const set = (value: number): PublishedValue => ({ state: 'set', value });
-const activity = (messages: StoredMessage[]) => {
+export type RuleMessage = Pick<
+  StoredMessage,
+  | 'id'
+  | 'sourceId'
+  | 'placeId'
+  | 'timestamp'
+  | 'sourceTime'
+  | 'edited'
+  | 'deleted'
+  | 'author'
+>;
+
+const activity = (messages: RuleMessage[]) => {
   let latest = 0n;
   for (const { timestamp, deleted, edited } of messages) {
     const original = ticks(timestamp);
@@ -97,7 +108,7 @@ const activity = (messages: StoredMessage[]) => {
   return Number(latest / 1_000_000_000n);
 };
 
-export const summary = (address: string, messages: StoredMessage[]) => ({
+export const summary = (address: string, messages: RuleMessage[]) => ({
   address,
   startedAt: messages[0]!.sourceTime,
   lastActivityAt: activity(messages),
@@ -111,7 +122,10 @@ type AuthorizedProperty = (
   provenance: { origin: 'rule'; details: RuleDetails; support: Support[] };
 };
 
-function authorizedValue(value: PropertyValue): AuthorizedProperty {
+function authorizedValue(
+  value: PropertyValue,
+  privateProof: ReadonlySet<string>,
+): AuthorizedProperty {
   if (
     value.state === 'pending' ||
     value.provenance?.origin !== 'rule' ||
@@ -128,7 +142,8 @@ function authorizedValue(value: PropertyValue): AuthorizedProperty {
     support: support.filter(
       (item) =>
         !item.materialRef.startsWith('conversation-members:') &&
-        !item.materialRef.startsWith('conversation-row:'),
+        !item.materialRef.startsWith('conversation-row:') &&
+        !privateProof.has(item.materialRef),
     ),
   };
   return value.state === 'set'
@@ -152,7 +167,12 @@ export class ConversationProperties {
     });
     for (const definition of conversationRuleProperties)
       properties.defineProperty(definition);
-    this.#places = properties.registerRuleProjection(kind, 'places');
+    // Place access changes still withdraw. The owner publishes changed names
+    // independently, so an exact proof refresh with the same authorized
+    // targets needn't announce a per-conversation display change.
+    this.#places = properties.registerRuleProjection(kind, 'places', false, {
+      quietReferenceProofRefresh: true,
+    });
     this.#participants = properties.registerRuleProjection(
       kind,
       'participants',
@@ -168,36 +188,74 @@ export class ConversationProperties {
     );
   }
 
-  invalidate(tx: DatabaseTransaction, dependencies: string[]): void {
-    if (!dependencies.length) return;
-    const rows = tx.db
-      .selectDistinct({ id: conversationPropertyRows.itemId })
+  needsRefresh(db: ReadDatabase, address: string): boolean {
+    const item = { itemKind: kind, itemId: rowItemId(address) };
+    const row = db
+      .select({ dirty: conversationPropertyRows.dirty })
+      .from(conversationPropertyRows)
+      .where(eq(conversationPropertyRows.itemId, item.itemId))
+      .get();
+    return (
+      !row ||
+      row.dirty ||
+      conversationRuleProperties.some(({ name }) => {
+        const value = this.properties.readValue(db, item, name);
+        return (
+          value.state === 'pending' ||
+          value.stale ||
+          value.provenance?.origin !== 'rule' ||
+          !('ruleVersion' in value.provenance.details) ||
+          value.provenance.details.ruleVersion !== ruleVersion
+        );
+      })
+    );
+  }
+
+  affected(db: ReadDatabase, dependencies: readonly string[]): string[] {
+    if (!dependencies.length) return [];
+    return db
+      .select({ id: conversationPropertyInputs.itemId })
       .from(conversationPropertyInputs)
-      .innerJoin(
-        conversationPropertyRows,
-        eq(conversationPropertyRows.itemId, conversationPropertyInputs.itemId),
-      )
-      .where(
-        and(
-          eq(conversationPropertyRows.dirty, false),
-          inArray(conversationPropertyInputs.dependency, dependencies),
-        ),
-      )
-      .all();
-    for (const { id } of rows) {
+      .where(inArray(conversationPropertyInputs.dependency, [...dependencies]))
+      .groupBy(conversationPropertyInputs.itemId)
+      .all()
+      .map(({ id }) => id.slice(2));
+  }
+
+  withdraw(tx: DatabaseTransaction, addresses: readonly string[]): void {
+    for (const address of addresses) {
+      const id = rowItemId(address);
       tx.db
         .update(conversationPropertyRows)
         .set({ dirty: true })
-        .where(eq(conversationPropertyRows.itemId, id))
+        .where(
+          and(
+            eq(conversationPropertyRows.itemId, id),
+            eq(conversationPropertyRows.dirty, false),
+          ),
+        )
         .run();
       this.properties.materialAccessLost(tx, [collection(id)]);
     }
   }
 
+  retire(tx: DatabaseTransaction, address: string): void {
+    const id = rowItemId(address);
+    this.properties.materialAccessLost(tx, [rowMaterial(id), collection(id)]);
+    tx.db
+      .delete(conversationPropertyInputs)
+      .where(eq(conversationPropertyInputs.itemId, id))
+      .run();
+    tx.db
+      .delete(conversationPropertyRows)
+      .where(eq(conversationPropertyRows.itemId, id))
+      .run();
+  }
+
   publish(
     tx: DatabaseTransaction,
     row: Row,
-    messages: StoredMessage[],
+    messages: RuleMessage[],
     viewer: string,
     lineage: string[],
   ) {
@@ -211,7 +269,32 @@ export class ConversationProperties {
     const placeSupport = new Set<string>();
     const authors = new Map<string, ReturnType<typeof ref>>();
     const authorSupport = new Set<string>();
-    const content = new Set<string>();
+    const seenPlaces = new Set<string>();
+    const seenAuthors = new Set<string>();
+    const locations = new Map<string, string>();
+    for (const [sourceId, members] of grouped(
+      messages,
+      ({ sourceId }) => sourceId,
+    ))
+      for (const place of tx.db
+        .select({
+          sourceId: sourcePlaces.sourceId,
+          placeId: sourcePlaces.identifier,
+          id: sourcePlaces.id,
+        })
+        .from(sourcePlaces)
+        .where(
+          and(
+            eq(sourcePlaces.sourceId, sourceId),
+            inArray(sourcePlaces.identifier, [
+              ...new Set(members.map(({ placeId }) => placeId)),
+            ]),
+            eq(sourcePlaces.removed, false),
+            knownPlaceTypeWhere(),
+          ),
+        )
+        .all())
+        locations.set(placeKey(place), place.id);
     for (const message of messages) {
       const place = { sourceId: message.sourceId, identifier: message.placeId };
       const access = placeMaterial(place);
@@ -219,44 +302,30 @@ export class ConversationProperties {
       dependencies.add(message.sourceId);
       dependencies.add(message.id);
       common.add(access);
-      const structural = structure(message.id);
-      this.properties.bindSourceMaterial(
-        tx,
-        structural,
-        message.sourceId,
-        access,
-      );
-      this.properties.materialAccessGained(tx, [structural]);
-      this.properties.materialChanged(tx, structural, 1);
-      common.add(structural);
-      const location = tx.db
-        .select({ id: sourcePlaces.id })
-        .from(sourcePlaces)
-        .where(
-          and(
-            eq(sourcePlaces.sourceId, place.sourceId),
-            eq(sourcePlaces.identifier, place.identifier),
-            eq(sourcePlaces.removed, false),
-            knownPlaceTypeWhere(),
-          ),
-        )
-        .get();
-      if (location) {
-        try {
-          const evidence = this.properties.captureLastKnownMaterial(
-            tx,
-            `source-place:${location.id}`,
-          );
-          placeSupport.add(evidence.materialRef);
-          places.set(location.id, ref('source-place', location.id));
-        } catch (error) {
-          if (!(error instanceof PropertyAccessError)) throw error;
+      dependencies.add(access);
+      if (!seenPlaces.has(access)) {
+        seenPlaces.add(access);
+        const location = locations.get(placeKey(message));
+        if (location) {
+          try {
+            const evidence = this.properties.captureLastKnownMaterial(
+              tx,
+              `source-place:${location}`,
+            );
+            placeSupport.add(evidence.materialRef);
+            dependencies.add(evidence.materialRef);
+            places.set(location, ref('source-place', location));
+          } catch (error) {
+            if (!(error instanceof PropertyAccessError)) throw error;
+          }
         }
       }
       if (message.deleted) continue;
-      content.add(messageRef(message.id));
       if (!message.author) continue;
-      dependencies.add(authorKey(message.author));
+      const key = authorKey(message.author);
+      dependencies.add(key);
+      if (seenAuthors.has(key)) continue;
+      seenAuthors.add(key);
       const author = this.author(tx.db, message.author, viewer);
       if (!author) continue;
       try {
@@ -273,7 +342,10 @@ export class ConversationProperties {
       }
     }
     for (const bundle of row.explanations)
-      for (const input of bundle) dependencies.add(input.materialRef);
+      for (const input of bundle) {
+        dependencies.add(input.materialRef);
+        common.add(input.materialRef);
+      }
     const signature = createHash('sha256')
       .update(
         JSON.stringify([
@@ -303,17 +375,35 @@ export class ConversationProperties {
           set: cache,
         })
         .run();
-      tx.db
-        .delete(conversationPropertyInputs)
-        .where(eq(conversationPropertyInputs.itemId, itemId))
-        .run();
-      for (const dependency of dependencies)
+      const stored = new Set(
         tx.db
-          .insert(conversationPropertyInputs)
-          .values({ itemId, dependency })
-          .run();
+          .select({ key: conversationPropertyInputs.dependency })
+          .from(conversationPropertyInputs)
+          .where(eq(conversationPropertyInputs.itemId, itemId))
+          .all()
+          .map(({ key }) => key),
+      );
+      for (const dependency of stored)
+        if (!dependencies.has(dependency))
+          tx.db
+            .delete(conversationPropertyInputs)
+            .where(
+              and(
+                eq(conversationPropertyInputs.itemId, itemId),
+                eq(conversationPropertyInputs.dependency, dependency),
+              ),
+            )
+            .run();
+      for (const dependency of dependencies)
+        if (!stored.has(dependency))
+          tx.db
+            .insert(conversationPropertyInputs)
+            .values({ itemId, dependency })
+            .run();
       this.properties.materialAccessGained(tx, [collection(itemId)]);
-      this.properties.materialChanged(tx, collection(itemId), version);
+      // This material is the authority to use the collection, not its latest
+      // revision. Ordinary growth changes values and reverse keys, not access.
+      this.properties.materialChanged(tx, collection(itemId), 1);
     }
     common.add(collection(itemId));
     const publish = (
@@ -345,7 +435,7 @@ export class ConversationProperties {
             JSON.stringify(previous.value) === JSON.stringify(value.value))) &&
         previous.provenance?.origin === 'rule' &&
         'ruleVersion' in previous.provenance.details &&
-        previous.provenance.details.ruleVersion === 1 &&
+        previous.provenance.details.ruleVersion === ruleVersion &&
         versions(previous.provenance.support) === versions(support)
       )
         return;
@@ -353,7 +443,7 @@ export class ConversationProperties {
         base: {
           value,
           ruleId: 'conversation-visible-structure',
-          ruleVersion: 1,
+          ruleVersion,
           support,
         },
       });
@@ -364,23 +454,17 @@ export class ConversationProperties {
       'participants',
       this.#participants,
       references(authors),
-      content,
       authorSupport,
     );
     publish('startedAt', this.#startedAt, set(stats.startedAt));
-    publish(
-      'lastActivityAt',
-      this.#lastActivityAt,
-      set(stats.lastActivityAt),
-      content,
-    );
+    publish('lastActivityAt', this.#lastActivityAt, set(stats.lastActivityAt));
     publish('messageCount', this.#messageCount, set(stats.messageCount));
   }
 
-  read(db: ReadDatabase, address: string) {
+  read(db: ReadDatabase, address: string, privateProof: ReadonlySet<string>) {
     const item = { itemKind: kind, itemId: rowItemId(address) };
     const read = (name: (typeof conversationRuleProperties)[number]['name']) =>
-      authorizedValue(this.properties.readValue(db, item, name));
+      authorizedValue(this.properties.readValue(db, item, name), privateProof);
     return {
       places: read('places'),
       participants: read('participants'),

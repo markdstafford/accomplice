@@ -114,6 +114,10 @@ export function App({
     connection.state.get,
   );
   const access = useSyncExternalStore(view.access.subscribe, view.access.get);
+  const databaseEpoch = useSyncExternalStore(
+    view.databaseEpoch.subscribe,
+    view.databaseEpoch.get,
+  );
   const triageActive = useRef(false);
   const rendered = useLiveView(view, state.phase === 'ready' && state.healthy);
   const directory = useQuery(
@@ -499,6 +503,7 @@ export function App({
           inert={settingsActive || firstRun}
         >
           <MacShell
+            key={databaseEpoch}
             connection={state}
             attention={connection.attention}
             access={access}

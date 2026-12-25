@@ -32,7 +32,7 @@ material epochs, owns withdrawals and search, and emits `property.changed`.
 
 All five rules are shared and non-correctable. The owner uses a viewer-row item key
 so one viewer's permitted inputs cannot overwrite another's. The rule
-`conversation-visible-structure` version 1 publishes these values:
+`conversation-visible-structure` version 2 publishes these values:
 
 | Name | Kind | Origin | Scope | Inputs |
 | --- | --- | --- | --- | --- |
@@ -42,9 +42,10 @@ so one viewer's permitted inputs cannot overwrite another's. The rule
 | `lastActivityAt` | Date | Rule | Shared | Latest visible original or accepted edit time; tombstones use original time |
 | `messageCount` | Number | Rule | Shared | Distinct visible members, including readable structural tombstones |
 
-Properties stores the collection evidence with the source and target evidence. The wire
-response carries readable evidence, not the collection cache's internal epochs,
-value version, or recomputation time.
+Properties stores compact row, collection, distinct place/author/target and active
+join support. The formation reverse keys route exact member losses before commit.
+The wire response carries readable evidence, not internal row/collection epochs,
+non-disclosed witness refs, value versions, or recomputation time.
 
 Generated slots are also shared and non-correctable, with model origin and the same
 viewer-row key. Their results may remain stale only while all recorded support is

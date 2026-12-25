@@ -1,5 +1,6 @@
 import {
   previewContentChange,
+  previewItemPurge,
   readViewReadFence,
   trackPreviewContentChanges,
 } from '@accomplice/store';
@@ -490,6 +491,84 @@ test('source gate renewals are quiet unless the prior window no longer covers th
   renew(wall - 25_000, 0, 1);
   renew(wall - 10_000, 15_000, 1); // sampled in time, written after wall expiry
 });
+
+test.each(['edit', 'tombstone', 'repair'] as const)(
+  'covered %s purges in the first settled item batch, even with a later append',
+  (change) => {
+    referenceFixture(db);
+    db.transaction((tx) =>
+      addMessage(tx, 0, change === 'repair' ? null : 'old'),
+    );
+    trackPreviewContentChanges(db, viewIds, previewItemCoverage);
+    db.changeLog.registerKind('fixture.item-changed', {});
+    const cover = (tx: DatabaseTransaction) =>
+      tx.recordChange({
+        kind: 'fixture.item-changed',
+        subjectKind: 'conversation',
+        subjectId: itemId,
+        data: {},
+      });
+    const views = new Set(['local-all']);
+    const after = db.changeLog.head();
+    db.transaction((tx) => {
+      if (change === 'edit')
+        tx.db.run(sql`UPDATE source_message_bodies SET markdown = 'new'`);
+      else if (change === 'tombstone') {
+        tx.db.run(
+          sql`UPDATE source_messages SET deleted = 1 WHERE id = 'message-0'`,
+        );
+        tx.db.run(
+          sql`DELETE FROM source_message_bodies WHERE message_id = 'message-0'`,
+        );
+      } else
+        tx.db.run(
+          sql`INSERT INTO source_message_bodies VALUES ('message-0', 'repaired', '{}')`,
+        );
+      cover(tx);
+    });
+    const marked = db.changeLog
+      .readAfter(after, 100)
+      .filter(({ kind }) => kind === previewItemPurge);
+    expect(marked).toHaveLength(1);
+    db.transaction((tx) => {
+      addMessage(tx, 1, 'additive');
+      cover(tx);
+    });
+    db.readCommitted((scope) => {
+      const { databaseId } = scope.get<{ databaseId: string }>(
+        sql`SELECT database_id AS databaseId FROM meta`,
+      )!;
+      const stalled = new LiveProviders([
+        { ...attentionLive, ready: () => false },
+      ]);
+      expect(
+        renderBatch(
+          scope,
+          stalled,
+          views,
+          { databaseId, position: after },
+          false,
+          100,
+          () => {},
+        ),
+      ).toEqual({ head: after, frames: 0, data: '' });
+    });
+    expect(read(after, { views, initial: false }).events).toEqual([
+      {
+        type: 'preview-invalidated',
+        itemRef: { kind: 'conversation', id: itemId },
+        position: after + 1,
+        purge: true,
+      },
+      {
+        type: 'preview-invalidated',
+        itemRef: { kind: 'conversation', id: itemId },
+        position: after + 3,
+      },
+      { type: 'caught-up', marker: expect.any(String), position: after + 3 },
+    ]);
+  },
+);
 
 test('paired bodies only notify for uncovered former or current conversation rows', () => {
   referenceFixture(db);

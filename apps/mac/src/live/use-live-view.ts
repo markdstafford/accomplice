@@ -43,6 +43,7 @@ export type ViewPresentation =
       marker?: ViewMarker;
       previewContentAt?: number;
       previewHeld?: boolean;
+      previewPurges?: ViewState['previewPurges'];
     });
 
 export type ReadPreviewAccess = (key: string) =>
@@ -88,6 +89,10 @@ export function useLiveView(
     engine.subscribeCache,
     engine.getPreviewHeld,
   );
+  const previewPurges = useSyncExternalStore(
+    engine.subscribeCache,
+    engine.getPreviewPurges,
+  );
   return useMemo(() => {
     if (!healthy) return { status: 'held' };
     if (view.status !== 'live') return view;
@@ -99,6 +104,7 @@ export function useLiveView(
           ...(marker ? { marker } : {}),
           ...(previewContentAt !== undefined && { previewContentAt }),
           ...(previewHeld && { previewHeld }),
+          ...(previewPurges && { previewPurges }),
         }
       : { status: 'held' };
   }, [
@@ -109,12 +115,14 @@ export function useLiveView(
     marker,
     previewContentAt,
     previewHeld,
+    previewPurges,
   ]);
 }
 
 /** One session/view per engine. SDK callbacks are fenced by an individual follow token. */
 export class LiveView {
   readonly access = new State<ReadonlyMap<string, number>>(new Map());
+  readonly databaseEpoch = new State(0);
   readonly presentation = new State<ViewStatus>({ status: 'held' });
   #key: readonly unknown[] | undefined;
   #session: number | undefined;
@@ -165,6 +173,8 @@ export class LiveView {
       view.status !== 'live' ||
       !state ||
       state.previewHeld ||
+      (state.previewPurges?.get(key) ?? -1) >
+        (state.committed.invalidations?.get(key) ?? -1) ||
       this.#session === undefined
     )
       return;
@@ -260,7 +270,13 @@ export class LiveView {
             live = false;
             reconciled = false;
             this.#hold();
-            if (state.status === 'snapshot-required') this.#remove();
+            if (state.status === 'snapshot-required') {
+              this.#remove();
+              if (state.reason === 'unknown-database') {
+                this.access.set(new Map());
+                this.databaseEpoch.set(this.databaseEpoch.get() + 1);
+              }
+            }
             if (state.status === 'reconciling' && state.replacementSnapshot)
               this.#snapshot(state.replacementSnapshot);
             if (lost || wasLive) lifecycle.lost();
@@ -334,6 +350,7 @@ export class LiveView {
 
   getPreviewContentAt = () => this.#get()?.previewContentAt;
   getPreviewHeld = () => this.#get()?.previewHeld;
+  getPreviewPurges = () => this.#get()?.previewPurges;
 
   pause() {
     const token = this.#subscription;

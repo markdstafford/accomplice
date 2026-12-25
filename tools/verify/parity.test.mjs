@@ -96,7 +96,7 @@ function checkWorkflow({ jobs }) {
   assert.equal(jobs.common.steps.length, 1);
   assert.deepEqual(jobs.integration.strategy, {
     'fail-fast': false,
-    matrix: { shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'] },
+    matrix: { shard: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8'] },
   });
   assert.equal(
     jobs.integration.env.VERIFY_INTEGRATION_SHARD,

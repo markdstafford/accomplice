@@ -137,6 +137,7 @@ export const streamEvent = z.discriminatedUnion('type', [
     type: z.literal('preview-invalidated'),
     itemRef,
     retired: z.literal(true).optional(),
+    purge: z.literal(true).optional(),
   }),
 ]);
 

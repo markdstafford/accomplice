@@ -4,7 +4,7 @@ status: accepted
 superseded_by: null
 ---
 # Integration shard durations
-**Decision:** Run six hosted integration shards and plan them from per-file hosted durations recorded in
+**Decision:** Run eight hosted integration shards and plan them from per-file hosted durations recorded in
 `tools/verify/integration-durations.json` (largest file first onto the lightest shard, keeping the
 Browse scale separations), and refresh that record from the nightly run's timing artifacts with
 `node tools/verify/timings.mjs --write <run-id>...`.
@@ -23,6 +23,10 @@ Browse scale separations), and refresh that record from the nightly run's timing
   files keep normal speed. Sharing a shard pushed it to 613 s twice in five runs on `d0bf3a1`
   (PR run 50527354234), so with four or more shards `solo` gives it a shard alone. On the Mac's two
   shards it packs normally, since running it alone would leave every other file on one shard.
+  Superseded 2026-12-24: the case is now about half as long, so `solo` is gone and it packs normally
+  everywhere (see [CI timings](../wiki/ci-timings.md)).
+- Eight shards since 2026-12-24 (#221). With six balanced at 329 s, a slow runner still took one to
+  558 s. Integration is due to leave the Mac, so CI's slowest shard sets the wait.
 - Every Nx project runs its own Vitest process with the same shard index, so `shardFor` plans all
   recorded files across projects together and returns each project's share. Per-project plans
   put every package's files on the same low shard numbers: in PR run 50532748879 they added

@@ -179,6 +179,32 @@ test('anchored placements stage until acknowledged and opened rows are distingui
   ).toBe(5);
 });
 
+test('distinct moves reorder admitted occurrences without replacing their groups', () => {
+  const groups = [
+    { id: 'g-both', label: 'Both', count: 2, items: [a.itemRef, b.itemRef] },
+    { id: 'g-alpha', label: 'Alpha', count: 1, items: [a.itemRef] },
+  ];
+  const state = installViewSnapshot({
+    viewId,
+    items: [a, b],
+    count: 2,
+    groups,
+    marker: marker.parse('prior'),
+  });
+  const moved = applyViewEvent(state, {
+    type: 'view-moved',
+    viewId,
+    itemRef: b.itemRef,
+    position: 7,
+    after: null,
+  });
+  expect(moved.committed.groups).toEqual(groups);
+  expect(commitViewBatch(moved, caught).committed.groups).toEqual([
+    { ...groups[0], items: [b.itemRef, a.itemRef] },
+    groups[1],
+  ]);
+});
+
 test('withdrawal immediately purges staged and confirmed rows and blocks older events after a replay retry', () => {
   const withdrawal = {
     type: 'withdrawn' as const,

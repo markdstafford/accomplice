@@ -416,25 +416,27 @@ export class ConnectionController {
             }),
           }
         : undefined;
-    this.#attention =
-      this.#session &&
-      new AttentionActions(
-        this.#session,
-        this.view.access,
-        (viewId, generation) => {
-          const active = this.view.presentation.get();
-          return (
-            this.state.get().healthy &&
-            active.status === 'live' &&
-            active.viewId === viewId &&
-            active.generation === generation
-          );
-        },
-        () => {
-          this.view.resetProjection();
-          this.retry();
-        },
-      );
+    this.#attention = this.#session && this.#attentionFor(this.#session);
+  }
+
+  #attentionFor(session: Session) {
+    return new AttentionActions(
+      session,
+      this.view.access,
+      (viewId, generation) => {
+        const active = this.view.presentation.get();
+        return (
+          this.state.get().healthy &&
+          active.status === 'live' &&
+          active.viewId === viewId &&
+          active.generation === generation
+        );
+      },
+      () => {
+        this.view.resetProjection();
+        this.retry();
+      },
+    );
   }
 
   async #readInfo(attempt: Attempt) {
@@ -641,6 +643,10 @@ export class ConnectionController {
 
   #resnapshot(value: SnapshotRequiredReason) {
     const reason = snapshotRequiredReason.safeParse(value);
+    if (reason.success && reason.data === 'unknown-database') {
+      this.#attention?.dispose();
+      this.#attention = this.#session && this.#attentionFor(this.#session);
+    }
     if (!reason.success || this.#resnapshots.has(reason.data)) return;
     this.#resnapshots.add(reason.data);
     this.log({ code: 'resnapshot', reason: reason.data });

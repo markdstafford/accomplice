@@ -16259,6 +16259,10 @@
               "retired": {
                 "type": "boolean",
                 "const": true
+              },
+              "purge": {
+                "type": "boolean",
+                "const": true
               }
             },
             "required": [

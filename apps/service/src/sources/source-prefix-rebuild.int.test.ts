@@ -295,7 +295,12 @@ async function fixture() {
       messages: [
         {
           ...seeded.witness,
-          sourceVersion: { kind: 'edited', edited: '1765000000.000001' },
+          // Retire the join witness without moving its own conversation
+          // across the separate Catch up date filter.
+          sourceVersion: {
+            kind: 'edited',
+            edited: ((seeded.witness.sourceTime + 7_000) / 1000).toFixed(6),
+          },
           markup: { ...seeded.witness.markup!, text: 'Edited synthetic proof' },
         },
       ],
@@ -555,6 +560,17 @@ async function measureUngatedRebuild(
 ) {
   const initial = await Promise.all(paths.map((path) => read(f.service, path)));
   await f.trigger();
+  // The edit dirties the existing row's proof before the prefix rebuild
+  // publishes. Sample the rebuild's handoff, not that independent edit.
+  await waitFor(
+    () =>
+      f.reader.readCommitted(
+        (db) =>
+          viewSettled(db, viewOwner) &&
+          currentConversationPublication(db) === f.startState.published,
+      ) || undefined,
+    settle('witness edit reconciled before terminal prefix publication'),
+  );
   // Poll independently, through terminal publication and ordinary settlement.
   const windows = (
     await Promise.all(

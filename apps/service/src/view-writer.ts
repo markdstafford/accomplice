@@ -2,13 +2,15 @@ import { previewItemCoverage } from './attention-live.js';
 import {
   trackPreviewContentChanges,
   type ApplicationDatabase,
+  type DatabaseTransaction,
 } from '@accomplice/store';
 import type { Jobs } from '@accomplice/jobs';
 import {
-  conversationRuleProperties,
   currentConversationPublication,
   type Conversations,
 } from '@accomplice/conversations';
+import type { ItemRef } from '@accomplice/properties';
+import type { Participants } from '@accomplice/participants';
 import type { CommonRecords } from '@accomplice/sources';
 import {
   ViewProjectionWriter,
@@ -20,22 +22,25 @@ import {
   viewIds,
 } from '@accomplice/views';
 import {
+  authorizedReferenceName,
   conversationViewReads,
   liveCatalog,
   viewTimeZone,
   visibleConversationRefs,
 } from './view-reads.js';
 
-const groupRules = new Set<string>(
-  conversationRuleProperties.map(({ name }) => name),
-);
-
 export function attachConversationViews(
   db: ApplicationDatabase,
   jobs: Jobs,
   formation: Conversations,
   records: CommonRecords,
-  holdReconcile?: () => string | undefined,
+  {
+    holdReconcile,
+    participants,
+  }: {
+    holdReconcile?: () => string | undefined;
+    participants?: Participants;
+  } = {},
 ) {
   const writer = new ViewProjectionWriter(db, jobs, {
     catalog: liveCatalog,
@@ -44,19 +49,33 @@ export function attachConversationViews(
     zone: viewTimeZone,
     publicationPosition: currentConversationPublication,
     ...(holdReconcile && { holdReconcile }),
-    prepareGroups(tx, property, refs, reads) {
-      if (!groupRules.has(property)) return false;
-      let refreshed = false;
-      for (const ref of refs) {
-        const value = reads.read(ref).value(property);
-        if ((value.state === 'pending' || value.stale) && reads.visible(ref))
-          refreshed =
-            formation.materializeViewRules(tx, ref.itemId.slice(2)) ||
-            refreshed;
-      }
-      return refreshed;
-    },
   });
+  // Capture once per target before its first write and compare at commit.
+  // Neither the former nor the current label is an input to the change log.
+  const names = new WeakMap<
+    DatabaseTransaction,
+    Map<string, { target: ItemRef; before: string | undefined }>
+  >();
+  const beforeHeadingWrite =
+    (itemKind: 'source-place' | 'participant') =>
+    (tx: DatabaseTransaction, itemId: string) => {
+      const target = { itemKind, itemId };
+      const key = itemKind + ':' + itemId;
+      const captured = names.get(tx) ?? new Map();
+      names.set(tx, captured);
+      if (!captured.has(key))
+        captured.set(key, {
+          target,
+          before: authorizedReferenceName(tx.db, target),
+        });
+    };
+  db.finalizeChanges((tx) => {
+    for (const { target, before } of names.get(tx)?.values() ?? [])
+      if (before !== authorizedReferenceName(tx.db, target))
+        writer.referenceHeadingChanged(tx, target);
+  });
+  records.beforePlaceHeadingWrite(beforeHeadingWrite('source-place'));
+  participants?.beforeNameWrite(beforeHeadingWrite('participant'));
   db.changeLog.onRecord((tx, change) => {
     if (
       change.kind === topologyChange ||
@@ -72,8 +91,12 @@ export function attachConversationViews(
         'topic',
         change.withdrawal || change.kind === 'topic.access.changed',
       );
-    if (change.subjectKind === 'participant')
-      writer.referenceChanged(tx, 'participant', change.withdrawal);
+    if (
+      change.subjectKind === 'participant' &&
+      change.withdrawal &&
+      (change.kind !== 'property.changed' || change.data.name === 'name')
+    )
+      writer.referenceChanged(tx, 'participant', true);
     if (
       change.subjectKind === 'conversation' &&
       change.subjectId === 'attention-policy' &&
@@ -94,13 +117,8 @@ export function attachConversationViews(
     }
   });
   records.onProjectionChange((tx, change) => {
-    if (change.kind === 'place' || change.kind === 'place-access')
-      writer.referenceChanged(
-        tx,
-        'source-place',
-        change.kind === 'place-access' && !change.visible,
-      );
     if (
+      (change.kind === 'place' && change.change === 'deleted') ||
       (change.kind === 'place-access' && !change.visible) ||
       (change.kind === 'account-access' && !change.visible)
     )
@@ -168,7 +186,11 @@ export function attachConversationViews(
           destinations: group.destinations,
         });
       for (const address of new Set([
-        ...changes.changed,
+        // Pure place metadata affects headings and preview references, not
+        // row placement. Any actual rule/row change still comes from its owner.
+        ...[...changes.changed].filter(
+          (address) => !changes.placeMetadataOnly?.has(address),
+        ),
         ...changes.retired,
         ...changes.reshaped,
       ])) {

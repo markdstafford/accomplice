@@ -7,6 +7,7 @@ import {
   rmSync,
   symlinkSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -69,10 +70,12 @@ export function imageFilename(signing) {
     : 'Accomplice.dmg';
 }
 
+export function imageTempDirectory(env = process.env) {
+  return env.ACCOMPLICE_IMAGE_TEMP ?? env.RUNNER_TEMP ?? tmpdir();
+}
+
 export function mountedImage(image, use) {
-  const temporary =
-    process.env.ACCOMPLICE_IMAGE_TEMP ?? process.env.RUNNER_TEMP ?? tmpdir();
-  const mount = mkdtempSync(join(temporary, 'accomplice-image-'));
+  const mount = mkdtempSync(join(imageTempDirectory(), 'accomplice-image-'));
   let attached = false;
   try {
     run(

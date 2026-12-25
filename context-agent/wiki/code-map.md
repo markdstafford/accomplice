@@ -277,7 +277,9 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `service:bundle`, with the sibling sqlite-vec loadable and llama release metadata
   required by the relocated loaders. `tools/mac/native-payload.mjs` audits symlinks, Mach-O minimums
   and loader bindings. `tools/mac/package.mjs` builds and signs the Tauri `installed`
-  feature for `mac:package` and verifies the finished DMG. CI runs
+  feature for `mac:package` and verifies the finished DMG. Its image mount
+  uses `ACCOMPLICE_IMAGE_TEMP`, then `RUNNER_TEMP`, then the OS temp directory;
+  `signing.test.mjs` checks this choice without mounting or signing. CI runs
   `tools/mac/ci-package.sh` and `smoke-service.mjs` against the relocated app.
   `installed-launch.mjs` parses the source and shipped plist and only substitutes the
   fixture target. `helper-continuity.mjs` validates earlier bundles, reuses a signed

@@ -1844,8 +1844,8 @@ test('one Conversation decision removes both authorized reference occurrences an
   const [row] = original.rows;
   expect(w.property(row!.itemRef.id.slice(2), 'places').state).toBe('set');
   expect(original.groups).toMatchObject([
-    { label: 'Docs', count: 1, items: [row!.itemRef] },
-    { label: 'Launch', count: 1, items: [row!.itemRef] },
+    { label: '#Docs', count: 1, items: [row!.itemRef] },
+    { label: '#Launch', count: 1, items: [row!.itemRef] },
   ]);
   expect(original.entry?.counts.total).toBe(1);
   const head = w.db.read(readLogHead);

@@ -349,7 +349,7 @@ async function run(path, expected, kind) {
       );
       assert.equal(data.title, members[0].text);
       const place = kind === 'preview-a' ? 'CA' : 'CB';
-      assert.equal(data.place, 'Synthetic ' + place);
+      assert.equal(data.place, '#Synthetic ' + place);
       assert.deepEqual(data.pins, [{ property: 'state', state: 'pending' }]);
       assert.equal(data.asks, null);
       assert.equal(data.attention, null);

@@ -1337,7 +1337,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   rows (including reconstructed cohorts), and authorized topic assignments.
   `conversation-presentation.ts` batches proved lead identities and normalized prefixes;
   `display-names.ts` owns exact-account, admitted place, and source-local group handle
-  matching. `packages/markdown/src/excerpt.ts` owns grapheme-safe title and Summary cuts;
+  matching. The prefix-rebuild, Conversation decision, and Browse scale fixtures
+  expect exactly one `#` on admitted Slack channel labels, including private channels.
+  Revocation assertions still search for the bare name so either spelling would fail.
+  `packages/markdown/src/excerpt.ts` owns grapheme-safe title and Summary cuts;
   each shortcode is a separate atomic token even when adjacent to prose or another shortcode.
   Compact wording shares the reference/destination walk without Markdown serialization.
   The same read-attempt name cache serves preview headings, pins and the timeline.

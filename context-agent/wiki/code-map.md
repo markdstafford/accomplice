@@ -515,7 +515,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `tools/verify/reingestion-switch.test.mjs`), the counts report, the depth setter, and a rehearsal
   that boots the built service on made-up Slack in its own folder. `show-app.mjs` serves the real
   Mac interface in a browser for that rehearsal. The steps are in
-  [clean reingestion](clean-reingestion.md). `set-depth.mjs` uses a read-only
+  [clean reingestion](clean-reingestion.md). `installed.sh` installs, updates and goes back for the
+  signed app, and `spare-account.sh` tries it in a spare macOS account; both are tested in
+  `tools/verify/reingestion-installed.test.mjs`, and the steps are in
+  [set up the installed app](installed-setup.md). `set-depth.mjs` uses a read-only
   precheck and verified namespace readback; `service.mjs` adds a fixed authenticated
   installed mode through `tools/mac/read-installed-bearer.mjs`.
 

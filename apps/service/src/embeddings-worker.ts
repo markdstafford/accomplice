@@ -61,6 +61,8 @@ export function composeEmbeddings(
     log,
     ...(published && { published }),
     download: () => local.download,
+    checkPublished: (tx, job) => aiJobs.finishSearch(tx, job),
+    checkExhausted: (tx, key, job) => aiJobs.searchExhausted(tx, key, job),
     checkSupport: (db, edge) => {
       const proof = {
         materialRef: edge.kind + ':' + edge.id,
@@ -71,14 +73,25 @@ export function composeEmbeddings(
         ? materialSnapshotAccessible(db, [proof], { lastKnown: true })
         : materialEvidenceCurrent(db, proof);
     },
-    compute: async (ctx, revision, text, guards, payload) => {
+    compute: async (ctx, revision, text, guards, payload, support) => {
+      const statusEvidence = support.map((edge) => ({
+        materialRef: edge.kind + ':' + edge.id,
+        observedVersion: edge.version,
+        accessEpoch: edge.accessEpoch,
+      }));
       if (revision.target.kind === 'remote') {
         // The broker reserves one owning claim and credential generation per
         // call. The spec permits singleton remote calls; local claims batch.
-        const outcome = await aiJobs.embed(ctx, [text], guards, payload, {
-          spaceId: payload.spaceId,
-          revisionId: revision.id,
-        });
+        const outcome = await aiJobs.embed(
+          ctx,
+          [text],
+          { ...guards, statusEvidence },
+          payload,
+          {
+            spaceId: payload.spaceId,
+            revisionId: revision.id,
+          },
+        );
         if (outcome.kind !== 'result') return outcome;
         if (outcome.provenance.revisionId !== revision.id || !outcome.value[0])
           throw new Error('Unexpected embedding revision or count');
@@ -125,6 +138,13 @@ export function composeEmbeddings(
                   Date.now(),
                 );
                 startCall(tx.db, call, Date.now());
+                aiJobs.noteLocalSearch(
+                  tx,
+                  ctx.job,
+                  revision.id,
+                  guards.inputFingerprint ?? '',
+                  statusEvidence,
+                );
                 db.afterCommit(tx, () => {
                   started = true;
                 });

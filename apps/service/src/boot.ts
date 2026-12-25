@@ -311,7 +311,14 @@ export async function boot(
             ...(injected.jobFixture ? { jobFixture: injected.jobFixture } : {}),
           },
           workerLost,
-          (event) => app?.log.info({ stage: 'jobs', ...event }, 'job worker'),
+          (event) => {
+            app?.log.info({ stage: 'jobs', ...event }, 'job worker');
+            if (
+              event.event === 'worker' &&
+              event.outcome === 'team-session-wait'
+            )
+              void ai?.recoverSubscription(accessSecret).catch(() => {});
+          },
           {
             wake: () => live?.wake(),
             writerWait: (ms) =>

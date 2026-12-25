@@ -493,6 +493,19 @@ export class OutcomeGrouping {
         this.#enqueue(tx, row.operands);
   }
 
+  rebindInterrupted(tx: DatabaseTransaction, key: string) {
+    const row = this.#work(tx.db, key);
+    if (
+      !row ||
+      row.operands.kind === 'similarity' ||
+      keyOf(row.operands) !== key
+    )
+      return;
+    // The handler recaptures the current pair/window and proves its generation
+    // before AI may consume the saved slot.
+    return this.#enqueue(tx, row.operands, false);
+  }
+
   #work(db: ReadDatabase, key: string) {
     return db
       .select()
@@ -573,7 +586,12 @@ export class OutcomeGrouping {
               .run();
         }
       }
-      this.jobs.enqueue(tx, { type: judgeJob, key, payload: o, priority });
+      return this.jobs.enqueue(tx, {
+        type: judgeJob,
+        key,
+        payload: o,
+        priority,
+      });
     }
   }
 
@@ -1698,7 +1716,11 @@ export class OutcomeGrouping {
       ctx,
       prompt.input,
       pairDecision,
-      { ...guards, inputFingerprint: snapshot.revision },
+      {
+        ...guards,
+        inputFingerprint: snapshot.revision,
+        statusEvidence: snapshot.materials,
+      },
       o,
       (value) => validatePair(value, prompt.left, prompt.right),
       'grouping-pair',
@@ -2136,7 +2158,7 @@ export class OutcomeGrouping {
       ctx,
       input.prompt,
       splitDecision,
-      { ...guards, inputFingerprint: revision },
+      { ...guards, inputFingerprint: revision, statusEvidence: manifest },
       o,
       (value) => validateSplit(value, ids, input.citeable),
       'grouping-split',
@@ -2481,7 +2503,7 @@ export class OutcomeGrouping {
       ctx,
       prompt,
       splitDecision,
-      { ...guards, inputFingerprint: revision },
+      { ...guards, inputFingerprint: revision, statusEvidence: manifest },
       o,
       exact,
       'grouping-cut-recheck',

@@ -10,9 +10,9 @@ import {
   type Recipe,
   type Tokens,
 } from '@accomplice/ai';
-import { modelInputWait } from '@accomplice/jobs';
 import type { CallResult, DispatchIdentity, Inference } from './ai-jobs.js';
 import type { DispatchDatabase } from './ai-broker.js';
+import { claudeAnswerCutoff } from './claude-deadline.js';
 import {
   validateClaudeRejection,
   type AppendClaudeRejection,
@@ -69,7 +69,18 @@ export interface ClaudeRuntime {
     recipe: Recipe,
     limit: number,
   ): Promise<ClaudeSeat | null>;
+  inspectSession?(): Promise<ClaudeSessionResult<RuntimeCheck>>;
+  prepareSession?(
+    ...args: Parameters<ClaudeRuntime['prepare']>
+  ): Promise<ClaudeSessionResult<ClaudeSeat>>;
 }
+
+export type ClaudeSessionResult<T> =
+  | { kind: 'matching'; value: T }
+  | { kind: 'incompatible' }
+  | { kind: 'unavailable' };
+
+const unavailable = { kind: 'unavailable' } as const;
 
 export function installedClaude(
   home: string,
@@ -82,9 +93,25 @@ export function installedClaude(
   async function open(
     signal: AbortSignal,
     expected?: Expected,
-  ): Promise<ClaudeSeat | null> {
-    if (boundary)
-      return checkedClaudeSession(home, tempParent, signal, expected, boundary);
+  ): Promise<ClaudeSessionResult<ClaudeSeat>> {
+    if (boundary) {
+      let incompatible = false;
+      const seat = await checkedClaudeSession(
+        home,
+        tempParent,
+        signal,
+        expected,
+        boundary,
+        () => {
+          incompatible = true;
+        },
+      );
+      return seat
+        ? { kind: 'matching', value: seat }
+        : incompatible
+          ? { kind: 'incompatible' }
+          : unavailable;
+    }
     const cwd = await mkdtemp(join(tempParent, 'accomplice-claude-control-'));
     const child = fork(
       fileURLToPath(new URL('./claude-inspect.js', import.meta.url)),
@@ -138,19 +165,26 @@ export function installedClaude(
       });
     }
     try {
-      const prepared = await exchange<{
-        observation: RuntimeCheck;
-        model: string;
-      }>(
+      const prepared = await exchange<
+        | {
+            observation: RuntimeCheck;
+            model: string;
+          }
+        | { kind: 'incompatible' }
+      >(
         { action: 'prepare', ...(expected && { expected }) },
         AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
       );
       if (!prepared) {
         close();
-        return null;
+        return unavailable;
+      }
+      if ('kind' in prepared) {
+        close();
+        return { kind: 'incompatible' };
       }
       let submitted = false;
-      return {
+      const seat: ClaudeSeat = {
         ...prepared,
         async countInput(input) {
           return framedTokensUpperBound(input.prompt);
@@ -158,6 +192,7 @@ export function installedClaude(
         async submit(input, active, expiresAt = Infinity) {
           if (submitted || closed || active.aborted || expiresAt <= Date.now())
             return { kind: 'pre-send' };
+          const answerBy = claudeAnswerCutoff(expiresAt);
           submitted = true;
           try {
             return (
@@ -165,9 +200,12 @@ export function installedClaude(
                 {
                   action: 'submit',
                   input,
-                  expiresAt: Number.isFinite(expiresAt) ? expiresAt : null,
+                  expiresAt: answerBy,
                 },
-                AbortSignal.any([active, AbortSignal.timeout(181_000)]),
+                AbortSignal.any([
+                  active,
+                  AbortSignal.timeout(Math.max(0, answerBy - Date.now())),
+                ]),
               )) ?? { kind: 'ambiguous' }
             );
           } finally {
@@ -176,22 +214,40 @@ export function installedClaude(
         },
         close,
       };
+      return { kind: 'matching', value: seat };
     } catch {
       close();
-      return null;
+      return unavailable;
     }
   }
+  const inspectSession = async (): Promise<
+    ClaudeSessionResult<RuntimeCheck>
+  > => {
+    const prepared = await open(new AbortController().signal);
+    if (prepared.kind !== 'matching') return prepared;
+    const seat = prepared.value;
+    try {
+      return { kind: 'matching', value: seat.observation };
+    } finally {
+      seat.close();
+    }
+  };
+  const prepareSession = (
+    binding: Binding,
+    signal: AbortSignal,
+    recipe: Recipe,
+    limit: number,
+  ) => open(signal, { binding, recipe, limit });
   return {
+    inspectSession,
+    prepareSession,
     async inspect() {
-      const seat = await open(new AbortController().signal);
-      try {
-        return seat?.observation ?? null;
-      } finally {
-        seat?.close();
-      }
+      const result = await inspectSession();
+      return result.kind === 'matching' ? result.value : null;
     },
-    prepare(binding, signal, recipe, limit) {
-      return open(signal, { binding, recipe, limit });
+    async prepare(...args) {
+      const result = await prepareSession(...args);
+      return result.kind === 'matching' ? result.value : null;
     },
   };
 }
@@ -289,7 +345,7 @@ export class ClaudeHandoff {
         Extract<CallResult, { status: 'failure' }>['subscriptionFailure']
       >,
     ): CallResult => {
-      if (subscriptionFailure !== 'withdrawn-before-send') {
+      if (subscriptionFailure === 'identity-or-billing') {
         this.#closedGeneration = Math.max(
           this.#closedGeneration,
           check.generation,
@@ -304,9 +360,16 @@ export class ClaudeHandoff {
         finishedAtMs: Date.now(),
       };
     };
-    const seat = await runtime
-      .prepare(check.binding, signal, check.recipe, limit)
-      .catch(() => null);
+    const args = [check.binding, signal, check.recipe, limit] as const;
+    const prepared = await (
+      runtime.prepareSession?.(...args) ??
+      runtime
+        .prepare(...args)
+        .then((seat): ClaudeSessionResult<ClaudeSeat> =>
+          seat ? { kind: 'matching', value: seat } : unavailable,
+        )
+    ).catch(() => unavailable);
+    const seat = prepared.kind === 'matching' ? prepared.value : null;
     const close = () => {
       try {
         seat?.close();
@@ -318,7 +381,10 @@ export class ClaudeHandoff {
       close();
       return { status: 'stopped' };
     }
-    if (!seat) return failed('pre-send');
+    if (!seat)
+      return failed(
+        prepared.kind === 'incompatible' ? 'identity-or-billing' : 'pre-send',
+      );
     const abort = new AbortController();
     const abortSignal = AbortSignal.any([signal, abort.signal]);
     let expiryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -328,19 +394,10 @@ export class ClaudeHandoff {
         !sameRuntime(check.binding, seat.observation) ||
         JSON.stringify(seat.observation) !== JSON.stringify(check.check)
       )
-        return failed('pre-send');
+        return failed('identity-or-billing');
       const size = await seat.countInput(input).catch(() => NaN);
-      if (
-        !Number.isSafeInteger(size) ||
-        size < 1 ||
-        size + limit > capability.context
-      )
-        return request.basis
-          ? {
-              status: 'blocked',
-              reason: modelInputWait(request.basis.logicalKey),
-            }
-          : stopped;
+      if (!Number.isSafeInteger(size) || size < 1) return failed('pre-send');
+      if (size + limit > capability.context) return failed('input-too-long');
       const handed = await this.serialize(async () => {
         if (abortSignal.aborted)
           return { stop: { status: 'stopped' } as CallResult };
@@ -370,10 +427,12 @@ export class ClaudeHandoff {
             admission.subscriptionExpiresAt <= Date.now())
         )
           return { stop: failed('withdrawn-before-send') };
-        const expiry = admission.subscriptionExpiresAt ?? Infinity;
-        const remaining = expiry - Date.now();
-        if (remaining <= 180_000)
-          expiryTimer = setTimeout(() => abort.abort(), remaining);
+        const permitExpiry = admission.subscriptionExpiresAt ?? Infinity;
+        const expiry = claudeAnswerCutoff(permitExpiry);
+        expiryTimer = setTimeout(
+          () => abort.abort(),
+          Math.max(0, expiry - Date.now()),
+        );
         this.#active.set(abort, {
           generation: check.generation,
           task: request.task,
@@ -383,6 +442,7 @@ export class ClaudeHandoff {
         try {
           return {
             expiry,
+            answerLimited: expiry < permitExpiry,
             completion: seat
               .submit(input, abortSignal, expiry)
               .catch((): ClaudeCompletion => ({ kind: 'ambiguous' })),
@@ -395,13 +455,29 @@ export class ClaudeHandoff {
       const result = await handed.completion!;
       if (!result || typeof result !== 'object') return failed('ambiguous');
       if (
+        Date.now() >= handed.expiry! &&
+        result.kind !== 'pre-send' &&
+        result.kind !== 'identity-or-billing' &&
+        result.kind !== 'quota'
+      ) {
+        return {
+          ...failed(handed.answerLimited ? 'timeout' : 'ambiguous'),
+          teamHandoff:
+            'handedOff' in result && result.handedOff === false
+              ? 'not-sent'
+              : result.kind === 'ambiguous' && result.handedOff !== true
+                ? 'indeterminate'
+                : 'confirmed',
+        } as CallResult;
+      }
+      if (
         result.kind === 'ambiguous' ||
         result.kind === 'identity-or-billing' ||
         result.kind === 'quota' ||
         result.kind === 'pre-send'
       ) {
         const { kind } = result;
-        // failed() closes the generation and aborts all its active permits.
+        // Only affirmative identity/billing evidence closes the generation.
         const recordRejection =
           kind === 'identity-or-billing' &&
           !abortSignal.aborted &&
@@ -427,6 +503,7 @@ export class ClaudeHandoff {
         (result.kind !== 'complete' || typeof result.text !== 'string')
       )
         return failed('ambiguous');
+      if (Date.now() >= handed.expiry!) return failed('ambiguous');
       const counters = 'tokens' in result ? result.tokens : undefined;
       const counter = (n: unknown) =>
         typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;

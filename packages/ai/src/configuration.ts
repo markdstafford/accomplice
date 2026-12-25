@@ -345,7 +345,12 @@ export type Read =
       beforeRevision?: number;
       limit?: number;
     };
-export function readConfiguration(db: AiReader, read: Read): unknown {
+export function readConfiguration(
+  db: AiReader,
+  read: Read,
+  storageSince?: (id: string) => number | undefined,
+  recovering?: (id: string) => boolean,
+): unknown {
   if (read.kind === 'spaces') {
     return {
       items: db
@@ -362,6 +367,20 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
     };
   }
   const state = snapshot(db);
+  const health = (endpointId: string | null) => {
+    const sinceMs =
+      endpointId === null ? undefined : storageSince?.(endpointId);
+    return sinceMs === undefined
+      ? runtimeFor(db, state, endpointId)
+      : {
+          state: 'paused',
+          failureClass: 'storage',
+          sinceMs,
+          nextCheckAtMs: null,
+        };
+  };
+  const recoveryNotice = (id: string | null) =>
+    id && !health(id) && recovering?.(id) ? { catchingUp: true } : {};
   switch (read.kind) {
     case 'credentials':
       return { items: state.credentials.map(safeCredential) };
@@ -369,7 +388,8 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
       return {
         items: state.endpoints.map((endpoint) => ({
           ...safeEndpoint(endpoint),
-          runtime: runtimeFor(db, state, endpoint.id),
+          runtime: health(endpoint.id),
+          ...recoveryNotice(endpoint.id),
         })),
       };
     case 'profiles':
@@ -418,7 +438,8 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
               : null;
           return {
             ...route,
-            runtime: runtimeFor(db, state, revision.endpointId),
+            runtime: health(revision.endpointId),
+            ...recoveryNotice(revision.endpointId),
             outputWarning,
           };
         }),
@@ -431,11 +452,7 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
             task,
             status,
             reason,
-            runtime: runtimeFor(
-              db,
-              state,
-              requiredRevision(state, profileId).endpointId,
-            ),
+            runtime: health(requiredRevision(state, profileId).endpointId),
           };
         }),
       };

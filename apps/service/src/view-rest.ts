@@ -440,6 +440,33 @@ function* safePreviewField(value: string): Generator<void, string | undefined> {
   return shortened ? undefined : markdown || undefined;
 }
 
+/** Incomplete checks never use a message excerpt as a title fallback. */
+export function readCheckTitle(db: ReadDatabase, id: string) {
+  const def = storedViewProperties.get('title');
+  if (!def) return;
+  const ref = { itemKind: 'conversation', itemId: id } as const;
+  const stored = readStoredViewProperty(() => db, ref, def, viewMaterial);
+  // This read shares the publication permit with the writer. If proof is
+  // expensive, use the generic authorized label rather than stretching it.
+  for (let step = 0; step < 24; step++) {
+    const result = stored.next();
+    if (!result.done) continue;
+    const value = result.value;
+    if (
+      value.state !== 'set' ||
+      typeof value.value !== 'string' ||
+      value.value.length > 256
+    )
+      return;
+    const cleaned = safePreviewField(value.value);
+    for (let project = 0; project < 24; project++) {
+      const title = cleaned.next();
+      if (title.done) return title.value?.trim().slice(0, 256);
+    }
+    return;
+  }
+}
+
 function* encodePreview(
   db: () => ReadDatabase,
   body: RestBody,

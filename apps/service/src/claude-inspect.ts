@@ -26,6 +26,7 @@ import {
   validateClaudeRejection,
   type ClaudeInitCheckCode,
 } from './claude-diagnostics.js';
+import { claudeAnswerCutoff } from './claude-deadline.js';
 import type {
   ClaudeCompletion,
   ClaudeInput,
@@ -495,6 +496,7 @@ export async function checkedClaudeSession(
   signal: AbortSignal,
   expected?: { binding: Binding; recipe: Recipe; limit: number },
   boundary: ClaudeBoundary = installedBoundary,
+  incompatible?: () => void,
 ): Promise<ClaudeSeat | null> {
   const cwd = await mkdtemp(join(tempParent, 'accomplice-claude-'));
   const abort = new AbortController();
@@ -555,13 +557,18 @@ export async function checkedClaudeSession(
       !(await wait(() => boundary.isolated!(home), stop))
     )
       return null;
-    if ((await wait(() => boundary.version(launch), stop)) !== versionOutput)
+    if ((await wait(() => boundary.version(launch), stop)) !== versionOutput) {
+      incompatible?.();
       return null;
+    }
     const cli = cliAccount.parse(
       await wait(() => boundary.account(launch), stop),
     );
     const sdk = await wait(() => boundary.sdk(), stop);
-    if (sdk.version !== claudeRuntime.sdk) return null;
+    if (sdk.version !== claudeRuntime.sdk) {
+      incompatible?.();
+      return null;
+    }
     const recipes: RuntimeCheck['recipes'] = {};
     for (const [task, names] of Object.entries(subscriptionRecipes))
       for (const recipe of names)
@@ -650,8 +657,10 @@ export async function checkedClaudeSession(
     const account = sdkAccount.parse(
       await wait(() => checked.accountInfo(), stop),
     );
-    if (account.email !== cli.email || account.organization !== cli.orgName)
+    if (account.email !== cli.email || account.organization !== cli.orgName) {
+      incompatible?.();
       return null;
+    }
     const models = modelInfo.parse(
       await wait(() => checked.supportedModels(), stop),
     );
@@ -687,7 +696,10 @@ export async function checkedClaudeSession(
       sameContext: true,
       recipes,
     };
-    if (expected && !sameRuntime(expected.binding, observation)) return null;
+    if (expected && !sameRuntime(expected.binding, observation)) {
+      incompatible?.();
+      return null;
+    }
     clearTimeout(prepareTimeout);
     accepted = true;
     let used = false;
@@ -718,13 +730,14 @@ export async function checkedClaudeSession(
         )
           return { kind: 'pre-send' };
         used = true;
+        const answerBy = claudeAnswerCutoff(expiresAt);
         const done = AbortSignal.any([
           stop,
           permitSignal,
-          AbortSignal.timeout(180_000),
+          AbortSignal.timeout(Math.max(0, answerBy - Date.now())),
         ]);
         try {
-          prompt.resolve({ text: input.prompt, expiry: expiresAt });
+          prompt.resolve({ text: input.prompt, expiry: answerBy });
           return await wait(
             () => terminal(checked, done, () => handedOff),
             done,
@@ -761,6 +774,7 @@ export function serveClaudeWorker(
   prepare: (
     signal: AbortSignal,
     expected: Extract<ClaudeCommand, { action: 'prepare' }>['expected'],
+    incompatible?: () => void,
   ) => Promise<ClaudeSeat | null>,
 ): void {
   const stop = new AbortController();
@@ -774,9 +788,16 @@ export function serveClaudeWorker(
     void (async () => {
       if (message.action === 'prepare' && !prepared) {
         prepared = true;
-        seat = await prepare(stop.signal, message.expected);
+        let incompatible = false;
+        seat = await prepare(stop.signal, message.expected, () => {
+          incompatible = true;
+        });
         process.send?.(
-          seat ? { observation: seat.observation, model: seat.model } : null,
+          seat
+            ? { observation: seat.observation, model: seat.model }
+            : incompatible
+              ? { kind: 'incompatible' }
+              : null,
         );
       } else if (message.action === 'submit' && seat) {
         const result = await seat.submit(
@@ -811,7 +832,14 @@ export function serveClaudeWorker(
 if (process.argv[2] === '--private-claude-worker' && process.send) {
   const home = process.env.HOME!;
   const temp = process.cwd();
-  serveClaudeWorker((signal, expected) =>
-    checkedClaudeSession(home, temp, signal, expected),
+  serveClaudeWorker((signal, expected, incompatible) =>
+    checkedClaudeSession(
+      home,
+      temp,
+      signal,
+      expected,
+      installedBoundary,
+      incompatible,
+    ),
   );
 }

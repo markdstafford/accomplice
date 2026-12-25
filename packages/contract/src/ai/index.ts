@@ -37,6 +37,83 @@ const name = z.string().trim().min(1).max(256);
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
 const version = z.int().positive();
 const time = z.int().nonnegative();
+
+export const aiCheckKinds = [
+  'new-requests',
+  'answered-requests',
+  'attention',
+  'grouping',
+  'search',
+  'topics',
+  'details',
+  'summary',
+  'outcome',
+] as const;
+const aiCheckKind = z.enum(aiCheckKinds);
+export type AiCheckKind = z.infer<typeof aiCheckKind>;
+
+const aiIncompleteReason = z.enum([
+  'connection',
+  'timeout',
+  'interrupted',
+  'service-stopped',
+  'team-permission',
+  'storage',
+  'quota',
+  'rate-limited',
+  'key',
+  'settings',
+  'rejected',
+  'unreadable',
+  'refusal',
+  'input-too-long',
+  'truncated',
+  'session',
+  'team-review',
+  'attempts-used-up',
+]);
+const aiIncompleteStatus = z.strictObject({
+  reason: aiIncompleteReason,
+  condition: z.enum([
+    'soon',
+    'dated',
+    'diagnostic',
+    'provider',
+    'stopped',
+    'storage',
+    'team-review',
+  ]),
+  retryAtMs: time.nullable(),
+  team: z.boolean(),
+});
+export const aiIncompleteCheck = aiIncompleteStatus.extend({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  check: aiCheckKind,
+  conversation: z.strictObject({ id, label: name }),
+});
+export const aiIncompleteChecksQuery = z.strictObject({
+  after: z
+    .string()
+    .min(1)
+    .max(1024)
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .optional(),
+  limit: z
+    .string()
+    .regex(/^(?:[1-9]|1[0-9]|2[0-5])$/)
+    .optional(),
+});
+export const aiIncompleteChecks = z.strictObject({
+  items: z.array(aiIncompleteCheck).max(25),
+  next: z.string().nullable(),
+  other: z.array(
+    aiIncompleteStatus.extend({
+      check: z.enum(['grouping', 'search', 'topics']),
+    }),
+  ),
+});
+export type AiIncompleteCheck = z.infer<typeof aiIncompleteCheck>;
+
 const confirmation = z.string().regex(/^[a-f0-9]{64}$/);
 const secret = z
   .string()
@@ -96,11 +173,13 @@ export const aiRuntime = z.strictObject({
     'server-error',
     'network',
     'provider-rejected',
+    'storage',
   ]),
   sinceMs: time,
   nextCheckAtMs: time.nullable(),
 });
 export const aiEndpointRead = aiEndpoint.extend({
+  catchingUp: z.boolean().optional(),
   runtime: aiRuntime.nullable(),
 });
 export const aiEndpointTest = z.strictObject({
@@ -215,6 +294,7 @@ export const aiReadinessRead = aiReadiness.extend({
   runtime: aiRuntime.nullable(),
 });
 export const aiRouteRead = aiRoute.extend({
+  catchingUp: z.boolean().optional(),
   runtime: aiRuntime.nullable(),
   outputWarning: z
     .strictObject({
@@ -453,8 +533,15 @@ export const aiSubscriptionAction = z.discriminatedUnion('action', [
   z.strictObject({ ...expected, action: z.literal('disconnect') }),
 ]);
 export const aiSubscriptionState = z.strictObject({
+  catchingUp: z.boolean().optional(),
   version: time,
   evidence: time,
+  availability: z
+    .strictObject({
+      reason: z.enum(['session', 'quota', 'storage']),
+      nextCheckAt: time.nullable(),
+    })
+    .optional(),
   status: z.enum([
     'not-connected',
     'dispatch-off',

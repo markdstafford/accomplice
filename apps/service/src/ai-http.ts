@@ -1,10 +1,13 @@
+import { z } from 'zod';
 import {
   aiEmbeddingsProgress,
   aiSubscriptionState,
   type AiSubscriptionAction,
+  type ContractReply,
+  validateReply,
   projectAiEmbeddingsStatus,
 } from '@accomplice/contract';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   checkProvider,
   ConfigError,
@@ -22,23 +25,29 @@ import {
   secretReceiptKey,
   type InFlightActions,
 } from './actions.js';
-import { safeSubscription } from './ai-subscription.js';
 import type { ClaudeRuntime, ClaudeHandoff } from './claude-runtime.js';
 import type { AiDatabase } from './database-protocol.js';
 import type { AiRead } from './ai-writer.js';
 import type { Input } from './http-contract.js';
 import type { PublicationPermit } from './live/permit.js';
 import type { ManagedSecrets } from './managed-secrets.js';
+import { readIncompleteChecks } from './ai-incomplete-checks.js';
+import type { FastifyReply } from 'fastify';
 
 export class AiHttp {
+  readonly #cursorKey = randomBytes(32);
   #reconciliation?: Promise<void> | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  #teamTimer: ReturnType<typeof setTimeout> | undefined;
+  #teamRecovery: Promise<void> | undefined;
+  #teamAccess: Buffer | undefined;
   #closed = false;
   #delay = 1_000;
 
   close() {
     this.#closed = true;
     clearTimeout(this.#timer);
+    clearTimeout(this.#teamTimer);
   }
 
   async credentialUnavailable(observation: { id: string; version: number }) {
@@ -114,17 +123,18 @@ export class AiHttp {
       void this.reconcile().catch(() => {});
     if (
       this.permit &&
+      query.kind !== 'storage-gates' &&
       query.kind !== 'embeddings-status' &&
-      query.kind !== 'usage'
+      query.kind !== 'usage' &&
+      query.kind !== 'subscription' &&
+      query.kind !== 'routes' &&
+      query.kind !== 'endpoints' &&
+      query.kind !== 'readiness'
     ) {
       try {
         return await this.permit.run(() => ({
           status: 200 as const,
-          body: this.reader.readCommitted((db) =>
-            query.kind === 'subscription'
-              ? safeSubscription(db)
-              : readConfiguration(db, query),
-          ),
+          body: this.reader.readCommitted((db) => readConfiguration(db, query)),
         }));
       } catch (error) {
         if (error instanceof ConfigError) return errorReply(error.code);
@@ -132,6 +142,38 @@ export class AiHttp {
       }
     }
     return this.db.aiRead(query);
+  }
+  async incompleteChecks(
+    query: Input<'listAiIncompleteChecks'>['query'],
+    reply: FastifyReply,
+  ) {
+    try {
+      const storage = await this.db.aiRead({ kind: 'storage-gates' });
+      if (storage.status !== 200) return errorReply('storage_unavailable');
+      const destinations = z.array(z.string()).parse(storage.body);
+      const read = () => {
+        if (reply.raw.destroyed) return;
+        const result: ContractReply = this.reader.readCommitted((db) =>
+          readIncompleteChecks(
+            db,
+            this.#cursorKey,
+            Number(query.limit ?? 25),
+            query.after,
+            Date.now(),
+            destinations,
+          ),
+        );
+        const body = validateReply(
+          routes.listAiIncompleteChecks,
+          result,
+          query,
+        );
+        reply.code(result.status).send(body);
+      };
+      return this.permit ? await this.permit.run(read) : read();
+    } catch {
+      return errorReply('storage_unavailable');
+    }
   }
   async updateSubscription(
     identity: ActionIdentity,
@@ -141,13 +183,28 @@ export class AiHttp {
     const input = { identity, action };
     const previous = await this.db.aiSubscription(input, 'prepare');
     if (previous) return previous;
-    const checked =
+    const runtime = this.claude?.runtime;
+    const session =
       action.action === 'check'
-        ? ((await this.claude?.runtime.inspect().catch(() => null)) ?? null)
+        ? await runtime
+            ?.inspectSession?.()
+            .catch(() => ({ kind: 'unavailable' as const }))
         : undefined;
+    const checked =
+      action.action !== 'check'
+        ? undefined
+        : session?.kind === 'matching'
+          ? session.value
+          : session
+            ? null
+            : ((await runtime?.inspect().catch(() => null)) ?? null);
     const commit = async () => {
       const reply = await this.db.aiSubscription!(
-        { ...input, ...(checked !== undefined && { checked }) },
+        {
+          ...input,
+          ...(checked !== undefined && { checked }),
+          ...(session?.kind === 'incompatible' && { incompatible: true }),
+        },
         'commit',
       );
       if (
@@ -161,16 +218,50 @@ export class AiHttp {
             aiSubscriptionState.parse(reply.body).pause?.reason === 'runtime'))
       )
         this.claude?.handoff.cancel();
+      if (action.action === 'check' && reply?.status === 200) {
+        this.#scheduleTeamCheck(
+          aiSubscriptionState.parse(reply.body).availability?.nextCheckAt,
+        );
+      }
       return reply ?? errorReply('storage_unavailable');
     };
     return this.claude ? this.claude.handoff.serialize(commit) : commit();
   }
-  async recoverSubscription(access: Buffer) {
-    if (!this.claude || !this.db.aiSubscription) return;
+  recoverSubscription(access: Buffer) {
+    this.#teamAccess = access;
+    return (this.#teamRecovery ??= this.#recoverSubscription(access).finally(
+      () => {
+        this.#teamRecovery = undefined;
+      },
+    ));
+  }
+  #scheduleTeamCheck(at: number | null | undefined) {
+    clearTimeout(this.#teamTimer);
+    if (at == null || this.#closed || !this.#teamAccess) return;
+    const access = this.#teamAccess;
+    this.#teamTimer = setTimeout(
+      () => {
+        void this.recoverSubscription(access).catch(() =>
+          this.#scheduleTeamCheck(Date.now() + 15_000),
+        );
+      },
+      Math.max(0, at - Date.now()),
+    );
+    this.#teamTimer.unref();
+  }
+  async #recoverSubscription(access: Buffer) {
+    if (this.#closed || !this.claude || !this.db.aiSubscription) return;
     const snapshot = await this.read({ kind: 'subscription' });
-    if (snapshot.status !== 200) return;
+    if (snapshot.status !== 200) {
+      this.#scheduleTeamCheck(Date.now() + 15_000);
+      return;
+    }
     const state = aiSubscriptionState.parse(snapshot.body);
-    if (state.pause?.reason !== 'restart') return;
+    const at = state.availability?.nextCheckAt;
+    if (state.pause?.reason !== 'restart' && (at == null || at > Date.now())) {
+      this.#scheduleTeamCheck(at);
+      return;
+    }
     const action = { action: 'check', expectedVersion: state.version } as const;
     const identity = actionIdentity(
       randomUUID(),
@@ -179,7 +270,8 @@ export class AiHttp {
       action,
       secretReceiptKey(access),
     );
-    await this.updateSubscription(identity, action);
+    const reply = await this.updateSubscription(identity, action);
+    if (reply.status !== 200) this.#scheduleTeamCheck(Date.now() + 15_000);
   }
   async mutate(
     action: ActionIdentity,
@@ -300,6 +392,10 @@ export function aiHandlers(
     listAiEndpoints: () => get().read({ kind: 'endpoints' }),
     listAiProfiles: () => get().read({ kind: 'profiles' }),
     listAiRoutes: () => get().read({ kind: 'routes' }),
+    listAiIncompleteChecks: (
+      { query }: Input<'listAiIncompleteChecks'>,
+      reply: FastifyReply,
+    ) => get().incompleteChecks(query, reply),
     listAiReadiness: () => get().read({ kind: 'readiness' }),
     listAiEmbeddingSpaces: () => get().read({ kind: 'spaces' }),
     async getAiEmbeddingsStatus({ query }: Input<'getAiEmbeddingsStatus'>) {

@@ -31,6 +31,8 @@ import { taskLabels, reasonLabels, stateLabels, labelModel } from './labels.js';
 import { Usage } from './usage.js';
 import { ClaudeTeamSettings, SubscriptionNotice } from './subscription.js';
 import { EmbeddingStatus } from './embedding-status.js';
+import { CatchingUpNotice, IncompleteChecks } from './incomplete-checks.js';
+import type { TimelineEnvironment } from '../live/conversation-timeline.js';
 
 const allSections = [
   'Routing',
@@ -55,6 +57,8 @@ const pauseCopy: Record<NonNullable<Route['runtime']>['failureClass'], string> =
       "Accomplice couldn't reach the provider. Check your connection and the endpoint address.",
     'provider-rejected':
       'The provider rejected inference requests. Accomplice will check again automatically.',
+    storage:
+      "Accomplice paused AI checks because it couldn't save an answer. It will keep trying to save.",
   };
 
 function RuntimeNotice({
@@ -66,14 +70,15 @@ function RuntimeNotice({
     <div role="status">
       <p>Model work paused</p>
       <p>{pauseCopy[runtime.failureClass]}</p>
-      <p>
-        {runtime.state === 'checking'
-          ? 'Checking…'
-          : runtime.nextCheckAtMs === null
-            ? 'Waiting for the next check.'
-            : 'Next check: ' +
-              new Date(runtime.nextCheckAtMs).toLocaleTimeString()}
-      </p>
+      {runtime.failureClass !== 'storage' && (
+        <p>
+          {runtime.state === 'checking'
+            ? 'Checking…'
+            : runtime.nextCheckAtMs !== null &&
+              'Next check: ' +
+                new Date(runtime.nextCheckAtMs).toLocaleTimeString()}
+        </p>
+      )}
     </div>
   );
 }
@@ -121,6 +126,8 @@ export function AiSettings({
   reportReady,
   reportBusy,
   reportFailure,
+  accessEpoch = 0,
+  timeline,
 }: {
   session: Session | undefined;
   healthy: boolean;
@@ -130,6 +137,8 @@ export function AiSettings({
   reportReady?: (ready: boolean) => void;
   reportBusy?: (busy: boolean) => void;
   reportFailure?: ((failed: boolean) => void) | undefined;
+  accessEpoch?: number;
+  timeline?: TimelineEnvironment;
 }) {
   const sections = setupOnly ? allSections.slice(0, 3) : allSections;
   const client = session?.client;
@@ -471,7 +480,8 @@ export function AiSettings({
                             />
                           </SettingsControl>
                           {profile.current.target.kind === 'subscription' &&
-                          team.data ? (
+                          team.data &&
+                          !team.isError ? (
                             <>
                               <SubscriptionNotice
                                 state={team.data}
@@ -479,15 +489,23 @@ export function AiSettings({
                                   (r) => r.task === task,
                                 )}
                               />
-                              <Button
-                                onClick={() => {
-                                  setSection('Claude Team');
-                                  triggers.current[3]?.focus();
-                                }}
-                              >
-                                Review Claude Team
-                              </Button>
+                              {!team.data.availability && (
+                                <Button
+                                  onClick={() => {
+                                    setSection('Claude Team');
+                                    triggers.current[3]?.focus();
+                                  }}
+                                >
+                                  Review Claude Team
+                                </Button>
+                              )}
                             </>
+                          ) : profile.current.target.kind === 'subscription' ? (
+                            <p role="status">
+                              {team.isError
+                                ? 'AI settings are unavailable.'
+                                : 'Loading Claude Team settings…'}
+                            </p>
                           ) : route.runtime ? (
                             <>
                               <RuntimeNotice runtime={route.runtime} />
@@ -506,6 +524,7 @@ export function AiSettings({
                                 : ''}
                             </p>
                           )}
+                          {route.catchingUp && <CatchingUpNotice />}
                           {route.outputWarning && (
                             <OutputWarning
                               task={task}
@@ -549,6 +568,15 @@ export function AiSettings({
                   })}
                 </tbody>
               </DataTable>
+              {!setupOnly && session && healthy && (
+                <IncompleteChecks
+                  key={session.id + ':' + accessEpoch}
+                  session={session}
+                  accessEpoch={accessEpoch}
+                  timeline={timeline}
+                  refreshVersion={formGeneration}
+                />
+              )}
             </>
           )}
           {section === 'Claude Team' &&
@@ -653,6 +681,7 @@ export function AiSettings({
                         (c) => c.id === endpoint.credentialId,
                       )?.name ?? 'No credential'}
                     </div>
+                    {endpoint.catchingUp && <CatchingUpNotice />}
                     {endpoint.runtime ? (
                       <RuntimeNotice runtime={endpoint.runtime} />
                     ) : (

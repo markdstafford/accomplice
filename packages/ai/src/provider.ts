@@ -4,6 +4,8 @@ import { openAi, chat, embeddings } from './clients/openai-compatible.js';
 import {
   safeFailure,
   ProviderFailure,
+  REMOTE_INFERENCE_TIMEOUT_MS,
+  REMOTE_PROBE_TIMEOUT_MS,
   type AiFetch,
 } from './clients/transport.js';
 import type {
@@ -20,6 +22,38 @@ const modelFacts = z.object({
   id: z.string(),
   capabilities: z.unknown().optional(),
 });
+/** The SDK timeout does not necessarily include reading the response body. */
+async function inferenceDeadline<T>(
+  signal: AbortSignal,
+  probe: boolean,
+  run: (signal: AbortSignal, timeout: number) => Promise<T>,
+): Promise<T> {
+  signal.throwIfAborted();
+  const timeout = probe ? REMOTE_PROBE_TIMEOUT_MS : REMOTE_INFERENCE_TIMEOUT_MS;
+  const deadline = new AbortController();
+  const active = AbortSignal.any([signal, deadline.signal]);
+  const missed = new ProviderFailure('unreachable', undefined, false, {
+    failureClass: 'network',
+    inferenceFailure: 'timeout',
+    httpStatus: null,
+    providerErrorCode: null,
+    retryAfterMs: null,
+  });
+  const timer = setTimeout(() => deadline.abort(missed), timeout);
+  timer.unref();
+  let rejectCancellation!: (reason: unknown) => void;
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    rejectCancellation = reject;
+  });
+  const onAbort = () => rejectCancellation(active.reason);
+  active.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([cancelled, run(active, timeout)]);
+  } finally {
+    active.removeEventListener('abort', onAbort);
+    clearTimeout(timer);
+  }
+}
 const supported = z.object({ supported: z.boolean() });
 const level = supported.nullish();
 const providerCapabilities = z.object({
@@ -184,6 +218,7 @@ export async function languageCall(
   signal: AbortSignal,
   fetchPort?: AiFetch,
   nativeSchema?: boolean | null,
+  probe = false,
 ) {
   const target = revision.target;
   if (
@@ -193,24 +228,28 @@ export async function languageCall(
   )
     throw new ProviderFailure('missing-credential');
   try {
-    return target.protocol === 'anthropic-messages'
-      ? await messages(
-          anthropic(target, key!, fetchPort),
-          revision.model,
-          revision.settings,
-          prompt,
-          schema,
-          signal,
-        )
-      : await chat(
-          openAi(target, key, fetchPort),
-          revision.model,
-          revision.settings,
-          prompt,
-          schema,
-          nativeSchema ?? supportsNativeSchema(target, revision.model),
-          signal,
-        );
+    return await inferenceDeadline(signal, probe, (active, timeout) =>
+      target.protocol === 'anthropic-messages'
+        ? messages(
+            anthropic(target, key!, fetchPort),
+            revision.model,
+            revision.settings,
+            prompt,
+            schema,
+            active,
+            timeout,
+          )
+        : chat(
+            openAi(target, key, fetchPort),
+            revision.model,
+            revision.settings,
+            prompt,
+            schema,
+            nativeSchema ?? supportsNativeSchema(target, revision.model),
+            active,
+            timeout,
+          ),
+    );
   } catch (error) {
     throw safeFailure(error, {
       protocol: target.protocol,
@@ -235,6 +274,7 @@ export async function embeddingCall(
   inputs: string[],
   signal: AbortSignal,
   fetchPort?: AiFetch,
+  probe = false,
 ) {
   const target = revision.target;
   if (target.kind !== 'remote' || target.protocol !== 'openai-compatible')
@@ -242,12 +282,15 @@ export async function embeddingCall(
   if (!target.allowInsecureLoopback && !key)
     throw new ProviderFailure('missing-credential');
   try {
-    return await embeddings(
-      openAi(target, key, fetchPort),
-      revision.model,
-      inputs,
-      embeddingSettings.parse(revision.settings).dimension,
-      signal,
+    return await inferenceDeadline(signal, probe, (active, timeout) =>
+      embeddings(
+        openAi(target, key, fetchPort),
+        revision.model,
+        inputs,
+        embeddingSettings.parse(revision.settings).dimension,
+        active,
+        timeout,
+      ),
     );
   } catch (error) {
     throw safeFailure(error, {

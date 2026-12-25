@@ -262,12 +262,42 @@ export class GeneratedJobs {
     if (this.options.modelConfigured?.(tx, task) === false) return;
     if (revision !== undefined)
       this.jobs.wakeChangedModelInput(tx, keys(task, address));
-    this.jobs.enqueue(tx, {
+    return this.jobs.enqueue(tx, {
       type: type(task),
       key: keys(task, address),
       payload: { address, ...(revision !== undefined && { revision }) },
       priority: this.options.priority(),
     });
+  }
+
+  rebindInterrupted(
+    tx: DatabaseTransaction,
+    previous: {
+      jobKey: string;
+      address: string;
+      viewer: string;
+      source: string;
+    },
+  ) {
+    const { jobKey, address, viewer, source } = previous;
+    const binding = installation(tx.db);
+    if (
+      !binding ||
+      binding.viewer !== viewer ||
+      binding.sourceId !== source ||
+      !current(tx.db, address, viewer) ||
+      this.jobs.hasObligation(tx, jobKey)
+    )
+      return;
+    const task = generatedTasks.find(
+      (candidate) => keys(candidate, address) === jobKey,
+    );
+    if (
+      !task ||
+      !this.properties.materialVersion(tx.db, rowMaterial(rowItemId(address)))
+    )
+      return;
+    return this.#enqueue(tx, task, address);
   }
 
   #source(tx: DatabaseTransaction, sourceId: string) {

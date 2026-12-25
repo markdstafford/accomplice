@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import {
   applyEdit,
@@ -40,6 +41,7 @@ import type { Jobs } from '@accomplice/jobs';
 import { canonical, errorReply } from './actions.js';
 import { safeSubscription, SubscriptionWriter } from './ai-subscription.js';
 import type { AiRuntime } from './ai-runtime.js';
+import { teamDestination } from './ai-check-retry.js';
 
 export type AiEditRequest = {
   action: ActionIdentity;
@@ -59,6 +61,7 @@ export type AiCommit = {
 export type AiRead =
   | Read
   | { kind: 'subscription' }
+  | { kind: 'storage-gates' }
   | ({ kind: 'usage' } & UsageQuery)
   | { kind: 'embeddings-status' };
 export type BindingObservation = {
@@ -98,6 +101,7 @@ export class AiWriter {
       metadata,
       jobs,
       readinessChanged,
+      (tx) => this.runtime?.retries.wake(tx, teamDestination),
     );
     database.transaction((tx) => {
       this.subscription.recover(tx, Date.now());
@@ -125,6 +129,8 @@ export class AiWriter {
   }
   read(read: AiRead): ContractReply {
     try {
+      if (read.kind === 'storage-gates')
+        return { status: 200, body: this.runtime?.storageDestinations() ?? [] };
       return {
         status: 200,
         body: this.database.readCommitted((db) =>
@@ -133,8 +139,26 @@ export class AiWriter {
             : read.kind === 'usage'
               ? readUsage(db, read)
               : read.kind === 'subscription'
-                ? safeSubscription(db)
-                : readConfiguration(db, read),
+                ? safeSubscription(
+                    db,
+                    Date.now(),
+                    this.runtime?.storageSince(teamDestination) !== undefined,
+                  )
+                : readConfiguration(
+                    db,
+                    read,
+                    (id) => this.runtime?.storageSince(id),
+                    (id) =>
+                      !!db.get(sql`
+                      SELECT 1 FROM ai_endpoint_runtime e
+                      JOIN ai_check_retry r ON r.destination = e.endpoint_id
+                      WHERE e.endpoint_id = ${id} AND e.state = 'ready'
+                        AND e.recovered_at_ms IS NOT NULL AND r.binding = e.binding
+                        AND r.state IN ('waiting', 'released')
+                        AND (r.changed_at <= e.recovered_at_ms OR r.batch = 1)
+                      LIMIT 1
+                    `),
+                  ),
         ),
       };
     } catch (error) {
@@ -289,6 +313,10 @@ export class AiWriter {
                     tx,
                     priorRoute.task,
                     before.currentRevisionId,
+                    after.revisions.find(
+                      ({ id }) => id === current.currentRevisionId,
+                    ),
+                    edit.kind === 'route',
                   );
               }
             }

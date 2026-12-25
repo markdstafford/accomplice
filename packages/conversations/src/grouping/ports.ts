@@ -14,7 +14,7 @@ export interface GroupingJudge {
     ctx: JobContext,
     input: string,
     schema: z.ZodType<T>,
-    guards: DomainGuards,
+    guards: DomainGuards & { statusEvidence?: readonly MaterialEvidence[] },
     payload: unknown,
     validate: (value: T) => boolean,
     recipe: 'grouping-pair' | 'grouping-split' | 'grouping-cut-recheck',

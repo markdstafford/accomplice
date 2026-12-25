@@ -50,6 +50,13 @@ export const defer = (until: number): Disposition => ({
   until,
 });
 
+/** Opt in to a bounded FIFO wait and start the destination guard at grant. */
+export interface DestinationCallTiming {
+  waitMs: number;
+  headroomMs: number;
+  guardMs: number;
+}
+
 export interface JobContext {
   readonly signal: AbortSignal;
   readonly job: Readonly<{
@@ -62,6 +69,7 @@ export interface JobContext {
   call<T>(
     destination: string,
     fn: (signal: AbortSignal) => T | PromiseLike<T>,
+    timing?: DestinationCallTiming,
   ): Promise<T>;
   /** Attach a dependency to the result, checked inside its publication transaction. */
   protectPublication?(

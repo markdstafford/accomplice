@@ -40,7 +40,10 @@ import { appearanceKeys, type AppearanceValues } from '@accomplice/contract';
 import { createClientCache } from './live/cache.js';
 import { LiveView, useLiveView } from './live/use-live-view.js';
 import { Appearance, timelinePreferences } from './motion/appearance.js';
-import { TimelineHues } from './live/conversation-timeline.js';
+import {
+  TimelineHues,
+  type TimelineEnvironment,
+} from './live/conversation-timeline.js';
 import { TimeZoneReporter } from './settings/time-zone.js';
 import { AppearancePreference } from './settings/preference.js';
 import { MotionPreference } from './motion/preference.js';
@@ -489,6 +492,32 @@ export function App({
     focusAvailable(heading.current);
   }
 
+  const timeline: TimelineEnvironment = {
+    preferences: timelinePreferences(
+      appearance.getConversationPreferences(),
+      effectiveZone,
+    ),
+    hues,
+    profile: profileAccess,
+    subscribePreviewAccess: (listener) => {
+      const stops = [
+        view.subscribeCache(listener),
+        view.presentation.subscribe(listener),
+        view.access.subscribe(listener),
+        connection.state.subscribe(listener),
+      ];
+      return () => {
+        for (const stop of stops) stop();
+      };
+    },
+    sources: {
+      slack: {
+        original: native.openSource,
+        place: native.openSourcePlace,
+      },
+    },
+  };
+
   return (
     <QueryClientProvider client={queries}>
       <ThemeScope
@@ -521,31 +550,7 @@ export function App({
             viewIdentity={view.viewId}
             openSource={native.openSource}
             openMarkdownLink={native.openMarkdownLink}
-            timeline={{
-              preferences: timelinePreferences(
-                appearance.getConversationPreferences(),
-                effectiveZone,
-              ),
-              hues,
-              profile: profileAccess,
-              subscribePreviewAccess: (listener) => {
-                const stops = [
-                  view.subscribeCache(listener),
-                  view.presentation.subscribe(listener),
-                  view.access.subscribe(listener),
-                  connection.state.subscribe(listener),
-                ];
-                return () => {
-                  for (const stop of stops) stop();
-                };
-              },
-              sources: {
-                slack: {
-                  original: native.openSource,
-                  place: native.openSourcePlace,
-                },
-              },
-            }}
+            timeline={timeline}
             readPreviewAccess={(key) => {
               const now = connection.state.get();
               if (now.phase === 'ready' && now.healthy && !active.current) {
@@ -698,6 +703,8 @@ export function App({
                 session={state.session}
                 healthy={state.phase === 'ready' && state.healthy}
                 cache={queries}
+                accessEpoch={accessEpoch}
+                timeline={timeline}
                 reportBusy={(busy) => {
                   settingsGate.current = busy ? 'pending' : undefined;
                 }}

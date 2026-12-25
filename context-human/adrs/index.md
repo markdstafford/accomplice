@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-17
+last_updated: 2026-12-24
 purpose: Index of the architecture decision records — read this to find the right ADR without opening each.
 ---
 
@@ -25,7 +25,6 @@ The architecture decision records, in order. See each ADR's frontmatter for its 
 | [ADR-013 — Design settings](adr-013-design-settings.md) | Theme mode, accent, density, motion style and speed, shortcuts, preview width and conversation preferences are user settings with shipped defaults, stored in the service. |
 | [ADR-014 — Design system enforcement](adr-014-design-system-enforcement.md) | A lint rule against one-off styling, a contrast test over the derivation function, and accessibility checks on the design lab, all failing the build. |
 | [ADR-015 — Design system library](adr-015-design-system-library.md) | Tokens, the derivation function, shared components, and the design lab live in their own client library, `packages/ui`. |
-| [ADR-016 — Claude Team submission admission](adr-016-claude-team-submission-admission.md) | Proposed record of the approved Team-only submission limits, admission checks, and ambiguous-send holds. |
 | [ADR-017 — Use Markdown for normalized bodies](adr-017-normalized-markdown.md) | One Markdown dialect for authored and generated text. |
 | [ADR-018 — Anchor source mentions to accounts](adr-018-account-references.md) | Keep the specific account behind a mention across participant merges and splits. |
 | [ADR-019 — Translate source syntax at the connector boundary](adr-019-connector-translation.md) | Connectors translate in both directions without implying delivery. |

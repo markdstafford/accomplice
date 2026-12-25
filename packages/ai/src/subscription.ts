@@ -110,6 +110,18 @@ export type SubscriptionState = {
     source: Policy['source'];
     observation: 'reset' | 'available';
   } | null;
+  /** Transient availability never replaces the last authenticated observation. */
+  availability?: {
+    binding: number;
+    stage: 'inspect' | 'trial';
+    reason: 'session' | 'quota';
+    delay: number;
+    nextCheckAt: number;
+    trialCall: string | null;
+    suspects?: string[];
+  } | null;
+  recovered?: { binding: number; at: number } | null;
+  dispatchSuspect?: { binding: number; owner: string; at: number } | null;
 };
 export function subscription(db: AiReader): SubscriptionState {
   return (

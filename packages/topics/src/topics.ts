@@ -1024,6 +1024,12 @@ export class Topics implements ConversationProjectionObserver {
     );
   }
 
+  rebindInterrupted(tx: DatabaseTransaction, address: string, key: string) {
+    const live = binding(tx.db);
+    if (!live || obligations.row(this.viewer, address).key !== key) return;
+    return this.#enqueueIfDue(tx, live, address);
+  }
+
   #enqueueIfDue(
     tx: DatabaseTransaction,
     live: SourceBinding,
@@ -1033,7 +1039,7 @@ export class Topics implements ConversationProjectionObserver {
     const next = this.#evaluation(tx.db, live, address, roster);
     if (next && !this.#wasEvaluated(tx.db, address, next)) {
       const request = obligations.row(this.viewer, address);
-      this.jobs.enqueue(tx, {
+      return this.jobs.enqueue(tx, {
         ...request,
         wakeOnInputChange: true,
         payload: { ...request.payload, fingerprint: next.fingerprint },

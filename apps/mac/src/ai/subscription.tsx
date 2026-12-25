@@ -1,3 +1,4 @@
+import { CatchingUpNotice } from './incomplete-checks.js';
 import { useRef, useState, type FormEvent } from 'react';
 import {
   Button,
@@ -43,7 +44,7 @@ const pauseText = {
     'Check the connection and review billing evidence and authorization before resuming.',
   'pre-send': 'No request was sent. Check the same connection, then resume.',
   ambiguous:
-    'A prior request may have been sent. Its exact input stays held, even if you change its route.',
+    'A prior request may have been sent. Accomplice is keeping this check for your review, even if you change its route.',
   restart:
     'Dispatch waits for a new check of the same account, model, and runtime.',
 };
@@ -78,34 +79,52 @@ export function SubscriptionNotice({
 }) {
   return (
     <div role="status">
-      <p>{states[state.status]}</p>
-      {state.pause && <p>{pauseText[state.pause.reason]}</p>}
-      {state.binding && state.policyStatus !== 'current' && (
-        <p>
-          {state.policyStatus === 'expired'
-            ? 'Workspace evidence expired. Record current evidence for this binding.'
-            : state.policyStatus === 'denied'
-              ? 'Workspace permission was not granted. Dispatch remains off.'
-              : 'Record current workspace evidence for this checked binding.'}
-        </p>
+      {state.availability ? (
+        <>
+          <p>
+            {state.availability.reason === 'storage'
+              ? "Accomplice paused AI checks because it couldn't save an answer. It will keep trying to save."
+              : state.availability.reason === 'session'
+                ? "Accomplice couldn't connect to the Claude Team session."
+                : 'Your AI account reached its usage or spending limit.'}
+          </p>
+          {state.availability.reason !== 'storage' && (
+            <p>Accomplice will try again when the AI provider is available.</p>
+          )}
+        </>
+      ) : (
+        <>
+          <p>{states[state.status]}</p>
+          {state.catchingUp && <CatchingUpNotice />}
+          {state.pause && <p>{pauseText[state.pause.reason]}</p>}
+          {state.binding && state.policyStatus !== 'current' && (
+            <p>
+              {state.policyStatus === 'expired'
+                ? 'Workspace evidence expired. Record current evidence for this binding.'
+                : state.policyStatus === 'denied'
+                  ? 'Workspace permission was not granted. Dispatch remains off.'
+                  : 'Record current workspace evidence for this checked binding.'}
+            </p>
+          )}
+          {state.pause?.independentReview && (
+            <p>
+              Review the account or billing path independently. Signing in again
+              cannot clear this pause.
+            </p>
+          )}
+          {route?.reason && <p>{readiness[route.reason]}</p>}
+          {!!route?.unavailable.length && (
+            <p>
+              {route.compatible.length ? 'Partially compatible. ' : ''}Waiting:{' '}
+              {route.unavailable.map((r) => recipeLabels[r] ?? r).join(', ')}.
+            </p>
+          )}
+          {!!route?.compatible.length &&
+            !state.enabled.some((s) => s.task === route.task) && (
+              <p>This task is not enabled.</p>
+            )}
+        </>
       )}
-      {state.pause?.independentReview && (
-        <p>
-          Review the account or billing path independently. Signing in again
-          cannot clear this pause.
-        </p>
-      )}
-      {route?.reason && <p>{readiness[route.reason]}</p>}
-      {!!route?.unavailable.length && (
-        <p>
-          {route.compatible.length ? 'Partially compatible. ' : ''}Waiting:{' '}
-          {route.unavailable.map((r) => recipeLabels[r] ?? r).join(', ')}.
-        </p>
-      )}
-      {!!route?.compatible.length &&
-        !state.enabled.some((s) => s.task === route.task) && (
-          <p>This task is not enabled.</p>
-        )}
     </div>
   );
 }
@@ -472,20 +491,18 @@ export function ClaudeTeamSettings({
               </Button>
             </>
           )}
-          {state.pause?.reason === 'ambiguous' &&
-            !state.pause.independentReview && (
-              <CheckField
-                label="I reviewed the hold. Resume does not release this input."
-                checked={review}
-                onCheckedChange={setReview}
-              />
-            )}
+          {state.pause?.reason === 'ambiguous' && (
+            <CheckField
+              label="I reviewed the account and billing settings."
+              checked={review}
+              onCheckedChange={setReview}
+            />
+          )}
           <Button
             disabled={
               disabled ||
               !canConfirm ||
               !authorized ||
-              state.pause?.independentReview ||
               (state.pause?.reason === 'ambiguous' && !review)
             }
             onClick={() =>

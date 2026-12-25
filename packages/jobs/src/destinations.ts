@@ -15,8 +15,17 @@ export class ProviderRetryAfter extends Error {
   }
 }
 
+/** The call never occupied capacity. A handler can return defer(until). */
+export class DestinationWaitElapsed extends Error {
+  constructor(readonly until: number) {
+    super('Destination capacity wait elapsed');
+  }
+}
+
 interface Waiter {
   grant(): void;
+  expiresAt: number;
+  expire(): void;
 }
 class Destination {
   #tokens: number;
@@ -47,6 +56,11 @@ class Destination {
     );
     this.#refilledAt = Math.max(this.#refilledAt, now);
     for (const waiter of this.#waiters) {
+      if (now >= waiter.expiresAt) {
+        this.#waiters.delete(waiter);
+        waiter.expire();
+        continue;
+      }
       if (
         this.#inFlight >= this.limits.maxInFlight ||
         this.#tokens < 1 ||
@@ -73,22 +87,47 @@ class Destination {
   async call<T>(
     signal: AbortSignal,
     fn: (signal: AbortSignal) => T | PromiseLike<T>,
+    expiresAt = Infinity,
   ): Promise<T> {
     signal.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
+      let cancelTimer: (() => void) | undefined;
+      const cleanup = () => {
+        cancelTimer?.();
+        signal.removeEventListener('abort', cancel);
+      };
       const waiter: Waiter = {
+        expiresAt,
         grant: () => {
-          signal.removeEventListener('abort', cancel);
+          cleanup();
           resolve();
+        },
+        expire: () => {
+          cleanup();
+          reject(
+            new DestinationWaitElapsed(
+              Math.max(this.clock.now() + 1000, this.#notBefore),
+            ),
+          );
         },
       };
       const cancel = () => {
-        this.#waiters.delete(waiter);
+        if (!this.#waiters.delete(waiter)) return;
+        cleanup();
         reject(signal.reason);
         this.#dispatch();
       };
       signal.addEventListener('abort', cancel, { once: true });
       this.#waiters.add(waiter);
+      if (Number.isFinite(expiresAt))
+        cancelTimer = this.clock.timer(
+          Math.max(0, expiresAt - this.clock.now()),
+          () => {
+            if (!this.#waiters.delete(waiter)) return;
+            waiter.expire();
+            this.#dispatch();
+          },
+        );
       this.#dispatch();
     });
     try {
@@ -136,9 +175,10 @@ export class Destinations {
     name: string,
     signal: AbortSignal,
     fn: (signal: AbortSignal) => T | PromiseLike<T>,
+    expiresAt?: number,
   ): Promise<T> {
     const destination = this.#destinations.get(name);
     if (!destination) return Promise.reject(new Error('Unknown destination'));
-    return destination.call(signal, fn);
+    return destination.call(signal, fn, expiresAt);
   }
 }

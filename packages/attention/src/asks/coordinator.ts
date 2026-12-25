@@ -146,6 +146,19 @@ export interface AttentionOptions extends InputsPort {
   now?: () => number;
   modelConfigured?(tx: DatabaseTransaction): boolean;
   selectRoute?(db: ReadDatabase): ModelRecipeRoute | undefined;
+  exhaustReplyRetry?(
+    tx: DatabaseTransaction,
+    key: string,
+    job: { id: number; lastTriggerSeq: number },
+  ): boolean;
+  stoppedReplyRetry?(db: ReadDatabase, key: string, jobId: number): boolean;
+  retireReplyRetry?(tx: DatabaseTransaction, key: string, jobId: number): void;
+  interruptedReply?(
+    db: ReadDatabase,
+    key: string,
+    jobId: number,
+    trigger?: number,
+  ): boolean;
   prepareProjection(tx: DatabaseTransaction, viewer: string): boolean;
   generate<T>(
     job: JobContext,
@@ -205,7 +218,23 @@ export class Attention {
       onDead: (tx, { address, generation }, job) => {
         const owner = this.#ownerForJob(tx.db, address, job.id);
         if (owner?.pendingGeneration === generation) {
-          this.#clear(tx, owner, false);
+          if (
+            this.jobs.wasLeaseExhausted(tx.db, job.id, job.lastTriggerSeq) &&
+            this.options.interruptedReply?.(
+              tx.db,
+              work(check, address).key,
+              job.id,
+              job.lastTriggerSeq,
+            )
+          ) {
+            this.#releaseChecking(tx, owner);
+            return;
+          }
+          if (
+            this.options.exhaustReplyRetry?.(tx, work(check, address).key, job)
+          )
+            this.#releaseChecking(tx, owner);
+          else this.#clear(tx, owner, false);
           this.#refresh(tx, owner.address, true);
           this.database.afterCommit(tx, () =>
             this.options.onOutcome?.('check-exhausted'),
@@ -376,6 +405,22 @@ export class Attention {
       .get();
   }
 
+  rebindInterruptedGeneration(
+    tx: DatabaseTransaction,
+    address: string,
+    key: string,
+  ) {
+    const binding = currentConversationBinding(tx.db);
+    if (
+      !binding ||
+      !currentConversationRow(tx.db, binding, address) ||
+      !rowState(tx.db, binding.viewer, address) ||
+      work(generate, address).key !== key
+    )
+      return;
+    return this.#refresh(tx, address);
+  }
+
   #refresh(tx: DatabaseTransaction, address: string, force = false) {
     if (this.options.modelConfigured?.(tx) === false) return;
     const request = work(generate, address);
@@ -383,7 +428,7 @@ export class Attention {
     const binding = currentConversationBinding(tx.db);
     const owner = binding && rowState(tx.db, binding.viewer, address);
     if (force && owner) this.jobs.wakeChangedModelInput(tx, request.key);
-    this.jobs.enqueue(
+    return this.jobs.enqueue(
       tx,
       !owner || !binding
         ? request
@@ -450,19 +495,91 @@ export class Attention {
 
   #clear(tx: DatabaseTransaction, owner: RowState, retire: boolean) {
     if (owner.pendingGeneration === null) return;
-    if (retire && owner.triggerJobId !== null)
-      this.jobs.retireHandler(
-        tx,
-        work(check, owner.address).key,
-        owner.triggerJobId,
-      );
+    if (owner.triggerJobId !== null) {
+      const { key } = work(check, owner.address);
+      if (retire) this.jobs.retireHandler(tx, key, owner.triggerJobId);
+      this.options.retireReplyRetry?.(tx, key, owner.triggerJobId);
+    }
     tx.db
       .update(states)
       .set(cleared)
       .where(stateKey(owner.viewerId, owner.address))
       .run();
-    this.#setChecking(tx, owner.address, false);
+    this.#releaseChecking(tx, owner);
+  }
+
+  #releaseChecking(tx: DatabaseTransaction, owner: RowState) {
+    if (this.#isChecking(tx.db, owner.address))
+      this.#setChecking(tx, owner.address, false);
     this.jobs.unblock(tx, heldCheck(owner.address));
+  }
+
+  #isChecking(db: ReadDatabase, address: string) {
+    const marker = this.properties.readValue(db, ref(address), flag);
+    return marker.state === 'set' && marker.value === true;
+  }
+
+  releaseInterruptedReply(tx: DatabaseTransaction, key: string, jobId: number) {
+    if (!key.startsWith(check + ':')) return;
+    const owner = this.#ownerForJob(tx.db, key.slice(check.length + 1), jobId);
+    if (
+      owner?.triggerJobId === jobId &&
+      currentConversationBinding(tx.db)?.dispatchAllowed(tx.db)
+    )
+      this.#releaseChecking(tx, owner);
+  }
+
+  transferReplyCarrier(
+    tx: DatabaseTransaction,
+    key: string,
+    oldJobId: number,
+    newJobId: number,
+  ) {
+    if (!key.startsWith(check + ':')) return;
+    const owner = this.#ownerForJob(
+      tx.db,
+      key.slice(check.length + 1),
+      oldJobId,
+    );
+    if (!owner) return;
+    tx.db
+      .update(states)
+      .set({ triggerJobId: newJobId })
+      .where(stateKey(owner.viewerId, owner.address))
+      .run();
+  }
+
+  rebindInterruptedReply(tx: DatabaseTransaction, key: string, jobId: number) {
+    if (!key.startsWith(check + ':')) return;
+    const address = key.slice(check.length + 1);
+    const owner = this.#ownerForJob(tx.db, address, jobId);
+    const binding = currentConversationBinding(tx.db);
+    if (
+      !owner ||
+      !binding ||
+      owner.viewerId !== binding.viewer ||
+      owner.triggerJobId !== jobId ||
+      owner.pendingGeneration === null ||
+      !owner.triggerId ||
+      this.jobs.hasObligation(tx, key)
+    )
+      return;
+    const reply = currentConversationMessage(tx.db, binding, owner.triggerId);
+    if (
+      !reply ||
+      reply.address !== address ||
+      reply.deleted ||
+      reply.missing ||
+      reply.version !== owner.triggerVersion
+    )
+      return;
+    const id = this.#enqueueCheck(tx, owner, owner.pendingGeneration);
+    tx.db
+      .update(states)
+      .set({ triggerJobId: id })
+      .where(stateKey(owner.viewerId, address))
+      .run();
+    return id;
   }
 
   #enqueueCheck(tx: DatabaseTransaction, owner: RowState, generation: number) {
@@ -480,12 +597,18 @@ export class Attention {
     trigger: { id: string; version: number; placeRef: string },
     advance: boolean,
   ) {
-    if (owner.triggerJobId !== null)
+    if (owner.triggerJobId !== null) {
+      this.options.retireReplyRetry?.(
+        tx,
+        work(check, owner.address).key,
+        owner.triggerJobId,
+      );
       this.jobs.retireHandler(
         tx,
         work(check, owner.address).key,
         owner.triggerJobId,
       );
+    }
     const generation = owner.replyGeneration + (advance ? 1 : 0);
     const obligation = this.#enqueueCheck(tx, owner, generation);
     tx.db
@@ -531,7 +654,27 @@ export class Attention {
       owner.triggerJobId === null
         ? undefined
         : this.jobs.status(tx.db, owner.triggerJobId);
-    if (status !== 'pending' && status !== 'running' && status !== 'blocked')
+    if (
+      status !== 'pending' &&
+      status !== 'running' &&
+      status !== 'blocked' &&
+      !(
+        owner.triggerJobId !== null &&
+        this.options.interruptedReply?.(
+          tx.db,
+          work(check, owner.address).key,
+          owner.triggerJobId,
+        )
+      ) &&
+      !(
+        owner.triggerJobId !== null &&
+        this.options.stoppedReplyRetry?.(
+          tx.db,
+          work(check, owner.address).key,
+          owner.triggerJobId,
+        )
+      )
+    )
       this.#startCheck(tx, owner, trigger, false);
   }
 
@@ -686,6 +829,16 @@ export class Attention {
       string,
       NonNullable<ReturnType<typeof currentConversationMessage>>
     >();
+    const peers = new Map<
+      string,
+      NonNullable<ReturnType<typeof currentConversationMessage>>
+    >();
+    const later = (
+      first: NonNullable<ReturnType<typeof currentConversationMessage>>,
+      second: NonNullable<ReturnType<typeof currentConversationMessage>>,
+    ) =>
+      (first.at ?? 0) > (second.at ?? 0) ||
+      (first.at === second.at && first.id > second.id);
     const refreshTrigger = new Set<string>();
     let profile: AskProfile | undefined;
     const currentProfile = () =>
@@ -710,14 +863,26 @@ export class Attention {
         !reply ||
         reply.missing ||
         reply.deleted ||
-        (reply.version === owner.triggerVersion &&
-          reply.id === owner.triggerId) ||
-        !isOwn(reply.author, currentProfile())
+        (reply.version === owner.triggerVersion && reply.id === owner.triggerId)
       )
         continue;
-      triggers.set(address, reply);
+      if (isOwn(reply.author, currentProfile())) {
+        const previous = triggers.get(address);
+        if (!previous || later(reply, previous)) triggers.set(address, reply);
+      } else if (
+        reply.author &&
+        accepted.change === 'new' &&
+        binding.dispatchAllowed(tx.db)
+      ) {
+        const previous = peers.get(address);
+        if (!previous || later(reply, previous)) peers.set(address, reply);
+      }
     }
-    for (const address of new Set([...touched, ...refreshTrigger])) {
+    for (const address of new Set([
+      ...touched,
+      ...refreshTrigger,
+      ...peers.keys(),
+    ])) {
       if (retired.has(address)) continue;
       const missingBodyOnly =
         bodyOnly?.has(address) &&
@@ -741,6 +906,20 @@ export class Attention {
           .where(stateKey(binding.viewer, address))
           .run();
       const trigger = triggers.get(address);
+      const peer = peers.get(address);
+      const currentReply =
+        owner.triggerId &&
+        currentConversationMessage(tx.db, binding, owner.triggerId);
+      if (
+        peer &&
+        (!trigger || later(peer, trigger)) &&
+        currentReply &&
+        later(peer, currentReply)
+      ) {
+        this.#clear(tx, owner, true);
+        this.#refresh(tx, address, true);
+        continue;
+      }
       if (trigger) this.#startCheck(tx, owner, trigger, true);
       else if (!missingBodyOnly && owner.triggerId) {
         const current = currentConversationMessage(
@@ -1094,7 +1273,7 @@ export class Attention {
       if (!binding || !row || !this.jobs.ownsAttempt(tx, job.job)) return;
       const owner = rowState(tx.db, binding.viewer, address);
       if (!owner) return;
-      if (mode === 'generate' && owner.pendingGeneration !== null)
+      if (mode === 'generate' && this.#isChecking(tx.db, address))
         return { hold: heldCheck(address) };
       if (
         mode === 'check' &&
@@ -1291,7 +1470,7 @@ export class Attention {
           !inputsUnchanged(db)
         )
           return false;
-        if (mode === 'generate') return current.pendingGeneration === null;
+        if (mode === 'generate') return !this.#isChecking(db, address);
         const trigger =
           current.triggerId &&
           currentConversationMessage(db, binding, current.triggerId);
@@ -1338,8 +1517,26 @@ export class Attention {
             payload,
             (result) => !!admit(result),
           );
-    if (result.kind === 'blocked') return this.#park(result.reason);
-    if (result.kind === 'deferred') return result;
+    if (result.kind === 'blocked' || result.kind === 'deferred') {
+      if (
+        mode === 'check' &&
+        !(
+          result.kind === 'blocked' &&
+          result.reason.startsWith('attention-source-held:')
+        )
+      )
+        this.database.transaction((tx) => {
+          if (!this.jobs.ownsAttempt(tx, job.job)) return;
+          const current = this.#ownerForJob(tx.db, address, job.job.id);
+          if (
+            current &&
+            current.pendingGeneration === generation &&
+            binding.dispatchAllowed(tx.db)
+          )
+            this.#releaseChecking(tx, current);
+        });
+      return result.kind === 'blocked' ? this.#park(result.reason) : result;
+    }
     if (result.kind === 'result') {
       const output = admit(result.value);
       if (!output) throw new Error('Ask result rejected');
@@ -1420,6 +1617,16 @@ export class Attention {
           // An earlier normal key may have a trigger sequence older than the
           // check; allocate a new successor for additions and restorations.
           this.#refresh(tx, address, true);
+        } else if (
+          owner.triggerId &&
+          input.model.messagesRead.some(
+            (entry) =>
+              entry.id === owner.triggerId &&
+              entry.version === owner.triggerVersion &&
+              !entry.tombstone,
+          )
+        ) {
+          this.#clear(tx, owner, true);
         }
       });
       this.options.onOutcome?.(publication);

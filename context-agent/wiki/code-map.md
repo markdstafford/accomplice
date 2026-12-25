@@ -826,10 +826,21 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 ## AI configuration and Settings
 
 - `apps/service/src/ai-runtime.ts` owns writer-side pauses, input budgets and
-  `ai.endpoint.probe`. `ai-recover-dead.ts` owns the private versioned audit,
-  conservative upgrade spending gate and bounded AI retention.
+  `ai.endpoint.probe`. It separately schedules `ai.timeout.diagnostic` for first
+  API timeouts. `ai-check-retry.ts` owns saved slots, the scoped batch drain
+  and producer-owned rebinding of interrupted AI carriers (migration 0047).
+  A Team-to-API route edit moves waiting slots into the API endpoint's drain.
+  `ai-jobs.ts` hands the slot and any Asks reply ownership to the same-key
+  continuation in the old job's guarded commit.
+  `ai-recover-dead.ts` owns the private versioned audit,
+  conservative upgrade spending gate and bounded AI retention, including finished
+  retry carriers and genuine execution stops.
 - `packages/ai/src/outcomes.ts` defines the closed diagnostic fields; the adapter
   transport sanitizes codes and captures stop evidence before the broker crosses IPC.
+  API inference uses a 45-second transport deadline and probe requests use ten
+  seconds. Jobs' optional destination timing separates FIFO wait from a
+  grant-started guard. `claude-deadline.ts` supplies the shared absolute child
+  and parent Team cutoff.
 - `apps/service/src/live/transport.ts` returns a typed catch-up response for
   Browse until a safe snapshot exists. Refresh can promote a short ordered prefix
   during import; the legacy whole-prefix eligibility rebuild is still in `visibility/replay.ts`.
@@ -860,6 +871,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/contract/src/ai/` defines wire schemas; the SDK projects methods
   from the catalog. Credential writes do not automatically retry a lost
   response; replay requires the original action key and re-entered key.
+- `apps/service/src/ai-incomplete-checks.ts` authorizes and pages status under
+  the publication permit. It reads the separate writer-owned storage gate
+  without waiting on credentials. `apps/mac/src/ai/incomplete-checks.tsx`
+  shows the Routing table and reopens the standard preview with a fresh
+  admission read.
 - `apps/mac/src/ai/` owns the Settings task profile selectors, editors, usage
   and scoped embedding confirmation dialog. Profiles and Endpoints use the shared
   `DetailList` / `DetailListItem` in `packages/ui/src/components/display.tsx` for markerless semantic

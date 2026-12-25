@@ -20,6 +20,8 @@ export type InvalidOutputReason = (typeof invalidOutputReasons)[number];
 
 export type FailureDiagnostics = {
   failureClass: FailureClass;
+  /** Closed inference evidence independent of the coarse usage class. */
+  inferenceFailure?: 'timeout' | 'input-too-long';
   httpStatus: number | null;
   providerErrorCode: string | null;
   retryAfterMs: number | null;

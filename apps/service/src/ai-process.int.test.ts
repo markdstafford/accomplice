@@ -1274,7 +1274,7 @@ test('the emitted writer keeps inference quota paused after a successful configu
       expect(job()).toMatchObject({
         state: 'blocked',
         attempts: 0,
-        blocked_reason: 'ai-endpoint-paused:anthropic-default',
+        blocked_reason: expect.stringMatching(/^ai-failed-input:/),
       }),
     { timeout: 4000 },
   );
@@ -1344,14 +1344,15 @@ function fixtureLoad() {
   return db((db) =>
     db
       .prepare(
-        `SELECT state, blocked_reason AS reason,
+        `SELECT state, CASE WHEN blocked_reason LIKE 'ai-failed-input:%'
+           THEN 'ai-failed-input' ELSE blocked_reason END AS reason,
            count(*) AS keys, sum(claims) AS claims, max(claims) AS maxClaims
          FROM (
            SELECT jobs.key, jobs.state, jobs.blocked_reason, count(a.id) AS claims
            FROM jobs LEFT JOIN job_attempts a ON a.job_id = jobs.id
            WHERE jobs.type = 'fixture.grouping-judge'
            GROUP BY jobs.key, jobs.state, jobs.blocked_reason
-         ) GROUP BY state, blocked_reason`,
+         ) GROUP BY state, reason`,
       )
       .all(),
   );
@@ -1367,7 +1368,7 @@ test('a continuous inference outage parks 1,000 logical keys without dead jobs o
       expect(fixtureLoad()).toEqual([
         {
           state: 'blocked',
-          reason: 'ai-endpoint-paused:anthropic-default',
+          reason: 'ai-failed-input',
           keys: 1000,
           claims: expect.any(Number),
           maxClaims: expect.any(Number),
@@ -1786,13 +1787,13 @@ test('emitted Team summary waits for scoped consent and publishes through the no
   await server.stop();
 }, 30_000);
 
-test('an unsettled send stays held across restart, disconnect, and reassignment', async () => {
+test('a Team handoff interrupted by restart retries without using answered allowance', async () => {
   seedTeamSource();
   const before = await launch(undefined, false, false, undefined, true);
   const { attest, scope } = await configureTeam(before, 'included');
   await before.state({ mode: 'barrier' });
   const { address } = await postTeamMessage(before);
-  const active = await before.client.updateAiSubscription({
+  await before.client.updateAiSubscription({
     body: { ...scope, action: 'enable', expectedVersion: attest.version },
   });
   await vi.waitFor(
@@ -1800,79 +1801,29 @@ test('an unsettled send stays held across restart, disconnect, and reassignment'
       await before.state({ advance: 5000 });
       expect((await before.state()).teamCalls).toHaveLength(1);
     },
-    { timeout: 6_000, interval: 50 },
+    { timeout: 6000, interval: 50 },
   );
-  expect(
-    db((db) => db.prepare('SELECT status FROM ai_subscription_calls').all()),
-  ).toEqual([{ status: 'possible' }]);
   await before.crash();
+
   const after = await launch(undefined, false, false, undefined, true);
-  const paused = await after.client.getAiSubscription({});
-  expect(paused.pause?.reason).toBe('ambiguous');
-  expect(
-    db((db) => db.prepare('SELECT status FROM ai_subscription_calls').all()),
-  ).toEqual([{ status: 'held' }]);
-  expect(
-    db((db) => db.prepare('SELECT outcome, cost_kind FROM ai_usage').all()),
-  ).toEqual([{ outcome: 'indeterminate', cost_kind: 'unknown' }]);
-  const retired = await after.client.updateAiSubscription({
-    body: { action: 'disconnect', expectedVersion: paused.version },
-  });
-  expect(retired.binding).toBeNull();
-  expect(retired.pause?.reason).toBe('ambiguous');
-  expect(retired.version).toBeGreaterThan(active.version);
-  expect(await after.conversationRead(address)).toMatchObject({
-    row: { properties: { summary: { state: 'pending' } } },
-  });
-  const endpoint = await after.client.createAiEndpoint({
-    body: {
-      name: 'Fixture alternate endpoint',
-      protocol: 'openai-compatible',
-      baseAddress: 'http://127.0.0.1:9999/v1',
-      allowInsecureLoopback: true,
-      credentialId: null,
-    },
-  });
-  const alternate = await after.client.createAiProfile({
-    body: {
-      kind: 'language',
-      name: 'Fixture alternate',
-      model: 'fixture-chat',
-      settings: {},
-      target: { kind: 'remote', endpointId: endpoint.id },
-    },
-  });
-  await after.client.updateAiRoute({
-    params: { task: 'conversation-summary' },
-    body: {
-      profileId: alternate.id,
-      expectedVersion: scope.selections[0]!.routeVersion,
-    },
-  });
   await vi.waitFor(
     async () => {
       await after.state({ advance: 5000 });
-      expect(
-        db((db) =>
-          db
-            .prepare(
-              "SELECT state, blocked_reason FROM jobs WHERE type='conversations.conversation-summary' ORDER BY id DESC LIMIT 1",
-            )
-            .get(),
-        ),
-      ).toMatchObject({
-        state: 'blocked',
-        blocked_reason: expect.stringMatching(/^ai-failed-input:/),
+      expect(await after.conversationRead(address)).toMatchObject({
+        row: { properties: { summary: { state: 'set' } } },
       });
     },
-    { timeout: 5000 },
+    { timeout: 9000, interval: 50 },
   );
-  const calls = await after.state();
-  expect(calls.teamCalls).toEqual([]);
-  expect(calls.calls.every((call) => call.path.endsWith('/models'))).toBe(true);
-  expect(
-    db((db) => db.prepare('SELECT outcome, cost_kind FROM ai_usage').all()),
-  ).toEqual([{ outcome: 'indeterminate', cost_kind: 'unknown' }]);
+  expect((await after.state()).teamCalls).toHaveLength(1);
+  const settlements = summarySettlements();
+  expect(settlements).toHaveLength(2);
+  expect(settlements).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ outcome: 'indeterminate', status: 'settled' }),
+      expect.objectContaining({ outcome: 'success', status: 'settled' }),
+    ]),
+  );
   await after.stop();
 }, 30_000);
 
@@ -1933,7 +1884,7 @@ test.each(['prepare-barrier', 'barrier'] as const)(
   30_000,
 );
 
-test('Team quota parks until scoped recovery, a fresh check, and explicit Resume', async () => {
+test('matching Team inspection allows one real trial without a manual Resume', async () => {
   seedTeamSource();
   const server = await launch(undefined, false, false, undefined, true);
   const { attest, scope } = await configureTeam(server, 'included');
@@ -1946,55 +1897,18 @@ test('Team quota parks until scoped recovery, a fresh check, and explicit Resume
     async () => {
       await server.state({ advance: 5000 });
       const s = await server.client.getAiSubscription({});
-      return s.pause?.reason === 'quota' ? s : undefined;
+      return s.availability?.reason === 'quota' ? s : undefined;
     },
-    { description: 'quota pause', deadlineMs: 5_000, intervalMs: 50 },
+    { description: 'automatic quota wait', deadlineMs: 5000, intervalMs: 50 },
   );
-  await vi.waitFor(
-    () =>
-      expect(teamSummaryAttempts()).toEqual([
-        {
-          state: 'blocked',
-          blocked_reason: 'needs-setup:route:conversation-summary',
-          outcome: 'blocked',
-        },
-      ]),
-    { timeout: 5_000 },
-  );
-  const resume = {
-    ...scope,
-    action: 'resume',
-    pauseGeneration: paused.pause!.generation,
-  } as const;
-  await expect(
-    server.client.updateAiSubscription({
-      body: { ...resume, expectedVersion: paused.version },
-    }),
-  ).rejects.toMatchObject({ status: 409 });
-  const recovery = await server.client.updateAiSubscription({
-    body: {
-      action: 'record-quota-recovery',
-      expectedVersion: paused.version,
-      binding: scope.binding,
-      pauseGeneration: paused.pause!.generation,
-      observedAt: Date.now(),
-      observation: 'available',
-      source: 'quota-settings',
-      noBillingChange: true,
-    },
-  });
-  await expect(
-    server.client.updateAiSubscription({
-      body: { ...resume, expectedVersion: recovery.version },
-    }),
-  ).rejects.toMatchObject({ status: 409 });
-  const rechecked = await server.client.updateAiSubscription({
-    body: { action: 'check', expectedVersion: recovery.version },
-  });
-  expect(rechecked.status).toBe('paused');
+  expect(paused.pause).toBeNull();
   expect((await server.state({ mode: 'ok' })).teamCalls).toHaveLength(1);
-  await server.client.updateAiSubscription({
-    body: { ...resume, expectedVersion: rechecked.version },
+  const inspected = await server.client.updateAiSubscription({
+    body: { action: 'check', expectedVersion: paused.version },
+  });
+  expect(inspected.availability).toEqual({
+    reason: 'quota',
+    nextCheckAt: null,
   });
   await vi.waitFor(
     async () => {
@@ -2003,11 +1917,248 @@ test('Team quota parks until scoped recovery, a fresh check, and explicit Resume
         row: { properties: { summary: { state: 'set' } } },
       });
     },
-    { timeout: 5_000 },
+    { timeout: 6000, interval: 50 },
   );
   expect((await server.state()).teamCalls).toHaveLength(2);
+  expect(
+    (await server.client.getAiSubscription({})).availability,
+  ).toBeUndefined();
   await server.stop();
 }, 30_000);
+
+test.each([false, true])(
+  'moving the only Team task to API preserves its late retry slot (owner hold: %s)',
+  async (ownerHold) => {
+    seedTeamSource();
+    const server = await launch(undefined, false, false, undefined, true);
+    const { client } = server;
+    const { attest, scope } = await configureTeam(server, 'included');
+    const api = await client.updateAiProfile({
+      params: { id: 'stronger' },
+      body: {
+        name: 'Synthetic API summary',
+        kind: 'language',
+        model: 'claude-sonnet-4-6',
+        settings: {},
+        expectedRevisionId: 'stronger:1',
+        target: { kind: 'remote', endpointId: 'anthropic-default' },
+      },
+    });
+    await connect(client, providerKey);
+    await server.state({ mode: 'ambiguous' });
+    const { address } = await postTeamMessage(server);
+    await client.updateAiSubscription({
+      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+    });
+    const hour = 3_600_000;
+    const saved = () =>
+      db((reader) =>
+        reader
+          .prepare<
+            [],
+            {
+              job_id: number;
+              destination: string;
+              phase: number;
+              sent_at: number;
+              due_at: number;
+              state: string;
+              jobState: string;
+              blocked_reason: string | null;
+            }
+          >(
+            `SELECT r.job_id, r.destination, r.phase, r.sent_at, r.due_at, r.state,
+            j.state AS jobState, j.blocked_reason
+          FROM ai_check_retry r JOIN jobs j ON j.id = r.job_id
+          WHERE r.check_kind = 'summary'`,
+          )
+          .get(),
+      );
+    const slot = await waitFor(
+      async () => {
+        await server.state({ advance: 5000 });
+        const row = saved();
+        return row?.phase === 2 && row.jobState === 'blocked' ? row : undefined;
+      },
+      {
+        description: 'Team prompt retry settled',
+        deadlineMs: 5000,
+        intervalMs: 25,
+      },
+    );
+    expect(slot.due_at - slot.sent_at).toBe(hour);
+    let before = slot;
+    for (const phase of [3, 4, 5, 6]) {
+      await server.state({ advance: before.due_at - before.sent_at + 5000 });
+      before = await waitFor(
+        () => {
+          const row = saved();
+          return row?.phase === phase && row.jobState === 'blocked'
+            ? row
+            : undefined;
+        },
+        {
+          description: `Team retry phase ${phase}`,
+          deadlineMs: 5000,
+          intervalMs: 25,
+        },
+      );
+    }
+    expect(before).toMatchObject({
+      state: 'waiting',
+      destination: 'subscription:claude-team',
+      blocked_reason: expect.stringMatching(/^ai-failed-input:/),
+    });
+    expect(before.due_at - before.sent_at).toBe(16 * hour);
+    if (ownerHold) {
+      const current = await client.getAiSubscription({});
+      const denied = await client.updateAiSubscription({
+        body: {
+          action: 'attest',
+          binding: scope.binding,
+          expectedVersion: current.version,
+          policy: {
+            permissionSource: 'workspace-admin',
+            permissionObservedAt: Date.now(),
+            source: 'workspace-admin',
+            observedAt: Date.now(),
+            permission: false,
+            allowance: 'available',
+            extraUsage: 'disabled',
+            usesCredits: false,
+          },
+        },
+      });
+      expect(denied.pause?.reason).toBe('permission');
+      expect(await client.listAiIncompleteChecks({ query: {} })).toMatchObject({
+        items: [
+          { check: 'summary', condition: 'team-review', retryAtMs: null },
+        ],
+      });
+    }
+
+    await server.state({ mode: 'fail-once' });
+    const route = await client.updateAiRoute({
+      params: { task: 'conversation-summary' },
+      body: {
+        profileId: api.id,
+        expectedVersion: scope.selections[0]!.routeVersion,
+      },
+    });
+    const team = await client.getAiSubscription({});
+    expect(team.enabled).toEqual([]);
+    expect(team.pause?.reason ?? null).toBe(ownerHold ? 'permission' : null);
+    expect(await client.listAiIncompleteChecks({ query: {} })).toMatchObject({
+      items: [
+        {
+          check: 'summary',
+          condition: 'dated',
+          retryAtMs: before.due_at,
+          team: false,
+        },
+      ],
+    });
+    expect(saved()).toMatchObject({
+      job_id: before.job_id,
+      phase: 6,
+      due_at: before.due_at,
+      destination: 'anthropic-default',
+    });
+    const wire = async () => {
+      const state = await server.state();
+      return {
+        api: state.calls.filter(({ model }) => model).map(({ model }) => model),
+        team: state.teamCalls.length,
+      };
+    };
+    await server.state({ advance: 15 * hour });
+    expect(await wire()).toEqual({ api: [], team: 6 });
+
+    await server.state({ advance: hour + 5000 });
+    const continued = await waitFor(
+      () => {
+        const row = saved();
+        return row?.jobState === 'pending' && row.job_id !== before.job_id
+          ? row
+          : undefined;
+      },
+      {
+        description: 'retry now belongs to the API continuation',
+        deadlineMs: 5000,
+        intervalMs: 25,
+      },
+    );
+    expect(continued).toMatchObject({
+      phase: 6,
+      due_at: before.due_at,
+      state: 'released',
+    });
+    expect(
+      db((reader) =>
+        reader
+          .prepare('SELECT state FROM jobs WHERE id = ?')
+          .pluck()
+          .get(before.job_id),
+      ),
+    ).toBe('done');
+    await server.state({ advance: 60_000 }); // Normal summary-job debounce.
+    const after = await waitFor(
+      () => {
+        const row = saved();
+        return row && row.job_id !== before.job_id && row.jobState === 'blocked'
+          ? row
+          : undefined;
+      },
+      {
+        description: 'API continuation settled its first unanswered send',
+        deadlineMs: 5000,
+        intervalMs: 25,
+      },
+    );
+    expect(after).toMatchObject({
+      phase: 6,
+      state: 'waiting',
+      destination: 'anthropic-default',
+    });
+    expect(after.sent_at).toBeGreaterThanOrEqual(before.due_at);
+    expect(after.due_at - after.sent_at).toBe(24 * hour);
+    expect(await wire()).toEqual({ api: ['claude-sonnet-4-6'], team: 6 });
+
+    await server.state({ mode: 'route-summary', advance: 24 * hour + 5000 });
+    await vi.waitFor(
+      async () => {
+        expect(await server.conversationRead(address)).toMatchObject({
+          row: {
+            properties: {
+              summary: { state: 'set', value: 'Synthetic API summary.' },
+            },
+          },
+        });
+      },
+      { timeout: 5000, interval: 25 },
+    );
+    expect(await wire()).toEqual({
+      api: Array(3).fill('claude-sonnet-4-6'),
+      team: 6,
+    });
+    expect(
+      db((reader) =>
+        reader
+          .prepare(
+            `SELECT attempt_kind AS kind, count(*) AS n
+        FROM ai_usage WHERE profile_revision_id = ? GROUP BY attempt_kind ORDER BY attempt_kind`,
+          )
+          .all(route.revisionId),
+      ),
+    ).toEqual([
+      { kind: 'job', n: 2 },
+      { kind: 'probe', n: 1 },
+    ]);
+    expect(saved()).toBeUndefined();
+    await server.stop();
+  },
+  40_000,
+);
 
 test.each([
   ['invalid', 'schema-mismatch', 2],
@@ -2060,6 +2211,20 @@ test.each([
     }
     const { teamCalls, teamRuntime } = await server.state();
     expect(teamCalls).toHaveLength(attempts);
+    const status = await server.client.listAiIncompleteChecks({
+      query: { limit: '1' },
+    });
+    expect(status).toMatchObject({
+      items: [
+        {
+          conversation: { id: 'r-' + address },
+          check: 'summary',
+          condition: 'stopped',
+          reason: reason === 'schema-mismatch' ? 'unreadable' : reason,
+        },
+      ],
+      next: null,
+    });
     if (mode !== 'invalid')
       expect(teamRuntime).toEqual({ prepares: 1, inputCounts: 1 });
     await server.stop();
@@ -2432,10 +2597,10 @@ function summarySettlements() {
 }
 
 const rejectionSettlement = {
-  status: 'held',
-  handoff: 'confirmed',
+  status: 'settled',
+  handoff: 'indeterminate',
   continuation: null,
-  reservations: 1,
+  reservations: 0,
   outcome: 'indeterminate',
   provider_error_code: 'claude-team-identity-or-billing',
   input_tokens: null,
@@ -2497,8 +2662,14 @@ test.each([
       ...rejectionSettlement,
       ...(mode === 'invalid-init' && { handoff: 'not-sent' }),
       ...(mode === 'lost-reply' && { handoff: 'indeterminate' }),
-      ...(ambiguous && { provider_error_code: 'claude-team-ambiguous' }),
+      ...(mode === 'ambiguity' && { handoff: 'confirmed' }),
+      ...(ambiguous && {
+        status: 'settled',
+        reservations: 0,
+        provider_error_code: 'claude-team-ambiguous',
+      }),
       ...(quota && {
+        handoff: 'confirmed',
         status: 'settled',
         reservations: 0,
         outcome: 'failed',
@@ -2508,39 +2679,55 @@ test.each([
     await vi.waitFor(
       async () => {
         const state = await server.state({ advance: 5000 });
-        expect(summarySettlements()).toEqual([expected]);
+        expect(summarySettlements()).toEqual(
+          ambiguous ? [expected, expected] : [expected],
+        );
         expect(state.diagnosticAttempts).toBe(
           Number(entry !== null || mode.endsWith('-sink-failure')),
         );
-        expect(teamSummaryAttempts()).toMatchObject([
-          { state: 'blocked', outcome: 'blocked' },
-        ]);
+        expect(teamSummaryAttempts().at(-1)).toMatchObject({
+          state: 'blocked',
+          outcome: 'blocked',
+        });
       },
       { timeout: 6000 },
     );
-    const paused = await server.client.getAiSubscription({});
-    expect(paused).toMatchObject({
-      status: 'paused',
-      pause: {
-        reason: quota ? 'quota' : 'ambiguous',
-        independentReview: !quota && !ambiguous,
-      },
-      enabled: [],
-    });
-    const rechecked = await server.client.updateAiSubscription({
-      body: { action: 'check', expectedVersion: paused.version },
-    });
-    expect(rechecked.pause).toEqual(paused.pause);
+    const availability = await server.client.getAiSubscription({});
+    if (quota)
+      expect(availability).toMatchObject({
+        status: 'paused',
+        pause: null,
+        availability: { reason: 'quota' },
+        enabled: [],
+      });
+    else if (ambiguous)
+      expect(availability).toMatchObject({ status: 'enabled', pause: null });
+    else {
+      expect(availability).toMatchObject({
+        status: 'paused',
+        pause: { reason: 'ambiguous', independentReview: true },
+        enabled: [],
+      });
+      const rechecked = await server.client.updateAiSubscription({
+        body: { action: 'check', expectedVersion: availability.version },
+      });
+      expect(rechecked.pause).toEqual(availability.pause);
+    }
     expect(await server.conversationRead(address)).toMatchObject({
       row: { properties: { summary: { state: 'pending' } } },
     });
 
-    expect(await server.state({ advance: 60 * 60_000 })).toMatchObject({
+    expect(await server.state()).toMatchObject({
       calls: [],
-      teamCalls: [{ recipe: 'summary', limit: 4096 }],
+      teamCalls: Array.from({ length: ambiguous ? 2 : 1 }, () => ({
+        recipe: 'summary',
+        limit: 4096,
+      })),
       diagnosticSafe: true,
     });
-    expect(summarySettlements()).toEqual([expected]);
+    expect(summarySettlements()).toEqual(
+      ambiguous ? [expected, expected] : [expected],
+    );
     await server.stop();
     const log = readFileSync(join(directory, 'service.log'), 'utf8');
     expect(diagnosticSentinel.test(log)).toBe(false);
@@ -2656,3 +2843,64 @@ test.each([
   },
   30_000,
 );
+
+test('an admitted Team identity mismatch retries once after the owner checks the binding and resumes', async () => {
+  seedTeamSource();
+  const server = await launch(undefined, false, false, undefined, 'installed');
+  const { attest, scope } = await configureTeam(server, 'included');
+  await server.state({ mode: 'invalid-stream-model' });
+  const { address } = await postTeamMessage(
+    server,
+    1,
+    'CPLAN',
+    'Synthetic summary',
+  );
+  await server.client.updateAiSubscription({
+    body: { ...scope, action: 'enable', expectedVersion: attest.version },
+  });
+  const paused = await waitFor(
+    async () => {
+      await server.state({ advance: 5000 });
+      const state = await server.client.getAiSubscription({});
+      return state.pause?.reason === 'ambiguous' ? state : undefined;
+    },
+    { description: 'Team mismatch hold', deadlineMs: 6000, intervalMs: 25 },
+  );
+  expect(summarySettlements()).toEqual([rejectionSettlement]);
+  expect(
+    await server.client.listAiIncompleteChecks({ query: {} }),
+  ).toMatchObject({
+    items: [{ check: 'summary', condition: 'team-review', retryAtMs: null }],
+  });
+  await server.state({ mode: 'normal', advance: 20_000 });
+  expect((await server.state()).teamCalls).toHaveLength(1);
+  const checked = await server.client.updateAiSubscription({
+    body: { action: 'check', expectedVersion: paused.version },
+  });
+  await server.client.updateAiSubscription({
+    body: {
+      ...scope,
+      action: 'resume',
+      expectedVersion: checked.version,
+      pauseGeneration: paused.pause!.generation,
+      acknowledgeHold: true,
+    },
+  });
+  await vi.waitFor(async () => {
+    await server.state({ advance: 5_000 });
+    expect(await server.conversationRead(address)).toMatchObject({
+      row: { properties: { summary: { state: 'set' } } },
+    });
+  });
+  expect((await server.state({ advance: 100_000 })).teamCalls).toHaveLength(2);
+  expect(summarySettlements()).toMatchObject([
+    { outcome: 'indeterminate' },
+    { outcome: 'success' },
+  ]);
+  expect(
+    await server.client.listAiIncompleteChecks({ query: {} }),
+  ).toMatchObject({
+    items: [],
+  });
+  await server.stop();
+});

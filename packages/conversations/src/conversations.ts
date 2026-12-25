@@ -1482,6 +1482,18 @@ export class Conversations {
     return this.#generated?.hasPropertiesObligation(tx, address) ?? false;
   }
 
+  rebindInterruptedGenerated(
+    tx: DatabaseTransaction,
+    previous: {
+      jobKey: string;
+      address: string;
+      viewer: string;
+      source: string;
+    },
+  ) {
+    return this.#generated?.rebindInterrupted(tx, previous);
+  }
+
   /** Writer-side scope resolution for consumers capturing an atomic user action. */
   rowsForPlace(
     db: ReadDatabase,

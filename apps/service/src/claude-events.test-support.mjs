@@ -208,6 +208,8 @@ export function checkedTeamFixture(directory, getMode, onSubmission) {
   });
   return {
     ...runtime,
+    // Keep fault injection on the fixture's wrapped preparation path.
+    prepareSession: undefined,
     async prepare(...args) {
       const seat = await runtime.prepare(...args);
       if (!seat) return null;

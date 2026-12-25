@@ -2,7 +2,11 @@ import OpenAI from 'openai';
 import { z } from 'zod';
 import type { Destination, Settings } from '../config.js';
 import { count, reportedCost } from '../rates.js';
-import { secureFetch, type AiFetch } from './transport.js';
+import {
+  REMOTE_INFERENCE_TIMEOUT_MS,
+  secureFetch,
+  type AiFetch,
+} from './transport.js';
 import type { OutputDiagnostics } from '../outcomes.js';
 
 export function openAi(
@@ -17,7 +21,6 @@ export function openAi(
     project: null,
     logLevel: 'off',
     maxRetries: 0,
-    timeout: 15_000,
     fetch: secureFetch(destination, fetchPort),
   });
 }
@@ -79,6 +82,7 @@ export async function chat(
   schema: Record<string, unknown>,
   schemaMode: boolean,
   signal: AbortSignal,
+  timeout = REMOTE_INFERENCE_TIMEOUT_MS,
 ) {
   if ('dimension' in settings) throw new Error('Language settings expected');
   const strictMode = schemaMode && strictCompatible(schema);
@@ -108,7 +112,7 @@ export async function chat(
         },
       }),
     },
-    { signal },
+    { signal, timeout },
   );
   const usage = response?.usage;
   const total = count(usage?.prompt_tokens);
@@ -181,10 +185,11 @@ export async function embeddings(
   inputs: string[],
   dimension: number,
   signal: AbortSignal,
+  timeout = REMOTE_INFERENCE_TIMEOUT_MS,
 ) {
   const response = await client.embeddings.create(
     { model, input: inputs, dimensions: dimension, encoding_format: 'float' },
-    { signal },
+    { signal, timeout },
   );
   const value = validateEmbeddings(response?.data, inputs.length, dimension);
   const diagnostics: OutputDiagnostics = {

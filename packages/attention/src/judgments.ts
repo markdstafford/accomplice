@@ -1725,6 +1725,29 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           : min;
   }
 
+  rebindInterrupted(tx: DatabaseTransaction, address: string, key: string) {
+    const binding = currentConversationBinding(tx.db);
+    const type = [model, bulkModel].find(
+      (lane) => jobKey(lane, address) === key,
+    );
+    if (
+      !type ||
+      !binding ||
+      !currentConversationRow(tx.db, binding, address) ||
+      this.jobs.hasObligation(
+        tx,
+        jobKey(type === model ? bulkModel : model, address),
+      )
+    )
+      return;
+    return this.#modelQueue(
+      tx,
+      address,
+      this.jobs.tuning.minBasePriority,
+      type === model,
+    );
+  }
+
   #modelQueue(
     tx: DatabaseTransaction,
     address: string,
@@ -1743,7 +1766,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     if (!supersedesRoute && this.jobs.hasObligation(tx, other)) return;
     seen.add(key);
     this.#requested.set(tx, seen);
-    this.jobs.enqueue(tx, { type, key, payload: { address }, priority });
+    return this.jobs.enqueue(tx, { type, key, payload: { address }, priority });
   }
 
   #judge(

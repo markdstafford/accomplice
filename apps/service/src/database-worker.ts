@@ -40,6 +40,7 @@ import {
   ConversationUnavailable,
   conversationOutputBudget,
   currentConversationPublication,
+  currentConversationBinding,
   type RebuildWrite,
 } from '@accomplice/conversations';
 import { Participants } from '@accomplice/participants';
@@ -313,6 +314,15 @@ async function start({
       jobs,
       readiness,
       fixtureClock?.clock.now,
+      () =>
+        send({
+          type: 'job_event',
+          event: {
+            event: 'worker',
+            type: 'ai.inference',
+            outcome: 'team-session-wait',
+          },
+        }),
     );
     const calls = new AiJobs(
       db,
@@ -589,6 +599,19 @@ async function start({
     });
     const asks = (attention = new Attention(db, properties, jobs, {
       referencePermission,
+      retireReplyRetry: (tx, key, jobId) =>
+        dispatch.runtime.retries.retireCarrier(tx, key, jobId),
+      exhaustReplyRetry: (tx, key, job) =>
+        dispatch.runtime.retries.executionExhausted(tx, key, job),
+      stoppedReplyRetry: (snapshot, key, jobId) =>
+        dispatch.runtime.retries.stoppedCarrier(snapshot, key, jobId),
+      interruptedReply: (snapshot, key, jobId, trigger) =>
+        dispatch.runtime.retries.ownsInterruptedCarrier(
+          snapshot,
+          key,
+          jobId,
+          trigger,
+        ),
       selectRoute(snapshot) {
         const state = aiSnapshot(snapshot);
         const selected = state.routes.find(
@@ -661,6 +684,12 @@ async function start({
         };
       },
     }));
+    dispatch.runtime.retries.rebindReply = (tx, key, jobId) =>
+      asks.rebindInterruptedReply(tx, key, jobId);
+    dispatch.runtime.retries.transferReply = (tx, key, oldJobId, newJobId) =>
+      asks.transferReplyCarrier(tx, key, oldJobId, newJobId);
+    dispatch.runtime.retries.releaseReply = (tx, key, jobId) =>
+      asks.releaseInterruptedReply(tx, key, jobId);
     const topics = (personalTopics = new Topics(db, properties, jobs, {
       embeddings,
       viewer: 'local',
@@ -824,6 +853,36 @@ async function start({
         },
       },
     ));
+    dispatch.runtime.retries.rebindProducer = (tx, row) => {
+      const { jobKey, address, source, viewer, ownerProof } = row;
+      const binding = currentConversationBinding(tx.db);
+      if (!binding || binding.viewer !== viewer || binding.sourceId !== source)
+        return;
+      if (address)
+        return (
+          asks.rebindInterruptedGeneration(tx, address, jobKey) ??
+          judgments.rebindInterrupted(tx, address, jobKey) ??
+          topics.rebindInterrupted(tx, address, jobKey) ??
+          lifecycle.rebindInterrupted(tx, address, jobKey) ??
+          formation.rebindInterruptedGenerated(tx, {
+            jobKey,
+            address,
+            viewer,
+            source,
+          })
+        );
+      if (
+        !ownerProof?.length ||
+        !properties.materialSnapshotAccessible(tx.db, ownerProof, {
+          lastKnown: true,
+        })
+      )
+        return;
+      return (
+        formation.grouping?.rebindInterrupted(tx, jobKey) ??
+        embeddings.rebindInterrupted(tx, jobKey)
+      );
+    };
     formation.observeProjection({
       admitNewMessages: (tx, ids, reshaped) =>
         lifecycle.admitNewMessages(tx, ids, reshaped),

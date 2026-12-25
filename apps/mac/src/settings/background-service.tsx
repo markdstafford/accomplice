@@ -6,7 +6,10 @@ import {
   SettingsField,
 } from '@accomplice/ui';
 import type { ConnectionState } from '../connection/controller.js';
-import type { NativeClient } from '../connection/native.js';
+import {
+  registrationFailureMessage,
+  type NativeClient,
+} from '../connection/native.js';
 import { focusAvailable } from '../shell/focus.js';
 
 const maintenance =
@@ -43,7 +46,7 @@ export function BackgroundServiceSettings({
   async function run(
     perform: (() => Promise<void>) | undefined,
     success: string,
-    failure: string,
+    failure: string | ((error: unknown) => string),
   ) {
     if (!perform || operation.current) return;
     operation.current = true;
@@ -52,8 +55,8 @@ export function BackgroundServiceSettings({
     try {
       await perform();
       setMessage(success);
-    } catch {
-      setMessage(failure);
+    } catch (error) {
+      setMessage(typeof failure === 'string' ? failure : failure(error));
     } finally {
       operation.current = false;
       setBusy(false);
@@ -165,7 +168,13 @@ export function BackgroundServiceSettings({
               void run(
                 native.setupBackgroundService,
                 'Background service registration confirmed.',
-                'Setup could not be confirmed. Check the current status and try again.',
+                (error) =>
+                  error === 'registration-failed'
+                    ? registrationFailureMessage
+                    : error === 'supervisor-unavailable' ||
+                        error === 'supervisor-deadline'
+                      ? 'Could not start the background service. Retry to check it again.'
+                      : 'Setup could not be confirmed. Check the current status and try again.',
               )
             }
           >
@@ -195,9 +204,9 @@ export function BackgroundServiceSettings({
           </p>
           <p>
             To delete logs, remove the Accomplice folder from{' '}
-            <code>~/Library/Logs/</code>. In Keychain Access, delete only
-            Accomplice items for <code>com.accomplice.service</code> and{' '}
-            <code>com.accomplice.service.slots</code>.
+            <code>~/Library/Logs/</code>. Installed Accomplice Keychain items
+            start with <code>com.accomplice.service.installed.v</code>. Leave
+            development Keychain items alone.
           </p>
         </SettingsField>
       )}

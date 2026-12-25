@@ -11,10 +11,9 @@
   <key>ProgramArguments</key>
   <array>
     <string>node</string>
-    <string>--input-type=module</string>
     <string>--no-global-search-paths</string>
     <string>--eval</string>
-    <string>import { dirname, resolve } from 'node:path'; import { pathToFileURL } from 'node:url'; await import(pathToFileURL(resolve(dirname(process.execPath), '../app/dist/installed.js')).href);</string>
+    <string>const { dirname, resolve } = require('node:path'); const { pathToFileURL } = require('node:url'); import(pathToFileURL(resolve(dirname(process.execPath), '../app/dist/installed.js')).href).catch(() => { console.error('Installed service import failed.'); process.exitCode = 1; });</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>

@@ -4,6 +4,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <string.h>
 
 #ifdef ACCOMPLICE_INSTALLED
 #include <mach-o/dyld.h>
@@ -11,12 +12,27 @@
 #include <pwd.h>
 #include <stdlib.h>
 
-static id openLoginKeychain(void) {
+#ifndef ACCOMPLICE_HELPER_GENERATION
+#error "Installed helper requires a generation"
+#endif
+#define STRINGIFY_INNER(value) #value
+#define STRINGIFY(value) STRINGIFY_INNER(value)
+#define INSTALLED_SERVICE "com.accomplice.service.installed.v" STRINGIFY(ACCOMPLICE_HELPER_GENERATION)
+#ifdef ACCOMPLICE_TEST_VARIANT
+__attribute__((used)) static const char variant[] = "different signed test helper";
+#endif
+
+static id openInstalledKeychain(void) {
+  SecKeychainRef keychain = NULL;
+#ifdef ACCOMPLICE_TEST_KEYCHAIN_PATH
+  OSStatus opened = SecKeychainOpen(ACCOMPLICE_TEST_KEYCHAIN_PATH, &keychain);
+#else
   struct passwd *account = getpwuid(geteuid());
   if (!account || !account->pw_dir || account->pw_dir[0] != '/') return nil;
   NSString *path = [@(account->pw_dir) stringByAppendingPathComponent:@"Library/Keychains/login.keychain-db"];
-  SecKeychainRef keychain = NULL;
-  if (SecKeychainOpen(path.fileSystemRepresentation, &keychain) != errSecSuccess) return nil;
+  OSStatus opened = SecKeychainOpen(path.fileSystemRepresentation, &keychain);
+#endif
+  if (opened != errSecSuccess || !keychain) return nil;
   id login = CFBridgingRelease(keychain);
   SecKeychainStatus status = 0;
   if (SecKeychainGetStatus((__bridge SecKeychainRef)login, &status) != errSecSuccess ||
@@ -24,30 +40,19 @@ static id openLoginKeychain(void) {
   return login;
 }
 
-// Capture the signed executables' designated requirements in a file-keychain
-// ACL. In particular, never use a null trusted list (all applications).
-static OSStatus addInstalledItem(NSMutableDictionary *item, BOOL bearer, id login) {
+// Explicitly trust only this signed helper, never all applications.
+static OSStatus addInstalledItem(NSMutableDictionary *item, id login) {
   char executable[PATH_MAX];
   uint32_t size = sizeof(executable);
   char canonical[PATH_MAX];
   if (_NSGetExecutablePath(executable, &size) != 0 ||
       !realpath(executable, canonical)) return errSecParam;
-  NSString *helper = @(canonical);
-  NSString *marker = @"/Contents/Resources/service/";
-  NSRange relative = [helper rangeOfString:marker options:NSBackwardsSearch];
-  if (relative.location == NSNotFound) return errSecParam;
-  NSString *client = [[helper substringToIndex:relative.location]
-    stringByAppendingString:@"/Contents/MacOS/accomplice-mac"];
-
-  SecTrustedApplicationRef trustedHelper = NULL, trustedClient = NULL;
+  SecTrustedApplicationRef trustedHelper = NULL;
   SecAccessRef access = NULL;
-  OSStatus status = SecTrustedApplicationCreateFromPath(helper.fileSystemRepresentation, &trustedHelper);
-  if (status == errSecSuccess && bearer)
-    status = SecTrustedApplicationCreateFromPath(client.fileSystemRepresentation, &trustedClient);
+  OSStatus status = SecTrustedApplicationCreateFromPath(canonical, &trustedHelper);
   if (status == errSecSuccess) {
-    NSArray *trusted = bearer
-      ? @[(__bridge id)trustedHelper, (__bridge id)trustedClient]
-      : @[(__bridge id)trustedHelper];
+    if (!trustedHelper) return errSecParam;
+    NSArray *trusted = @[(__bridge id)trustedHelper];
     status = SecAccessCreate(CFSTR("Accomplice"), (__bridge CFArrayRef)trusted, &access);
   }
   if (status == errSecSuccess) {
@@ -57,7 +62,6 @@ static OSStatus addInstalledItem(NSMutableDictionary *item, BOOL bearer, id logi
     status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
   }
   if (access) CFRelease(access);
-  if (trustedClient) CFRelease(trustedClient);
   if (trustedHelper) CFRelease(trustedHelper);
   return status;
 }
@@ -65,9 +69,7 @@ static OSStatus addInstalledItem(NSMutableDictionary *item, BOOL bearer, id logi
 
 static OSStatus addItem(NSMutableDictionary *item, id login) {
 #ifdef ACCOMPLICE_INSTALLED
-  BOOL bearer = [item[(__bridge id)kSecAttrService] isEqual:@"com.accomplice.service"] &&
-    [item[(__bridge id)kSecAttrAccount] isEqual:@"local-access"];
-  return addInstalledItem(item, bearer, login);
+  return addInstalledItem(item, login);
 #else
   (void)login;
   return SecItemAdd((__bridge CFDictionaryRef)item, NULL);
@@ -78,8 +80,12 @@ static OSStatus addItem(NSMutableDictionary *item, id login) {
 // Security.framework details. Only errSecItemNotFound maps to "missing".
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
-    if (argc < 4) return 1;
-    NSString *operation = @(argv[1]);
+    BOOL fixedBearer = NO;
+#ifdef ACCOMPLICE_INSTALLED
+    fixedBearer = argc == 2 && strcmp(argv[1], "read-local-bearer") == 0;
+#endif
+    if (!fixedBearer && argc < 4) return 1;
+    NSString *operation = fixedBearer ? @"get" : @(argv[1]);
     BOOL staging = [operation isEqualToString:@"stage"];
     BOOL retiring = [operation isEqualToString:@"retire"];
     if (staging || retiring) {
@@ -91,10 +97,18 @@ int main(int argc, const char *argv[]) {
           flock(guard, LOCK_EX | LOCK_NB) != 0) return 1;
       // Never release the fence until the Keychain operation has finished.
       // The descriptor is closed by the OS on process exit.
-    } else if (argc != 4) return 1;
+    } else if (!fixedBearer && argc != 4) return 1;
     if (SecKeychainSetUserInteractionAllowed(false) != errSecSuccess) return 1;
-    NSString *itemService = @(argv[2]);
-    NSString *itemAccount = @(argv[3]);
+    NSString *itemService = fixedBearer ? @"com.accomplice.service" : @(argv[2]);
+    NSString *itemAccount = fixedBearer ? @"local-access" : @(argv[3]);
+#ifdef ACCOMPLICE_INSTALLED
+    if ([itemService isEqual:@"com.accomplice.service"])
+      itemService = @INSTALLED_SERVICE;
+    else if ([itemService isEqual:@"com.accomplice.service.slots"])
+      itemService = @INSTALLED_SERVICE @".slots";
+    else
+      return 1;
+#endif
     NSMutableDictionary *query = [@{
       (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
       (__bridge id)kSecAttrService: itemService,
@@ -102,7 +116,7 @@ int main(int argc, const char *argv[]) {
     } mutableCopy];
     id login = nil;
 #ifdef ACCOMPLICE_INSTALLED
-    login = openLoginKeychain();
+    login = openInstalledKeychain();
     if (!login) return 1;
     query[(__bridge id)kSecMatchSearchList] = @[login];
 #endif
@@ -125,7 +139,7 @@ int main(int argc, const char *argv[]) {
       // Bearer bootstrap observes an absence before generating bytes. A
       // concurrent creator must not be overwritten, even under an unexpected
       // Keychain race; the next boot will read the existing item.
-      if ([itemService isEqual:@"com.accomplice.service"] && [itemAccount isEqual:@"local-access"]) {
+      if ([itemService isEqual:@INSTALLED_SERVICE] && [itemAccount isEqual:@"local-access"]) {
         NSMutableDictionary *item = [query mutableCopy];
         [item addEntriesFromDictionary:attributes];
         return addItem(item, login) == errSecSuccess ? 0 : 1;
@@ -147,7 +161,8 @@ int main(int argc, const char *argv[]) {
       status = SecItemCopyMatching((__bridge CFDictionaryRef)match, read ? &result : NULL);
       NSData *data = CFBridgingRelease(result);
       if (status == errSecSuccess && read) {
-        if (![data isKindOfClass:[NSData class]]) return 1;
+        if (![data isKindOfClass:[NSData class]]) return fixedBearer ? 4 : 1;
+        if (fixedBearer && data.length != 43) return 4;
         [[NSFileHandle fileHandleWithStandardOutput] writeData:data];
       }
     } else {

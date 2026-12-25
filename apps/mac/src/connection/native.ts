@@ -12,6 +12,9 @@ type Events = {
   'undo-choice': null;
 };
 
+export const registrationFailureMessage =
+  'Could not register the background service. Check Login Items, then retry.';
+
 export type BackgroundStatus =
   | 'development'
   | 'needs-registration'

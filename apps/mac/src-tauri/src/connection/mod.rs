@@ -1,4 +1,6 @@
 mod installed;
+#[cfg(any(feature = "installed", test))]
+mod installed_bearer;
 mod intent;
 mod keychain;
 
@@ -79,9 +81,11 @@ pub struct ConnectionInfo {
 }
 
 #[tauri::command]
-pub async fn connection_info(
+pub async fn connection_info<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
     connection: State<'_, Connection>,
 ) -> Result<ConnectionInfo, NativeError> {
+    main_window(&window)?;
     let base_url = connection.origin()?.to_owned();
     let installed = connection.installed;
     spawn_blocking(move || {
@@ -122,7 +126,7 @@ pub async fn start_service(connection: State<'_, Connection>) -> Result<(), Nati
     .map_err(|_| NativeError::Internal)?
 }
 
-fn main_window(window: &tauri::WebviewWindow) -> Result<(), NativeError> {
+fn main_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), NativeError> {
     if window.label() != "main" {
         return Err(NativeError::NotMainWindow);
     }

@@ -25,10 +25,15 @@ until the first activation or deletion; the service then retires that item.
   variables, or files. Only `errSecItemNotFound` is treated as missing. The
   helper refuses interaction, and errors fail closed.
 
+- During signed replacement, reuse the exact signed helper even if new toolchain output
+  is available. An append-only source digest binds each generation; a credential reset
+  needs explicit acceptance and a fresh namespace. No migration or fallback reads touch
+  older installed or development items.
+
 **Constraints:** macOS builds require the Command Line Tools. Memory mode never
-executes the helper. The disposable GUI integration suite must confirm that the
-built helper can reuse an item across launchd restarts without prompting; a
-successful build or plist lint does not prove that.
+executes the helper. The signing job checks only its throwaway file;
+login-Keychain reuse and launchd behavior still need a spare-account check. Private
+`HOME` does not redirect the installed helper.
 
 **Rejected:** The `security` CLI for writes — a password argument is visible
 in process metadata. Plaintext or silent memory fallback — would rotate or

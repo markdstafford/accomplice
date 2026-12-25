@@ -1,15 +1,15 @@
-use std::{
-    ffi::{c_void, CString},
-    os::unix::ffi::OsStrExt,
-    ptr, slice,
-};
+#[cfg(not(feature = "installed"))]
+use std::{ffi::c_void, ptr, slice};
 
+#[cfg(any(not(feature = "installed"), test))]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
+#[cfg(any(not(feature = "installed"), test))]
 use crate::local_service_settings::{KEYCHAIN_SERVICE, LOCAL_ACCESS_ITEM};
 
 use super::NativeError;
 
+#[cfg(any(not(feature = "installed"), test))]
 #[derive(Debug)]
 enum ReadFailure {
     ItemNotFound,
@@ -17,14 +17,45 @@ enum ReadFailure {
     Invalid,
 }
 
+#[cfg(any(not(feature = "installed"), test))]
 trait Keychain {
     fn read(&self, service: &str, account: &str) -> Result<Vec<u8>, ReadFailure>;
 }
 
 pub fn local_access_secret() -> Result<Option<String>, NativeError> {
-    read_secret(&SystemKeychain)
+    #[cfg(not(feature = "installed"))]
+    {
+        read_secret(&SystemKeychain)
+    }
+    #[cfg(feature = "installed")]
+    {
+        use super::installed_bearer::{read_bearer, BearerFailure};
+
+        let exe = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(|_| NativeError::KeychainUnavailable)?;
+        let bundle = exe
+            .ancestors()
+            .nth(3)
+            .filter(|path| path.extension().is_some_and(|ext| ext == "app"))
+            .ok_or(NativeError::KeychainUnavailable)?;
+        if exe != bundle.join("Contents/MacOS/accomplice-mac") {
+            return Err(NativeError::KeychainUnavailable);
+        }
+        let helper = bundle.join("Contents/Resources/service/bin/keychain-helper");
+        if !helper.is_file() || helper.canonicalize().ok().as_ref() != Some(&helper) {
+            return Err(NativeError::KeychainUnavailable);
+        }
+        let generation =
+            include_str!("../../../../../tools/mac/keychain-helper-generation.txt").trim();
+        read_bearer(&helper, generation).map_err(|failure| match failure {
+            BearerFailure::Unavailable => NativeError::KeychainUnavailable,
+            BearerFailure::Invalid => NativeError::InvalidCredential,
+        })
+    }
 }
 
+#[cfg(any(not(feature = "installed"), test))]
 fn read_secret(keychain: &impl Keychain) -> Result<Option<String>, NativeError> {
     match keychain.read(KEYCHAIN_SERVICE, LOCAL_ACCESS_ITEM) {
         Ok(bytes) => {
@@ -44,15 +75,13 @@ fn read_secret(keychain: &impl Keychain) -> Result<Option<String>, NativeError> 
     }
 }
 
+#[cfg(not(feature = "installed"))]
 struct SystemKeychain;
 
-// Installed builds use the effective account's login file keychain and
-// never prompt. The development adapter retains its default-Keychain flow.
+// Preserve the development adapter's default-Keychain and prompt behavior.
+#[cfg(not(feature = "installed"))]
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
-    fn SecKeychainSetUserInteractionAllowed(allowed: u8) -> i32;
-    fn SecKeychainOpen(path: *const libc::c_char, keychain: *mut *const c_void) -> i32;
-    fn SecKeychainGetStatus(keychain: *const c_void, state: *mut u32) -> i32;
     fn SecKeychainCopyDefault(keychain: *mut *const c_void) -> i32;
     fn SecKeychainFindGenericPassword(
         keychain: *const c_void,
@@ -67,13 +96,16 @@ unsafe extern "C" {
     fn SecKeychainItemFreeContent(attributes: *mut c_void, data: *mut c_void) -> i32;
 }
 
+#[cfg(not(feature = "installed"))]
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(obj: *const c_void);
 }
 
+#[cfg(not(feature = "installed"))]
 const ITEM_NOT_FOUND: i32 = -25300; // errSecItemNotFound
 
+#[cfg(not(feature = "installed"))]
 impl Keychain for SystemKeychain {
     fn read(&self, service: &str, account: &str) -> Result<Vec<u8>, ReadFailure> {
         let mut keychain = ptr::null();
@@ -83,24 +115,7 @@ impl Keychain for SystemKeychain {
         // live for the entire call with their exact byte lengths. Release the
         // retained keychain and Security-owned bytes with the matching APIs.
         unsafe {
-            if cfg!(feature = "installed") {
-                if SecKeychainSetUserInteractionAllowed(0) != 0 {
-                    return Err(ReadFailure::Unavailable);
-                }
-                let path = super::settings::account_home(libc::geteuid())
-                    .map_err(|_| ReadFailure::Unavailable)?
-                    .join("Library/Keychains/login.keychain-db");
-                let path = CString::new(path.as_os_str().as_bytes())
-                    .map_err(|_| ReadFailure::Unavailable)?;
-                if SecKeychainOpen(path.as_ptr(), &mut keychain) != 0 || keychain.is_null() {
-                    return Err(ReadFailure::Unavailable);
-                }
-                let mut state = 0;
-                if SecKeychainGetStatus(keychain, &mut state) != 0 || state & 1 == 0 {
-                    CFRelease(keychain);
-                    return Err(ReadFailure::Unavailable);
-                }
-            } else if SecKeychainCopyDefault(&mut keychain) != 0 || keychain.is_null() {
+            if SecKeychainCopyDefault(&mut keychain) != 0 || keychain.is_null() {
                 return Err(ReadFailure::Unavailable);
             }
             let status = SecKeychainFindGenericPassword(
@@ -162,6 +177,10 @@ mod tests {
         assert_eq!(
             read_secret(&FakeKeychain(Err(ReadFailure::Unavailable))),
             Err(NativeError::KeychainUnavailable)
+        );
+        assert_eq!(
+            read_secret(&FakeKeychain(Err(ReadFailure::Invalid))),
+            Err(NativeError::InvalidCredential)
         );
         for invalid in [
             b"not a token".as_slice(),

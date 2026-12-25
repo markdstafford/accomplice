@@ -66,3 +66,13 @@ test('packaging, locked dependencies, and raw native resources trigger packaging
     assert.equal(affectsPackage([...migration, path]), true, path);
   }
 });
+
+test('installed bootstrap and file-backed worker changes trigger packaging', () => {
+  for (const file of [
+    'installed',
+    'boot',
+    'database-client',
+    'database-worker',
+  ])
+    assert.equal(affectsPackage([`apps/service/src/${file}.ts`]), true, file);
+});

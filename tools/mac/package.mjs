@@ -3,11 +3,11 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   audit,
@@ -16,13 +16,24 @@ import {
   minimumMacOS,
   run,
 } from './native-payload.mjs';
+import { installedPlist, nodeInApp } from './installed-launch.mjs';
+import {
+  helperGeneration,
+  helperIdentifier,
+  helperInApp,
+} from './keychain-helper.mjs';
+import {
+  copyReusedHelper,
+  packagingOptions,
+  planHelper,
+  verifyReusedHelper,
+} from './helper-continuity.mjs';
+export { nodeInApp };
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const mac = join(root, 'apps/mac');
 const output = join(root, 'tools/mac/dist/package');
-const label = 'com.accomplice.service.installed.plist';
 const appName = 'Accomplice.app';
-export const nodeInApp = 'Contents/Resources/service/bin/node';
 const bundleId = 'com.accomplice.mac';
 
 export function signingIdentity(env = process.env, find = capture) {
@@ -83,7 +94,9 @@ export function verifyApp(app) {
   const main = join(app, 'Contents/MacOS/accomplice-mac');
   const node = join(app, nodeInApp);
   const { code } = inventory(app);
-  if (![main, node].every((file) => code.includes(file)))
+  if (
+    ![main, node, join(app, helperInApp)].every((file) => code.includes(file))
+  )
     throw new Error('Packaged entry points missing from Mach-O inventory');
   audit(
     app,
@@ -131,26 +144,35 @@ export function signCode(signing, file, id, entitlements) {
         '"',
     );
   if (entitlements) args.push('--entitlements', entitlements);
-  // codesign reports progress on stderr. Keep the log quiet, but show what
-  // it said when it fails.
+  // Native signing diagnostics can contain identity and path information.
   try {
     run('/usr/bin/codesign', [...args, file], {
       stdio: ['ignore', 'ignore', 'pipe'],
     });
-  } catch (error) {
-    process.stderr.write(String(error.stderr ?? ''));
-    throw error;
+  } catch {
+    throw new Error('Could not sign a Mac payload.');
   }
 }
 
 function packageMac() {
   const signing = signingIdentity();
-  rmSync(output, { recursive: true, force: true });
+  const options = packagingOptions(process.argv.slice(2), signing.name !== '-');
+  const generation = helperGeneration();
   mkdirSync(output, { recursive: true });
-  const temp = realpathSync(mkdtempSync(join(tmpdir(), 'accomplice-package-')));
-  const app = join(temp, appName);
-  const image = join(output, imageFilename(signing));
+  const temp = realpathSync(mkdtempSync(join(output, '.accomplice-package-')));
+  const source = join(temp, 'image-source');
+  const app = join(source, appName);
+  const image = join(temp, imageFilename(signing));
   try {
+    mkdirSync(source);
+    const continuity = planHelper(options, signing, generation, temp);
+    console.log(
+      'Installed Keychain helper continuity: ' + continuity.kind + '.',
+    );
+    if (continuity.kind === 'reset')
+      console.log(
+        'This build cannot keep the earlier helper. You will have to enter your Slack and AI credentials again.',
+      );
     run(process.execPath, ['../../tools/build-mac-bundle.mjs', '--installed'], {
       cwd: mac,
       // The helper must use this build's known staging path.
@@ -171,8 +193,13 @@ function packageMac() {
     );
     const agents = join(app, 'Contents/Library/LaunchAgents');
     mkdirSync(agents, { recursive: true });
-    cpSync(join(mac, 'src-tauri/LaunchAgents', label), join(agents, label));
-    run('/usr/bin/plutil', ['-lint', join(agents, label)], { stdio: 'ignore' });
+    cpSync(
+      join(mac, 'src-tauri/LaunchAgents', basename(installedPlist)),
+      join(app, installedPlist),
+    );
+    run('/usr/bin/plutil', ['-lint', join(app, installedPlist)], {
+      stdio: 'ignore',
+    });
     cpSync(
       join(root, 'tools/service/dist/service'),
       join(app, 'Contents/Resources/service'),
@@ -183,7 +210,11 @@ function packageMac() {
     );
     const main = join(app, 'Contents/MacOS/accomplice-mac');
     const node = join(app, nodeInApp);
+    const helper = join(app, helperInApp);
+    const reused = copyReusedHelper(continuity, helper);
     const { code, nested } = inventory(app);
+    if (!code.includes(helper))
+      throw new Error('Packaged helper missing from Mach-O inventory.');
     audit(
       app,
       (file) => (file.includes('/Resources/service/') ? node : main),
@@ -191,8 +222,7 @@ function packageMac() {
     );
     function identifier(file) {
       if (file === node) return 'com.accomplice.service.node';
-      if (file.endsWith('/dist/keychain-helper'))
-        return 'com.accomplice.service.keychain-helper';
+      if (file === helper) return helperIdentifier(generation);
       const name = relative(app, file).replace(
         /^Contents\/Resources\/service\/deps\/\d+\//,
         '',
@@ -202,7 +232,7 @@ function packageMac() {
       );
     }
     for (const file of code) {
-      if (file !== main)
+      if (file !== main && !(reused && file === helper))
         signCode(
           signing,
           file,
@@ -219,7 +249,7 @@ function packageMac() {
     console.log(
       'Verified staged app and ' + code.length + ' Mach-O signatures.',
     );
-    symlinkSync('/Applications', join(temp, 'Applications'));
+    symlinkSync('/Applications', join(source, 'Applications'));
     run('/usr/bin/hdiutil', [
       'create',
       '-quiet',
@@ -230,21 +260,35 @@ function packageMac() {
       '-format',
       'UDZO',
       '-srcfolder',
-      temp,
+      source,
       image,
     ]);
-    mountedImage(image, verifyApp);
+    mountedImage(image, (mounted) => {
+      verifyApp(mounted);
+      verifyReusedHelper(continuity, mounted);
+    });
+    renameSync(image, join(output, imageFilename(signing)));
     console.log(
       signing.name === '-'
         ? 'Accomplice: ad hoc, unsigned for distribution.'
         : 'Accomplice: signed, not notarized.',
     );
-  } catch (error) {
-    rmSync(image, { force: true });
-    throw error;
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) packageMac();
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    packageMac();
+  } catch (error) {
+    // Helpers return controlled diagnostics; native tool failures can include
+    // real app paths and certificate identities.
+    console.error(
+      error.code || error.status !== undefined
+        ? 'Installed Mac packaging failed in a filesystem or native tool check.'
+        : error.message,
+    );
+    process.exitCode = 1;
+  }
+}

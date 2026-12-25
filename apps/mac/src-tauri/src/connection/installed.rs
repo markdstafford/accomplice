@@ -41,7 +41,40 @@ enum Registration {
     Absent,
     Enabled,
     RequiresApproval,
-    NotFound,
+}
+
+fn registration_status(status: isize) -> Result<Registration, NativeError> {
+    match status {
+        0 | 3 => Ok(Registration::Absent),
+        1 => Ok(Registration::Enabled),
+        2 => Ok(Registration::RequiresApproval),
+        _ => Err(NativeError::RegistrationFailed),
+    }
+}
+
+fn reconcile_registration(
+    status: impl Fn() -> Result<Registration, NativeError>,
+    register: impl FnOnce() -> Result<bool, NativeError>,
+) -> Result<Registration, NativeError> {
+    let previous = status()?;
+    if previous != Registration::Absent {
+        return Ok(previous);
+    }
+    // A negative OS reply can lose a race. A missing/invalid service object
+    // is a separate failure and is not allowed to pass as a race.
+    register()?;
+    match status()? {
+        Registration::Absent => Err(NativeError::RegistrationFailed),
+        observed => Ok(observed),
+    }
+}
+
+fn enabled_registration(registration: Registration) -> Result<(), NativeError> {
+    match registration {
+        Registration::Enabled => Ok(()),
+        Registration::RequiresApproval => Err(NativeError::ApprovalRequired),
+        Registration::Absent => Err(NativeError::RegistrationFailed),
+    }
 }
 
 struct Agent {
@@ -63,28 +96,17 @@ impl Agent {
 
     fn registration(&self) -> Result<Registration, NativeError> {
         let status: isize = Self::call_sm(|service| unsafe { msg_send![service, status] })?;
-        match status {
-            0 => Ok(Registration::Absent),
-            1 => Ok(Registration::Enabled),
-            2 => Ok(Registration::RequiresApproval),
-            3 => Ok(Registration::NotFound),
-            _ => Err(NativeError::RegistrationFailed),
-        }
+        registration_status(status)
     }
 
-    fn change_registration(&self, register: bool) -> Result<(), NativeError> {
-        let ok: bool = Self::call_sm(|service| unsafe {
+    fn change_registration(&self, register: bool) -> Result<bool, NativeError> {
+        Self::call_sm(|service| unsafe {
             if register {
                 msg_send![service, registerAndReturnError: std::ptr::null_mut::<*mut AnyObject>()]
             } else {
                 msg_send![service, unregisterAndReturnError: std::ptr::null_mut::<*mut AnyObject>()]
             }
-        })?;
-        if ok {
-            Ok(())
-        } else {
-            Err(NativeError::RegistrationFailed)
-        }
+        })
     }
 
     fn domain(&self) -> String {
@@ -95,17 +117,8 @@ impl Agent {
         format!("{}/{label}", self.domain())
     }
 
-    fn register_if_absent(&self) -> Result<(), NativeError> {
-        if self.registration()? == Registration::Absent {
-            let requested = self.change_registration(true);
-            if !matches!(
-                self.registration()?,
-                Registration::Enabled | Registration::RequiresApproval
-            ) {
-                return requested.and(Err(NativeError::RegistrationFailed));
-            }
-        }
-        Ok(())
+    fn register_if_absent(&self) -> Result<Registration, NativeError> {
+        reconcile_registration(|| self.registration(), || self.change_registration(true))
     }
 
     fn own_domain(&self) -> Result<(), NativeError> {
@@ -234,11 +247,19 @@ fn view(intent: Intent) -> Option<Lifecycle> {
 
 pub fn status() -> Result<Lifecycle, NativeError> {
     let account = Account::current()?;
-    let intent = account.read()?;
     let agent = Agent { uid: account.uid };
+    status_with(&account, || agent.no_dev_agent(), || agent.registration())
+}
+
+fn status_with(
+    account: &Account,
+    no_dev: impl FnOnce() -> Result<(), NativeError>,
+    registration: impl FnOnce() -> Result<Registration, NativeError>,
+) -> Result<Lifecycle, NativeError> {
+    let intent = account.read()?;
     if let Some(off) = view(intent) {
         if intent == Intent::MaintenanceHold && account.preparation_required()? {
-            if agent.registration()? == Registration::RequiresApproval {
+            if registration()? == Registration::RequiresApproval {
                 return Ok(Lifecycle::ApprovalRequired);
             }
             return Ok(Lifecycle::PreparationRequired);
@@ -246,14 +267,11 @@ pub fn status() -> Result<Lifecycle, NativeError> {
         return Ok(off);
     }
     // Check before an HTTP probe can mistake a ready dev agent for this job.
-    agent.no_dev_agent()?;
-    match agent.registration()? {
+    no_dev()?;
+    match registration()? {
         Registration::RequiresApproval => Ok(Lifecycle::ApprovalRequired),
-        Registration::NotFound => Err(NativeError::RegistrationFailed),
+        _ if account.preparation_required()? => Ok(Lifecycle::PreparationRequired),
         Registration::Absent => Ok(Lifecycle::NeedsRegistration),
-        Registration::Enabled if account.preparation_required()? => {
-            Ok(Lifecycle::PreparationRequired)
-        }
         Registration::Enabled => Ok(Lifecycle::Enabled),
     }
 }
@@ -286,7 +304,7 @@ pub fn start() -> Result<(), NativeError> {
             agent.registration()
         },
         || {
-            agent.register_if_absent()?;
+            enabled_registration(agent.register_if_absent()?)?;
             agent.start()
         },
     )
@@ -325,7 +343,7 @@ pub fn remove() -> Result<(), NativeError> {
 fn remove_control(
     control: &Control<'_>,
     registration: impl Fn() -> Result<Registration, NativeError>,
-    unregister: impl FnOnce() -> Result<(), NativeError>,
+    unregister: impl FnOnce() -> Result<bool, NativeError>,
     verify_unloaded: impl FnOnce() -> Result<(), NativeError>,
 ) -> Result<(), NativeError> {
     if control.read()? == Intent::MaintenanceHold {
@@ -334,8 +352,11 @@ fn remove_control(
     control.write(Intent::RemovalPending)?;
     match registration()? {
         Registration::Absent => {}
-        Registration::Enabled | Registration::RequiresApproval => unregister()?,
-        Registration::NotFound => return Err(NativeError::RegistrationFailed),
+        Registration::Enabled | Registration::RequiresApproval => {
+            if !unregister()? && registration()? != Registration::Absent {
+                return Err(NativeError::RegistrationFailed);
+            }
+        }
     }
     verify_unloaded()?;
     if registration()? != Registration::Absent {
@@ -353,8 +374,7 @@ pub fn setup() -> Result<(), NativeError> {
         &control,
         || {
             agent.no_dev_agent()?;
-            agent.register_if_absent()?;
-            agent.registration()
+            agent.register_if_absent()
         },
         || agent.start(),
     )
@@ -448,7 +468,13 @@ fn maintain(resume: bool) -> Result<(), NativeError> {
     maintenance_control(
         &control,
         resume,
-        agent.registration()?,
+        || {
+            if resume {
+                agent.register_if_absent()
+            } else {
+                agent.registration()
+            }
+        },
         || {
             if resume {
                 check_preparation(&account)?;
@@ -476,20 +502,23 @@ fn maintain(resume: bool) -> Result<(), NativeError> {
 fn maintenance_control(
     control: &Control<'_>,
     resume: bool,
-    registration: Registration,
+    registration: impl FnOnce() -> Result<Registration, NativeError>,
     preflight: impl FnOnce() -> Result<(), NativeError>,
     issue: impl FnOnce() -> Result<(), NativeError>,
 ) -> Result<(), NativeError> {
     let intent = control.read()?;
-    if registration != Registration::Enabled {
-        return Err(NativeError::RegistrationFailed);
-    }
     let next = match (resume, intent) {
         (false, Intent::Enabled | Intent::MaintenanceHold) => Intent::MaintenanceHold,
         (true, Intent::MaintenanceHold) => Intent::Enabled,
         _ => return Err(NativeError::BackgroundServiceOff),
     };
     preflight()?;
+    let observed = registration()?;
+    if resume {
+        enabled_registration(observed)?;
+    } else if observed != Registration::Enabled {
+        return Err(NativeError::RegistrationFailed);
+    }
     control.write(next)?;
     issue()
 }
@@ -556,6 +585,112 @@ where
 mod tests {
     use super::*;
     #[test]
+    fn reconciles_both_unregistered_statuses_without_hiding_failures() {
+        for raw in [0, 3] {
+            account_test(|account, control| {
+                let observed = std::cell::Cell::new(raw);
+                let status = || registration_status(observed.get());
+                let no_dev = || Ok(());
+                assert_eq!(
+                    status_with(account, no_dev, status),
+                    Ok(Lifecycle::NeedsRegistration)
+                );
+                assert_eq!(
+                    status_with(account, || Err(NativeError::DevAgentPresent), status),
+                    Err(NativeError::DevAgentPresent)
+                );
+                assert_eq!(
+                    reconcile_registration(status, || Ok(true)),
+                    Err(NativeError::RegistrationFailed)
+                );
+
+                start_control(account, control, status, || {
+                    enabled_registration(reconcile_registration(status, || {
+                        observed.set(1);
+                        Ok(false) // verified concurrent registration
+                    })?)
+                })
+                .unwrap();
+
+                observed.set(raw);
+                remove_control(control, status, || panic!("unregistered"), || Ok(())).unwrap();
+                setup_control(
+                    control,
+                    || {
+                        reconcile_registration(status, || {
+                            observed.set(2);
+                            Ok(true)
+                        })
+                    },
+                    || panic!("pending approval"),
+                )
+                .unwrap();
+                assert_eq!(
+                    status_with(account, no_dev, status),
+                    Ok(Lifecycle::ApprovalRequired)
+                );
+                remove_control(
+                    control,
+                    status,
+                    || {
+                        observed.set(raw);
+                        Ok(false)
+                    },
+                    || Ok(()),
+                )
+                .unwrap();
+
+                control.write(Intent::MaintenanceHold).unwrap();
+                for (after, error) in [
+                    (raw, NativeError::RegistrationFailed),
+                    (2, NativeError::ApprovalRequired),
+                ] {
+                    observed.set(raw);
+                    assert_eq!(
+                        maintenance_control(
+                            control,
+                            true,
+                            || reconcile_registration(status, || {
+                                assert_eq!(account.read(), Ok(Intent::MaintenanceHold));
+                                observed.set(after);
+                                Ok(true)
+                            }),
+                            no_dev,
+                            || panic!("not enabled")
+                        ),
+                        Err(error)
+                    );
+                    assert_eq!(account.read(), Ok(Intent::MaintenanceHold));
+                }
+                observed.set(raw);
+                assert_eq!(
+                    maintenance_control(
+                        control,
+                        true,
+                        || reconcile_registration(status, || {
+                            assert_eq!(account.read(), Ok(Intent::MaintenanceHold));
+                            observed.set(1);
+                            Ok(true)
+                        }),
+                        no_dev,
+                        || {
+                            assert_eq!(account.read(), Ok(Intent::Enabled));
+                            Err(NativeError::SupervisorUnavailable)
+                        }
+                    ),
+                    Err(NativeError::SupervisorUnavailable)
+                );
+                assert_eq!(account.read(), Ok(Intent::Enabled));
+                observed.set(4);
+                assert_eq!(
+                    status_with(account, no_dev, status),
+                    Err(NativeError::RegistrationFailed)
+                );
+            });
+        }
+    }
+
+    #[test]
     fn verifies_launchd_transition_and_ignores_nested_pid_fields() {
         assert_eq!(
             inspect_job(b"\tstate = running\n\tpid = 24601\n"),
@@ -619,7 +754,7 @@ mod tests {
                 maintenance_control(
                     control,
                     true,
-                    Registration::Enabled,
+                    || Ok(Registration::Enabled),
                     || check_preparation(account),
                     || panic!("latched replacement must not kickstart"),
                 ),
@@ -644,10 +779,6 @@ mod tests {
                 Err(NativeError::PreparationRequired)
             );
             assert_eq!(probes.get(), 1);
-            assert_eq!(
-                tauri::async_runtime::block_on(wait_for_ready(account)),
-                Err(NativeError::PreparationRequired)
-            );
         });
     }
 
@@ -662,7 +793,7 @@ mod tests {
                     || {
                         assert_eq!(account.read(), Ok(Intent::RemovalPending));
                         status.set(Registration::Absent);
-                        Ok(())
+                        Ok(true)
                     },
                     || Err(NativeError::SupervisorDeadline)
                 ),
@@ -715,7 +846,7 @@ mod tests {
                 maintenance_control(
                     control,
                     false,
-                    Registration::Enabled,
+                    || Ok(Registration::Enabled),
                     || Ok(()),
                     || {
                         assert_eq!(account.read(), Ok(Intent::MaintenanceHold));
@@ -729,7 +860,7 @@ mod tests {
                 maintenance_control(
                     control,
                     true,
-                    Registration::Absent,
+                    || Ok(Registration::Absent),
                     || Ok(()),
                     || panic!("missing registration")
                 ),
@@ -739,7 +870,7 @@ mod tests {
             maintenance_control(
                 control,
                 true,
-                Registration::Enabled,
+                || Ok(Registration::Enabled),
                 || Ok(()),
                 || {
                     assert_eq!(account.read(), Ok(Intent::Enabled));
@@ -758,7 +889,7 @@ mod tests {
                         maintenance_control(
                             control,
                             resume,
-                            Registration::Enabled,
+                            || Ok(Registration::Enabled),
                             || panic!("off intent"),
                             || panic!("off intent")
                         ),

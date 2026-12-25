@@ -15,8 +15,9 @@ and reserve the two candidate exceptions for the bundled Node executable.
 - `com.apple.security.cs.disable-library-validation` lets Node load SQLite and llama
   native code with an owner self-signed identity that has no Apple-assigned Team ID.
   Every Mach-O still has an individual strict signature check.
-- A designated requirement names the exact executable and leaf certificate. New bearer
-  Keychain items trust the client and helper. New managed items trust only the helper.
+- A designated requirement names the exact executable and leaf certificate. The generation-scoped installed bearer
+  and managed slots trust only the helper. Replacements preserve its exact signed bytes,
+  not just the leaf identity. See [Keychain binding](keychain-binding.md).
 
 **Constraints:** No broader unsigned executable memory or DYLD environment exceptions.
 The signed-image smoke is required to prove the exceptions. Don't widen entitlements to get

@@ -21,7 +21,7 @@ if (process.argv.length === 2 || restore) {
   } catch (error) {
     const cause =
       error instanceof Error &&
-      /^(interrupted|maintenance_hold_required|incompatible_preparation|insufficient_space|invalid_backup|authority_changed|invalid_cursor|unverified_backup_exists)$/.test(
+      /^(interrupted|maintenance_hold_required|incompatible_preparation|insufficient_space|invalid_backup|authority_changed|invalid_cursor|unknown_preparation_artifact|current_backup_missing|backup_cleanup_failed)$/.test(
         error.message,
       )
         ? error.message

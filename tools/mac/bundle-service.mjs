@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { helperGeneration } from './keychain-helper.mjs';
 import { audit, capture, minimumMacOS, run } from './native-payload.mjs';
 import {
   stageWorkspacePayload,
@@ -66,6 +67,7 @@ function inputs() {
     nodeConfig: hash(join(runtimeRoot, 'include/node/config.gypi')),
     minimumMacOS,
     flags: 'arch=arm64; helper=-fobjc-arc; node-gyp=--release',
+    helperGeneration: helperGeneration(),
     installedNativeLock: hash(join(root, 'pnpm-lock.yaml')),
   };
 }
@@ -124,6 +126,9 @@ function stage() {
     if (workspace) {
       stageWorkspacePayload(from, to, pkg);
       if (pkg.name === '@accomplice/store') {
+        const storeHelper = join(to, 'dist/keychain-helper');
+        const bundledHelper = join(output, 'bin/keychain-helper');
+        rmSync(storeHelper, { force: true });
         run(
           env.CC,
           [
@@ -134,16 +139,18 @@ function stage() {
             '-mmacosx-version-min=' + minimumMacOS,
             '-fobjc-arc',
             '-DACCOMPLICE_INSTALLED',
+            '-DACCOMPLICE_HELPER_GENERATION=' + cacheKey.helperGeneration,
             '-framework',
             'Foundation',
             '-framework',
             'Security',
             join(from, 'src/keychain-helper.m'),
             '-o',
-            join(to, 'dist/keychain-helper'),
+            bundledHelper,
           ],
           { env },
         );
+        symlinkSync(relative(dirname(storeHelper), bundledHelper), storeHelper);
       }
     } else if (pkg.name === 'better-sqlite3') {
       const compile = join(work, 'better-sqlite3');

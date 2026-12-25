@@ -7,10 +7,10 @@ import {
   fsyncSync,
   linkSync,
   lstatSync,
-  mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statfsSync,
@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { sql } from 'drizzle-orm';
 import Sqlite from 'better-sqlite3';
+import { z } from 'zod';
 import {
   browseCoverage,
   browseLedgerBoundary,
@@ -132,8 +133,10 @@ export function installedBrowseAllowed(account: string, filename: string) {
 }
 
 function boundary(db: ReadDatabase) {
+  const ledger = browseLedgerBoundary(db);
   return {
-    ...browseLedgerBoundary(db),
+    ...ledger,
+    operation: ledger.operation as string | null,
     served: browsePublicationBoundary(db),
     authority: readViewReadFence(db),
   };
@@ -207,13 +210,124 @@ function clearBlocker(account: string) {
 }
 
 type Ledger = Parameters<typeof describeBrowseRoutes>[1];
-type Preparation = { version: 1; basis: Boundary; sha256: string };
+const preparationName = 'browse-routing-preparation';
+const stagePrefix = '.browse-routing-stage-';
+const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+const recordScratch = new RegExp(
+  '^(?:\\.browse-|verified-copy-|failed-store-)' + uuid + '$',
+);
+const copyScratch = /^restore-check-[a-zA-Z0-9]{6}$/;
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const preparationRecord = z.strictObject({
+  version: z.literal(1),
+  basis: z.strictObject({
+    through: z.int().nonnegative(),
+    operation: z.string().nullable(),
+    schema: digest,
+    served: z
+      .array(
+        z.strictObject({ viewer: z.string(), position: z.int().nonnegative() }),
+      )
+      .max(2),
+    authority: z.strictObject({
+      databaseId: z.string(),
+      head: z.int().nonnegative(),
+      revision: z.string().regex(/^\d+$/),
+    }),
+  }),
+  sha256: digest,
+  finished: z.boolean(),
+});
+type Preparation = z.infer<typeof preparationRecord>;
+
+function inspectArtifacts(directory: string, staging = false) {
+  privatePath(directory, true);
+  let backupBytes = 0;
+  let failedStoreBytes = 0;
+  for (const name of readdirSync(directory)) {
+    const file = join(directory, name);
+    if (copyScratch.test(name)) {
+      privatePath(file, true);
+      for (const artifact of readdirSync(file)) {
+        if (!/^restore\.sqlite(?:-(?:wal|shm|journal))?$/.test(artifact))
+          throw new Error('unknown_preparation_artifact');
+        privatePath(join(file, artifact));
+      }
+    } else {
+      const backupSidecar =
+        staging && /^backup\.sqlite-(?:wal|shm|journal)$/.test(name);
+      if (
+        name !== 'verified.json' &&
+        name !== 'backup.sqlite' &&
+        !backupSidecar &&
+        !(recordScratch.test(name) && (!staging || name.startsWith('.browse-')))
+      )
+        throw new Error('unknown_preparation_artifact');
+      privatePath(file);
+      if (name === 'backup.sqlite') backupBytes = lstatSync(file).size;
+      if (name.startsWith('failed-store-'))
+        failedStoreBytes += lstatSync(file).size;
+    }
+  }
+  return { backupBytes, failedStoreBytes };
+}
+
+async function readPreparation(directory: string) {
+  const record = join(directory, 'verified.json');
+  const backup = join(directory, 'backup.sqlite');
+  privatePath(record);
+  privatePath(backup);
+  if (lstatSync(record).size > 65536) throw new Error('invalid_backup');
+  const verified = preparationRecord.safeParse(
+    JSON.parse(readFileSync(record, 'utf8')),
+  );
+  if (!verified.success || (await checksum(backup)) !== verified.data.sha256)
+    throw new Error('invalid_backup');
+  // Do not open the resident SQLite file: even a read-only WAL connection
+  // can attach sidecars. The staged backup and restore each open a copy.
+  return verified.data;
+}
+
+function finishPreparation(directory: string, verified: Preparation) {
+  if (!verified.finished)
+    atomicRecord(
+      directory,
+      'verified.json',
+      JSON.stringify({ ...verified, finished: true }),
+    );
+}
+
+function pruneAside(previous: string, data: string) {
+  try {
+    rmSync(previous, { recursive: true });
+    syncPath(data);
+  } catch {
+    throw new Error('backup_cleanup_failed');
+  }
+}
+
+function discardStages(data: string) {
+  const stages: string[] = [];
+  for (const name of readdirSync(data)) {
+    if (!name.startsWith(stagePrefix)) continue;
+    if (!/^[a-zA-Z0-9]{6}$/.test(name.slice(stagePrefix.length)))
+      throw new Error('unknown_preparation_artifact');
+    const stage = join(data, name);
+    inspectArtifacts(stage, true);
+    stages.push(stage);
+  }
+  for (const stage of stages) {
+    rmSync(stage, { recursive: true });
+    syncPath(data);
+  }
+}
 
 export async function prepareBrowseRouting(
   options: {
     accountHome?: string;
     signal?: AbortSignal;
     report?(progress: object): void;
+    fixture?: { targetSchema?: number; availableBytes?: number };
   } = {},
 ) {
   const start = performance.now();
@@ -242,36 +356,70 @@ export async function prepareBrowseRouting(
     const filename = join(data, 'accomplice.sqlite');
     const disk = (bytes: number) => {
       const { bsize, bavail } = statfsSync(data);
-      if (bsize * bavail < bytes + reserveBytes)
+      if (
+        (options.fixture?.availableBytes ?? bsize * bavail) <
+        bytes + reserveBytes
+      )
         throw new Error('insufficient_space');
     };
     database = openReadOnly(filename);
-    const { current } = database.assertCompatibleSchema(...priorBrowseSchemas);
+    const schema = database.assertCompatibleSchema(...priorBrowseSchemas);
+    const target = options.fixture?.targetSchema;
+    if (target !== undefined && schema.index > target)
+      throw new Error('Incompatible installation schema');
+    const current =
+      target === undefined ? schema.current : schema.index === target;
     const snapshot = database.readCommitted(boundary);
+    const directory = join(data, preparationName);
+    const previous = directory + '.previous';
+    const oldOccupancy = exists(previous)
+      ? inspectArtifacts(previous)
+      : undefined;
+    const occupancy = exists(directory)
+      ? inspectArtifacts(directory)
+      : undefined;
+    let verified = occupancy ? await readPreparation(directory) : undefined;
+
+    if (
+      verified &&
+      !verified.finished &&
+      !same(authority(verified.basis), authority(snapshot))
+    )
+      throw new Error('incompatible_preparation');
+    check();
+    discardStages(data);
+    if (oldOccupancy) {
+      if (!verified) {
+        if (!(await readPreparation(previous)).finished)
+          throw new Error('incompatible_preparation');
+      } else {
+        if (
+          verified.finished ||
+          (exists(join(previous, 'backup.sqlite')) &&
+            exists(join(previous, 'verified.json')) &&
+            !(await readPreparation(previous)).finished)
+        )
+          throw new Error('incompatible_preparation');
+        check();
+        // A prior attempt published the new pair before pruning. The aside
+        // can be partly removed, but the current pair must be valid and durable.
+        syncPath(data);
+        pruneAside(previous, data);
+      }
+    }
+    check();
     if (current && database.readCommitted(browseRoutingCertified)) {
+      if (verified && !verified.finished) {
+        report({ phase: 'certified-before-finish' });
+        check();
+        finishPreparation(directory, verified);
+      }
       clearBlocker(account);
       report({ phase: 'certified', operations: snapshot.through });
       return;
     }
     persistPreparationBlocker(account);
-    const directory = join(data, 'browse-routing-preparation');
-    if (!exists(directory)) mkdirSync(directory, { mode: 0o700 });
-    privatePath(directory, true);
-    const record = join(directory, 'verified.json');
-    const backup = join(directory, 'backup.sqlite');
-    let verified: Preparation;
-    if (exists(record)) {
-      privatePath(record);
-      privatePath(backup);
-      verified = JSON.parse(readFileSync(record, 'utf8')) as Preparation;
-      if (
-        verified.version !== 1 ||
-        !same(authority(verified.basis), authority(snapshot)) ||
-        verified.sha256 !== (await checksum(backup))
-      )
-        throw new Error('incompatible_preparation');
-    } else {
-      if (exists(backup)) throw new Error('unverified_backup_exists');
+    if (!verified || verified.finished) {
       const pageBytes = database.readCommitted((db) => {
         const count = db.get<{ page_count: number }>(
           sql`SELECT * FROM pragma_page_count`,
@@ -303,29 +451,52 @@ export async function prepareBrowseRouting(
         backupBytes: pageBytes,
         restoreCheckBytes: pageBytes,
         routingAndWalBytes: 4 * encoded,
+        retainedBackupBytes:
+          occupancy?.backupBytes ?? oldOccupancy?.backupBytes ?? 0,
+        retainedFailedStoreBytes:
+          occupancy?.failedStoreBytes ?? oldOccupancy?.failedStoreBytes ?? 0,
         reserveBytes,
       });
       disk(estimate);
-      const temporary = join(directory, '.backup-' + randomUUID());
+      if (verified) {
+        report({ phase: 'before-rotation' });
+        check();
+        if (exists(previous)) throw new Error('incompatible_preparation');
+        renameSync(directory, previous);
+        syncPath(data);
+        report({ phase: 'rotated' });
+        check();
+      }
+      const stage = mkdtempSync(join(data, stagePrefix));
+      const backup = join(stage, 'backup.sqlite');
       try {
         report({ phase: 'backup' });
-        await database.backup(temporary, () => {
+        check();
+        writeFileSync(backup, '', { mode: 0o600, flag: 'wx' });
+        await database.backup(backup, () => {
           check();
           disk(pageBytes);
           return 32;
         });
-        chmodSync(temporary, 0o600);
-        await checkBackup(temporary, directory, snapshot, check);
-        verified = {
+        chmodSync(backup, 0o600);
+        await checkBackup(backup, stage, snapshot, check);
+        verified = preparationRecord.parse({
           version: 1,
           basis: snapshot,
-          sha256: await checksum(temporary),
-        };
-        syncPath(temporary);
-        renameSync(temporary, backup);
-        atomicRecord(directory, 'verified.json', JSON.stringify(verified));
+          sha256: await checksum(backup),
+          finished: false,
+        });
+        syncPath(backup);
+        atomicRecord(stage, 'verified.json', JSON.stringify(verified));
+        check();
+        if (exists(directory)) throw new Error('incompatible_preparation');
+        renameSync(stage, directory);
+        syncPath(data);
+        report({ phase: 'published' });
+        check();
+        if (exists(previous)) pruneAside(previous, data);
       } finally {
-        rmSync(temporary, { force: true });
+        rmSync(stage, { recursive: true, force: true });
       }
     }
     database.close();
@@ -333,7 +504,10 @@ export async function prepareBrowseRouting(
     database = new ApplicationDatabase(filename, Date.now, {
       fileMustExist: true,
     });
-    database.migrate();
+    database.migrate(undefined, target);
+    const updated = database.assertCompatibleSchema(...priorBrowseSchemas);
+    if (target === undefined ? !updated.current : updated.index !== target)
+      throw new Error('Incompatible installation schema');
     const store = database;
     store.transaction((tx) => {
       if (!same(authority(snapshot), authority(boundary(tx.db))))
@@ -407,6 +581,7 @@ export async function prepareBrowseRouting(
             WHERE format = ${browseRoutingFormat}
           `);
         });
+        if (options.fixture) report({ phase: 'routing-batch' });
         await yieldTurn();
       }
       store.transaction((tx) => finishBrowseRoutes(tx, operation));
@@ -432,6 +607,9 @@ export async function prepareBrowseRouting(
     });
     if (!store.readCommitted(browseRoutingCertified))
       throw new Error('invalid_certificate');
+    report({ phase: 'certified-before-finish' });
+    check();
+    finishPreparation(directory, verified);
     clearBlocker(account);
     report({ phase: 'certified', operations: snapshot.through });
   } finally {
@@ -537,15 +715,11 @@ export async function restoreBrowseRoutingBackup(
   try {
     check();
     privatePath(filename);
-    const directory = join(data, 'browse-routing-preparation');
-    privatePath(directory, true);
-    const record = join(directory, 'verified.json');
+    const directory = join(data, preparationName);
+    if (!exists(directory)) throw new Error('current_backup_missing');
+    inspectArtifacts(directory);
     const backup = join(directory, 'backup.sqlite');
-    privatePath(record);
-    privatePath(backup);
-    const verified = JSON.parse(readFileSync(record, 'utf8')) as Preparation;
-    if (verified.version !== 1 || (await checksum(backup)) !== verified.sha256)
-      throw new Error('invalid_backup');
+    const verified = await readPreparation(directory);
 
     const db = openReadOnly(filename);
     let schema: ReturnType<ApplicationDatabase['assertCompatibleSchema']>;
@@ -614,6 +788,8 @@ export async function restoreBrowseRoutingBackup(
         throw new Error('restore_not_isolated');
       linkSync(filename, failed);
       syncPath(directory);
+      options.report?.({ phase: 'restore-before-swap' });
+      check();
       renameSync(restored, filename);
       syncPath(data);
       options.report?.({

@@ -278,7 +278,11 @@ by private workspace manifests. This is inferred package metadata, not a configu
   required by the relocated loaders. `tools/mac/native-payload.mjs` audits symlinks, Mach-O minimums
   and loader bindings. `tools/mac/package.mjs` builds and signs the Tauri `installed`
   feature for `mac:package` and verifies the finished DMG. CI runs
-  `tools/mac/ci-package.sh` and `smoke-service.mjs` against the relocated app. See
+  `tools/mac/ci-package.sh` and `smoke-service.mjs` against the relocated app.
+  `installed-launch.mjs` parses the source and shipped plist and only substitutes the
+  fixture target. `helper-continuity.mjs` validates earlier bundles, reuses a signed
+  helper and checks the mounted hash. `keychain-helper.mjs` owns the generation
+  ledger; `smoke-keychain.mjs` uses the signing job's throwaway file and a tiny image. See
   [installed Mac](installed-mac.md) for the explicit native minimum gate and owner checks.
 - `tools/mac/package-selected.mjs` scopes the packaged smoke to packaging inputs on PRs.
   Nightly and dispatch always select it; main pushes skip it. CI uses a temporary
@@ -347,8 +351,10 @@ by private workspace manifests. This is inferred package metadata, not a configu
 - `apps/mac/src/index.ts` exports the React app. The native shell in
   `apps/mac/src-tauri` builds the main WebView after resolving the service origin.
   `src/connection/settings.rs` reads the account's installed launch-agent plist and the optional
-  explicit port. `keychain.rs` reads the reserved item, `supervisor.rs` handles non-forcing
-  kickstart and coalescing, and `mod.rs` exposes the two main-window-only commands.
+  explicit port. `keychain.rs` keeps the development reader and resolves the contained
+  installed helper. `installed_bearer.rs` verifies its signature and bounds fixed
+  bearer output; `supervisor.rs` handles non-forcing kickstart and coalescing.
+  `mod.rs` exposes only one main-window credential lookup.
   `tauri.conf.json` positions the native window buttons against the fixed toolbar height in
   `packages/ui/styles/fixed.css`. See the design system for the native alignment check.
   `src/startup.rs` adds the exact-origin HTTP capability to the local main window (if settings
@@ -505,7 +511,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `tools/verify/reingestion-switch.test.mjs`), the counts report, the depth setter, and a rehearsal
   that boots the built service on made-up Slack in its own folder. `show-app.mjs` serves the real
   Mac interface in a browser for that rehearsal. The steps are in
-  [clean reingestion](clean-reingestion.md).
+  [clean reingestion](clean-reingestion.md). `set-depth.mjs` uses a read-only
+  precheck and verified namespace readback; `service.mjs` adds a fixed authenticated
+  installed mode through `tools/mac/read-installed-bearer.mjs`.
 
 - `packages/sources/src/records/` holds common record schemas, ordered common writers,
   references, and evidence. The writer uses the Properties registry and enqueues registered
@@ -1420,7 +1428,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   the synchronous driver used by the writer. `apps/service/src/live/transport.ts`
   uses one admission fence for directory, snapshot and exact preview.
 - `apps/service/src/browse-preparation.ts` owns the boot refusal, backup,
-  resumable offline batches, certification and guarded restore. Preparation
+  resumable offline batches, finished-marker and whole-directory backup rotation,
+  certification and guarded restore from the current pair only. Preparation
   and restore accept explicit prior migrations (`priorBrowseSchemas`); installed
   boot still requires the current migration and its certificate. Restore
   compares a verified scratch copy at the live migration index so newly recorded

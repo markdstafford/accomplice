@@ -630,6 +630,12 @@ export function LiveViewSpecimen({
           {choice && <FeedbackSlot id={retainedSlot} />}
           {marked && <FeedbackSlot id={slot} />}
           <ListOption title="Winter planting" time="Dec 1" selected={false} />
+          <ListOption
+            title="Review the delivery schedule and send the updated checklist before Friday"
+            placeLabel="Juno Marsh"
+            time="Nov 30"
+            selected={false}
+          />
           {failed && <FeedbackSlot id={failureSlot} />}
         </RowList>
       </FeedbackSurface>

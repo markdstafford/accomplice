@@ -31,9 +31,9 @@ Reviewed the TEMP list and migration 0042 against the Sources, Participants and 
 See [verification and measurements](../wiki/preview-reference-verification.md).
 
 For #153, raw account/place name updates are not preview notices by themselves. The writer
-compares effective display wording. The candidate carries an optional `soft: true`
-on the existing content-free notice to refresh without purging. This wire addition
-is not in the approved spec, and awaits an explicit owner decision before advancement.
+compares effective display wording. The owner approved one wire addition: optional
+`soft: true` on the existing ID-free `preview-content-invalidated` notice to refresh
+without purging.
 A hard access or body notice in the same range wins. Exact-account denial,
 name-support withdrawal and source binding changes still take the immediate purge path.
 Account access restoration captures the denied name basis before the write so staged

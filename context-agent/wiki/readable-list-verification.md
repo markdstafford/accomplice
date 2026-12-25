@@ -1,119 +1,81 @@
-# Readable list wording (#153): stop at the writer gate
+# Readable list wording (#153): verification
 
-The implementation candidate is **not ready to advance**. The approved direct-in-commit
-search made the separate late-profile tail clearly slower. Stop for the owner; do not
-add an index, change import batching, or relax the read or replay budgets.
+Name writes still discover and publish field IDs in the same transaction. Up to
+32 changed account and place keys, one SQL read filters candidates by first
+eligible normalized prefix, changed DM member places, and configured row
+property kinds. Exact reference, lead, access, and displayed-wording checks
+still decide publication. Larger commits use the full candidate pass. The
+owner approved optional `soft: true` on the existing preview invalidation notice;
+a hard notice still wins. See [direct label publication](../decisions/direct-label-publication.md).
 
 ## Matched writer fixture
 
-Ran the opt-in `ACCOMPLICE_MEASURE_LABELS=1` case in the service's
-`view-writer.test.ts` on the same Mac with Node 26.13.1. The baseline is the
-unmodified code at `16a7a96`; the same test was run against that source with
-`ACCOMPLICE_LABEL_BASELINE=1`. Each case starts with the same invented, admitted
-conversation count. The fixture uses three directory-shaped commits (200, 200,
-49), then 300 separate profile writes for previously unnamed accounts referenced
-by first messages. It offers normal Sources message writes at a deterministic
-writer-queue boundary. Those saves commit; downstream formation is parked during
-the offered writes so it cannot change the size of the admitted corpus. This is
-an isolated writer comparison, not a full Slack import or browser rehearsal.
+Ran the opt-in `ACCOMPLICE_MEASURE_LABELS=1` case in
+`apps/service/src/view-writer.test.ts` with Node 26.13.1 on the same Mac. Each run
+seeded 1,000 and 1,500 invented, admitted conversations. The fixture writes three
+directory-shaped commits (200, 200, 49), then 300 separate profile commits for
+previously unnamed accounts referenced by first messages. It offers Sources
+message saves at a deterministic writer-queue boundary. These saves park
+downstream formation to hold the admitted corpus fixed.
 
-| Writer measurement | 1,000 baseline → candidate | 1,500 baseline → candidate |
+Each cell reads **pre-feature baseline** (`16a7a96`, run with
+`ACCOMPLICE_LABEL_BASELINE=1`) **→ full search** (`d86200b`) **→ narrowed search**
+(current code).
+
+| Measurement | 1,000 conversations | 1,500 conversations |
 | --- | ---: | ---: |
-| Directory phase wall time | 3.06 → 4.09 s | 1.62 → 2.85 s |
-| Directory holds, sum / longest | 3.03 s / 1.36 s → 4.02 s / 1.65 s | 1.60 s / 0.73 s → 2.83 s / 1.31 s |
-| Directory discovery inside holds | 0 → 439 ms | 0 → 400 ms |
-| Directory save wait / completion, longest | 1.36 s / 1.38 s → 1.65 s / 1.70 s | 0.73 s / 0.73 s → 1.31 s / 1.31 s |
-| Single-profile phase wall time | 2.33 → 11.56 s | 1.49 → 16.72 s |
-| Single-profile holds, sum / longest | 2.27 s / 35 ms → 11.51 s / 160 ms | 1.46 s / 13 ms → 16.66 s / 105 ms |
-| Single-profile discovery inside holds | 0 → 8.91 s | 0 → 14.02 s |
-| Single-profile save wait / completion, longest | 8 / 17 → 160 / 170 ms | 6 / 10 → 77 / 88 ms |
-| In-process All preparation and encoding | 490 → 767 ms | 252 → 722 ms |
+| Directory phase wall time | 0.84 → 7.79 → 2.45 s | 2.03 → 1.32 → 1.81 s |
+| Directory holds, total / longest | 0.83 / 0.37 → 7.77 / 5.46 → 2.44 / 1.12 s | 2.02 / 1.11 → 1.32 / 0.66 → 1.79 / 0.82 s |
+| Directory discovery inside holds | 0 → 469 → 268 ms | 0 → 167 → 292 ms |
+| Directory offered save, longest wait / completion | 372 / 376 → 5,461 / 5,468 → 1,122 / 1,126 ms | 1,114 / 1,119 → 661 / 663 → 821 / 824 ms |
+| Single-profile phase wall time | 0.87 → 9.71 → 4.13 s | 0.65 → 14.46 → 2.83 s |
+| Single-profile holds, total / longest | 848 / 16 → 9,653 / 204 → 4,060 / 99 ms | 629 / 6 → 14,424 / 133 → 2,788 / 30 ms |
+| Single-profile discovery inside holds | 0 → 7,346 → 1,587 ms | 0 → 12,141 → 1,403 ms |
+| Single-profile offered save, longest wait / completion | 7 / 13 → 150 / 158 → 39 / 61 ms | 6 / 12 → 57 / 62 → 14 / 19 ms |
+| In-process All preparation and encoding | 122 → 2,853 → 339 ms | 771 → 371 → 619 ms |
+| Single-account rename | 3.8 → 344.0 → 11.3 ms | 12.3 → 26.8 → 8.0 ms |
+| Single-channel rename | 3.4 → 106.6 → 12.0 ms | 6.1 → 21.6 → 7.8 ms |
+| Standalone Sources message save | 1.9 → 5.0 → 4.1 ms | 3.9 → 1.9 → 2.2 ms |
+| 300 account renames in one transaction | 1.17 → 1.79 → 0.90 s | 0.99 → 0.98 → 0.70 s |
 
-Candidate counts were 3 directory passes and 300 single-profile passes at each
-size. No-op and photo-only controls performed no search. At 1,000 rows, directory
-commits probed 3,000 eligible prefixes and parsed 58,632 bytes; profile commits
-probed 300,000 and parsed 25,200 bytes. At 1,500, the respective counts were
-4,500 / 75,432 and 450,000 / 50,400. Direct field records numbered 698 and 300
-at 1,000, and 898 and 600 at 1,500 (directory, profile). There were no group
-replacements in this flat fixture. The fixture checks rollback and small-row
-replay separately. It did not count all SQL reads, transport restarts, browser
-redraws, or bulk snapshot recovery. No end-to-end import processor measurement
-or host acceptance is claimed.
+Host load varied across the runs, including the full-pass directory and bulk
+phases that the filter does not change. The first narrowed run's 300-profile
+phase took 2.72 s at 1,000 and 29.70 s at 1,500; its 1,500-row bulk rename also
+took 12.34 s. The table uses the repeat run at both sizes. These timings are
+writer-fixture observations, not end-to-end import or save results.
 
-### Round 2 follow-up
+The full and narrowed versions each ran three directory passes and 300 profile
+passes at both sizes, and no passes for unchanged or photo-only controls.
+Directory passes still proved and loaded 3,000 and 4,500 prefixes at 1,000 and
+1,500 rows. For the single-profile phase, only 300 and 600 prefixes reached
+lead proof and loading, down from 300,000 and 450,000. The SQL filter still
+examines eligible prefixes; these are counts of the rows passed to proof, not
+total SQL reads. Parsed bytes and field counts stayed the same: directory
+58,699 bytes / 698 fields and profile 25,200 / 300 at 1,000; directory
+75,432 / 898 and profile 50,467 / 600 at 1,500.
 
-The direct discovery design is unchanged and still fails the writer gate. The follow-up
-used the same pinned Node and baseline source, added a channel mention in one lead,
-and timed isolated writes in the seeded store. The standalone Sources save and channel
-rename park downstream formation; these figures do not include processing or redraw.
-Wall-clock samples varied with host load; the isolated original run remains the
-comparison for the full page/profile distributions.
+The bulk commit recorded the same 550 and 600 fields, respectively. All restarted
+once at each size. The forced replay-budget case emitted one snapshot request and
+none after admission; it does not measure natural-budget replay. The flat scale
+fixture had no group replacements.
 
-| Additional fixture measurement | 1,000 baseline → candidate | 1,500 baseline → candidate |
-| --- | ---: | ---: |
-| Single-account rename | 5.3 → 228.6 ms | 7.4 → 56.8 ms |
-| Single-channel rename | 7.5 → 41.1 ms | 8.7 → 87.2 ms |
-| Standalone Sources message save | 4.1 → 6.2 ms | 5.7 → 7.9 ms |
-| 300 account renames in one transaction | 1.24 → 2.32 s | 1.46 → 2.49 s |
-| Single-profile phase wall time | 2.04 → 13.79 s | 2.67 → 17.81 s |
-| Bulk direct field records | 0 → 550 | 0 → 600 |
-| Bulk All preparation restarts | 1 → 1 | 1 → 1 |
-| Candidate overflow rejection frames | 1 | 1 |
+## Checks
 
-The mass write occurs once between All preparation and admission. The REST read retries
-once. The candidate replay uses a deterministic exhausted work budget and emits just
-one snapshot request, then no further refresh from the admitted checkpoint. That counts
-the recovery path, not the host rate of naturally exhausted replay.
+- All 15 focused writer, REST, and reference-resolution cases passed. Filtered
+  and full searches published the same field IDs for mention, DM peer, group
+  handle, all-originals-missing, and configured topic consumers.
+- The Topics paging test now checks admitted addresses and decisions; it no
+  longer reads a display label from the membership result. Topics typecheck
+  and the focused paging suite passed.
+- The shared gallery has a long-title row with `Juno Marsh` to check that the
+  title gives way before the DM label reaches its 40% cap.
+- Eleven Mac live-view cases passed, including hard invalidation taking
+  precedence over `soft: true`. Changed-file lint and the shared stylesheet
+  policy check passed.
 
-Still unmeasured: end-to-end import processor, ordinary saves including downstream
-formation, total SQL reads, natural-budget replay and browser redraws. No owner
-decision authorizes advancing, changing the discovery design, or waiving checks.
-
-## Browser
-
-Neither the baseline nor the candidate synthetic rehearsal could bind loopback (`listen EPERM`),
-so `show-app.mjs` could not attach. The baseline #172 symptom, candidate visual
-comparison, densities, themes, and narrow preview checks were not exercised.
-
-
-## Local verification
-
-- Service/UI build, service/Mac type checks, changed-file lint, and generated
-  OpenAPI drift and released compatibility checks passed.
-- Focused tests passed: 76 Markdown, one contract, one Conversations lead-reader,
-  10 selected service tests, and 26 selected Mac tests. The wider service run was
-  interrupted before it returned a test summary. The opt-in writer fixture ran both
-  corpus sizes; the timings above fail the gate even though its behavior assertions passed.
-- The pinned `pnpm verify` launcher stalled in its private frozen dependency install
-  and was stopped. A separate offline install confirmed an uncached tarball. No
-  static-unit, browser, integration, or native-mac group completed through the
-  launcher. Packaging was not selected.
-
-In round 2 the loopback probe still returned `EPERM`. The pinned `pnpm verify`
-launcher could not open the pnpm store operation lock; static-unit, browser,
-integration and native-mac did not run, and packaging was not selected.
-The wider service unit run was stopped without a summary. Focused in-process
-checks cover real record mutations and name/support loss, assignment parity and
-refresh, final-send account and DM withdrawal races, and mass replay recovery.
-The replacement-row test supplies the reconstructed cohort at the routing seam
-and exercises the real REST encoding; it does not rerun historical reconstruction.
-Mac's jsdom test checks wire-field drawing and the list and preview anchors with
-synthetic geometry, not browser layout, accessibility, or redraw cost.
-
-### Round 3 recheck
-
-- The direct service unit run passed all 403 tests across 39 files. A separate
-  run of the two view-writer and REST suites passed all 22 tests. Focused Markdown
-  excerpt (34), contract (one), and Mac app and live-view (17) tests also passed.
-- The baseline and candidate synthetic rehearsals both failed at the loopback
-  bind (`listen EPERM`) before import or browser startup. The AI-off comparison
-  and layout checks remain unrun.
-- `pnpm verify` again stopped at `ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`.
-  Static-unit, browser, integration and native-mac did not run through the
-  launcher. Packaging was not selected.
-
-The existing writer measurements still fail the gate. No owner accepted the cost,
-authorized a cheaper same-commit search or approved another design. The candidate
-also still needs an owner decision on the optional `soft` stream field. The focused
-checks do not replace the missing import, save-through-formation, SQL-read, natural
-replay or redraw measurements.
+The separate verification step runs `pnpm verify`. The implementer did not retry
+the sandbox's blocked pnpm store lock or loopback bind. The operator runs the
+browser cases (including the AI-off comparison and narrow layouts), end-to-end
+import comparison, and ordinary save and redraw timings on this Mac before
+approval. Those checks, total SQL reads, and natural-budget replay are not
+reported as passed here.

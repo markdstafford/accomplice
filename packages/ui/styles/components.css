@@ -662,7 +662,7 @@
 }
 .ac-ui-row-place {
   display: inline-block;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-inline-size: 0;
   max-inline-size: 40%;
   overflow: hidden;

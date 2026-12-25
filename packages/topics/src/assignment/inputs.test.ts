@@ -515,18 +515,15 @@ test('sparse topic paging matches single-row decisions and skips an inaccessible
         expect(
           actual.map(({ address, decision }) => ({ address, decision })),
         ).toEqual(expected.slice(0, 2));
-        return actual.map(({ address, label }) => [address, label]);
+        return actual.map(({ address }) => address);
       });
-    expect(compare('')).toEqual([
-      ['014', 'mapped content'],
-      ['067', 'candidate 67'],
-    ]);
+    expect(compare('')).toEqual(['014', '067']);
     f.db.transaction(({ db }) =>
       db.run(
         sql`UPDATE source_place_access SET visible=0 WHERE place='CPROOF'`,
       ),
     );
-    expect(compare('014')).toEqual([['126', 'candidate 126']]);
+    expect(compare('014')).toEqual(['126']);
     expect(compare('126')).toEqual([]);
   } finally {
     f.db.close();

@@ -4,7 +4,11 @@ import {
   currentConversationPlace,
   currentConversationPlaces,
 } from '@accomplice/conversations';
-import { parseDisplayBody, projectDisplayExcerpt } from '@accomplice/markdown';
+import {
+  displayBodyBytes,
+  parseDisplayBody,
+  projectDisplayExcerpt,
+} from '@accomplice/markdown';
 import { type Participants } from '@accomplice/participants';
 import { readStoredProperties, type ItemRef } from '@accomplice/properties';
 import { sourceAccounts, type CommonRecords } from '@accomplice/sources';
@@ -368,16 +372,88 @@ export function attachViewLabelWrites(
           : [],
       ),
     );
+    const changedKinds = new Set(
+      [...propertyChanges.keys()].map((key) => key.slice(0, key.indexOf(':'))),
+    );
+    const required = Object.keys(typeFor).filter((name) =>
+      changedKinds.has(typeFor[name as keyof typeof typeFor]),
+    );
+    const configuredViews = [...views]
+      .filter(([, { rowProperties }]) =>
+        required.some((name) => rowProperties.includes(name)),
+      )
+      .map(([id]) => id);
+    const identifiers = [...accountChanges.keys(), ...placeChanges.keys()];
+    const dmPlaces = [...changedPlacesByNative]
+      .filter(([, { dm }]) => dm)
+      .map(([identifier]) => identifier);
+    const membership = sql`
+      SELECT row.address, m.item_id AS itemId, m.view_id AS viewId
+      FROM view_membership AS m
+      CROSS JOIN conversation_projected_rows AS row
+        ON row.viewer = ${binding.viewer} AND row.address = substr(m.item_id, 3)
+      WHERE m.item_kind = 'conversation'
+    `;
+    // A small commit can skip proving and loading most leads. This is only a
+    // superset filter: exact references, place and property proof, and displayed
+    // wording are still checked below. Keep all view roles of each candidate.
+    // Match conversationLeadBlocks eligibility before looking for a body; an
+    // absent pair must not move the excerpt to a later message.
+    const candidates =
+      identifiers.length > 32
+        ? membership
+        : sql`
+          WITH membership AS MATERIALIZED (${membership}),
+          candidates AS (
+            SELECT address FROM membership
+            WHERE viewId IN (SELECT value FROM json_each(${JSON.stringify(configuredViews)}))
+            ${
+              identifiers.length
+                ? sql`
+              UNION ALL
+              SELECT address FROM (SELECT DISTINCT address FROM membership) AS admitted
+              WHERE EXISTS (
+                SELECT 1 FROM source_message_bodies AS body
+                WHERE body.message_id = (
+                  SELECT message.id FROM conversation_projected_members AS member
+                  CROSS JOIN source_messages AS message ON message.id = member.message_id
+                  WHERE member.viewer = ${binding.viewer} AND member.address = admitted.address
+                    AND member.ordinal > -1 AND message.source_id = ${binding.sourceId}
+                    AND message.deleted = 0 AND message.original_missing = 0 AND EXISTS (
+                      SELECT 1 FROM source_place_access AS access
+                      WHERE access.source_id = message.source_id AND access.place = message.place_id
+                        AND access.viewer = ${binding.viewer} AND access.visible = 1
+                    )
+                  ORDER BY member.ordinal LIMIT 1
+                ) AND EXISTS (
+                  SELECT 1 FROM json_each(${JSON.stringify(identifiers)}) AS changed
+                  WHERE instr(substr(CAST(body.markdown AS BLOB), 1, ${displayBodyBytes}),
+                    CAST(changed.value AS BLOB)) > 0
+                )
+              )`
+                : sql``
+            }
+            ${
+              dmPlaces.length
+                ? sql`
+              UNION ALL
+              SELECT member.address FROM source_messages AS message
+              CROSS JOIN conversation_projected_members AS member
+                ON member.viewer = ${binding.viewer} AND member.message_id = message.id
+              WHERE message.source_id = ${binding.sourceId} AND message.deleted = 0
+                AND message.place_id IN (SELECT value FROM json_each(${JSON.stringify(dmPlaces)}))
+              `
+                : sql``
+            }
+          )
+          SELECT itemId, viewId FROM membership
+          WHERE address IN (SELECT address FROM candidates)
+        `;
     const roles = new Map<string, string[]>();
     for (const { itemId, viewId } of db.all<{
       itemId: string;
       viewId: string;
-    }>(sql`
-      SELECT m.item_id AS itemId, m.view_id AS viewId FROM view_membership AS m
-      CROSS JOIN conversation_projected_rows AS row
-        ON row.viewer = ${binding.viewer} AND row.address = substr(m.item_id, 3)
-      WHERE m.item_kind = 'conversation'
-    `)) {
+    }>(candidates)) {
       if (!views.has(viewId)) continue;
       const list = roles.get(itemId) ?? [];
       list.push(viewId);
@@ -385,12 +461,6 @@ export function attachViewLabelWrites(
     }
     sample.candidates = roles.size;
     const ports = conversationViewReads(db);
-    const changedKinds = new Set(
-      [...propertyChanges.keys()].map((key) => key.slice(0, key.indexOf(':'))),
-    );
-    const required = Object.keys(typeFor).filter((name) =>
-      changedKinds.has(typeFor[name as keyof typeof typeFor]),
-    );
     for (const ids of chunks(roles.keys())) {
       const leads =
         accountChanges.size || placeChanges.size

@@ -1146,13 +1146,16 @@ async function legacyFill() {
 }
 
 test('record writes patch only the rows consuming a changed channel, peer or handle', async () => {
-  const f = fixture(false, undefined, undefined, true);
+  const samples: NameDiscoverySample[] = [];
+  const f = fixture(false, undefined, (sample) => samples.push(sample), true);
   const { db, jobs, records, sourceId, viewer, tick, place } = f;
   const view = 'local-all';
   const version = (sequence: number) =>
     ({ kind: 'snapshot', sequence }) as const;
   const group = { sourceId, identifier: 'GGROUP' };
   const dm = { sourceId, identifier: 'DDIRECT' };
+  const plainDm = { sourceId, identifier: 'DPLAIN' };
+  const missingDm = { sourceId, identifier: 'DMISSING' };
   const longOpening = 'Review the release notes. '.repeat(4);
   const account = (
     tx: DatabaseTransaction,
@@ -1193,6 +1196,8 @@ test('record writes patch only the rows consuming a changed channel, peer or han
       for (const [location, fields] of [
         [group, { type: 'group-dm', name: 'mpdm-robin--juno-1' }],
         [dm, { type: 'dm', name: null, dmPeer: 'UROBIN' }],
+        [plainDm, { type: 'dm', name: null, dmPeer: 'UROBIN' }],
+        [missingDm, { type: 'dm', name: null, dmPeer: 'UROBIN' }],
       ] as const) {
         records.access(
           tx,
@@ -1224,6 +1229,8 @@ test('record writes patch only the rows consuming a changed channel, peer or han
           place,
           `${longOpening}[old](accomplice://accounts/${robin!}) reviews the draft`,
         ],
+        [5, plainDm, 'Direct plans'],
+        [6, missingDm, null],
       ] as const) {
         const message = f.message(i * 3_600);
         records.message(
@@ -1233,11 +1240,19 @@ test('record writes patch only the rows consuming a changed channel, peer or han
             identifier: location.identifier + '/' + message.timestamp,
             place: location,
             sourceVersion: f.original,
-            markup: { ...f.markup, text: 'Not the normalized wording' },
-            body: {
-              original: { text: 'Not the normalized wording' },
-              normalize: () => ({ markdown, context: {}, translation: {} }),
-            },
+            ...(markdown === null
+              ? { originalMissing: true }
+              : {
+                  markup: { ...f.markup, text: 'Not the normalized wording' },
+                  body: {
+                    original: { text: 'Not the normalized wording' },
+                    normalize: () => ({
+                      markdown,
+                      context: {},
+                      translation: {},
+                    }),
+                  },
+                }),
           },
           Date.now(),
           viewer,
@@ -1246,18 +1261,40 @@ test('record writes patch only the rows consuming a changed channel, peer or han
     });
     await tick();
     const initial = read();
-    expect(initial).toHaveLength(4);
+    expect(initial).toHaveLength(6);
     const ref = (title: string) =>
       initial.find((row) => row.fields.title === title)!.itemRef.id;
     const channelRow = ref('Review in #Room');
     const groupRow = ref('Group plans');
     const dmRow = ref('@Robin reviews the draft');
+    const peerRow = ref('Direct plans');
+    const missingRow = ref('Conversation');
     const summaryRow = initial.find((row) =>
       String(row.fields.title).startsWith('Review the release notes.'),
     )!;
     const summaryId = summaryRow.itemRef.id;
     const fields = (id: string) =>
       read().find((row) => row.itemRef.id === id)!.fields;
+    expect(fields(missingRow).placeLabel).toBe('Robin');
+    const forceFullSearch = (tx: DatabaseTransaction, sequence: number) => {
+      // These accounts have no consumers. They only cross the small-commit
+      // threshold, so the affected rows must match the filtered publication.
+      for (let i = 0; i < 33; i++)
+        account(
+          tx,
+          'UUNUSED' + i,
+          `Unused ${sequence} ${i}`,
+          'unused-' + i,
+          sequence,
+        );
+    };
+    const committedFields = (position: number) =>
+      db.read((db) =>
+        readLogRange(db, position, readLogHead(db).head)
+          .filter((row) => row.data.event === 'field')
+          .map(({ subjectId, data }) => `${data.view}:${subjectId}`)
+          .sort(),
+      );
     const write = (
       change: (tx: DatabaseTransaction) => void,
       expected: string[],
@@ -1387,14 +1424,30 @@ test('record writes patch only the rows consuming a changed channel, peer or han
         topics.update(
           tx,
           topic,
-          { name: 'Release renamed' },
+          { name: 'Release draft' },
           { at: Date.now(), action: 'rename' },
         ),
       [dmRow],
     );
+    const filteredTopicFields = committedFields(topicEdit.position);
     await tick();
     expect(replay(topicEdit).data).toContain(
-      '"displayLabels":{"names":["Release renamed"],"more":0}',
+      '"displayLabels":{"names":["Release draft"],"more":0}',
+    );
+    const fullTopicEdit = write(
+      (tx) => {
+        topics.update(
+          tx,
+          topics.catalog.resolve(tx.db, viewOwner, topic.topicId)!,
+          { name: 'Release renamed' },
+          { at: Date.now(), action: 'rename' },
+        );
+        forceFullSearch(tx, 1);
+      },
+      [dmRow],
+    );
+    expect(committedFields(fullTopicEdit.position)).toEqual(
+      filteredTopicFields,
     );
     const assignment = (title: string, place: string) => {
       expect(fields(dmRow)).toMatchObject({ title, placeLabel: place });
@@ -1447,9 +1500,20 @@ test('record writes patch only the rows consuming a changed channel, peer or han
     expect(fields(groupRow).placeLabel).toBe('Robin, Juno');
     write((tx) => account(tx, 'UJUNO', 'Juno', 'not-juno', 3), [groupRow]);
     expect(fields(groupRow).placeLabel).toBe('Robin');
-    const peerRenamed = write(
-      (tx) => account(tx, 'UROBIN', 'Robin renamed', 'robin', 2),
-      [dmRow, groupRow, summaryId],
+    const accountConsumers = [dmRow, groupRow, peerRow, missingRow, summaryId];
+    const filtered = write(
+      (tx) => account(tx, 'UROBIN', 'Robin updated', 'robin', 2),
+      accountConsumers,
+    );
+    expect(samples.at(-1)?.candidates).toBe(5);
+    const filteredAccountFields = committedFields(filtered.position);
+    const peerRenamed = write((tx) => {
+      account(tx, 'UROBIN', 'Robin renamed', 'robin', 3);
+      forceFullSearch(tx, 2);
+    }, accountConsumers);
+    expect(samples.at(-1)?.candidates).toBe(6);
+    expect(committedFields(peerRenamed.position)).toEqual(
+      filteredAccountFields,
     );
     expect(
       db.read((db) =>
@@ -1465,6 +1529,11 @@ test('record writes patch only the rows consuming a changed channel, peer or han
       ).data,
     ).toContain('"itemRef":{"kind":"topic","id":"installation"},"fields":{}');
     assignment('@Robin renamed reviews the draft', 'Robin renamed');
+    expect(fields(peerRow).placeLabel).toBe('Robin renamed');
+    expect(fields(missingRow)).toMatchObject({
+      title: 'Conversation',
+      placeLabel: 'Robin renamed',
+    });
     expect(fields(summaryId).title).toBe(summaryRow.fields.title);
     expect(
       read().find((row) => row.itemRef.id === summaryId)?.properties,
@@ -1487,7 +1556,7 @@ test('record writes patch only the rows consuming a changed channel, peer or han
     expect(fields(groupRow).placeLabel).toBe('Direct message');
     const restored = write(
       (tx) => records.accountAccess(tx, robin!, viewer, true, version(4)),
-      [dmRow, groupRow, summaryId],
+      accountConsumers,
     );
     await tick();
     const result = replay(restored);
@@ -2059,7 +2128,18 @@ test.each(labelCases)(
           expect(samples).toHaveLength(
             shape === 'control' ? 0 : Math.ceil(count / step),
           );
-          for (const sample of samples) expect(sample.candidates).toBe(size);
+          for (const [index, sample] of samples.entries()) {
+            const offset = index * step;
+            const length = Math.min(step, count - offset);
+            const first = offset + (shape === 'page' ? 1 : directory);
+            const expected =
+              length > 32
+                ? size
+                : Array.from({ length: size }, (_, i) => i % total).filter(
+                    (key) => key >= first && key < first + length,
+                  ).length;
+            expect(sample.candidates).toBe(expected);
+          }
         }
         distributions[shape] = {
           hold,

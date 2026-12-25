@@ -1346,11 +1346,13 @@ job and foreground replay reconcile generated work from that suffix. The separat
   publication can restore mentions, peer labels, group labels and assignment wording.
   Denial still takes the immediate withdrawal path. The view writer compares the same
   authorized heading read after derived writes and queues only changed heading IDs.
-  `view-label-writes.ts` compares effective
-  name changes against first-message references, lead places and configured property
-  values, recording direct identity-only field events without dirtying placement. Replay
-  stages rows for the same bounded presenter before encoding. Names stay out of the log. Topic
-  invalidation and actual denial retain their broad proof or fence.
+  `view-label-writes.ts` uses one SQL read to narrow small name commits by the first
+  eligible body prefix, changed DM member places, and configured row-property kinds.
+  Above 32 account and place keys it keeps the full candidate pass. The same reader
+  proof and wording comparisons record identity-only field events without dirtying
+  placement. Replay stages rows for the same bounded presenter before encoding.
+  Names stay out of the log. Topic invalidation and actual denial retain their broad
+  proof or fence.
   Pure place metadata doesn't reflow placement or advance the structural row clock.
   The Places rule refreshes exact proof without an item display notice when its
   authorized IDs and access haven't changed.

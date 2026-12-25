@@ -65,6 +65,7 @@ import { acquireLocks, LockContended } from './lock.js';
 import type { Composition } from './namespaces.js';
 import {
   canonicalDirectory,
+  DEFAULT_PORT,
   LOOPBACK,
   openPrivateLog,
   privateDirectory,
@@ -86,6 +87,13 @@ interface BootDependencies {
   claudeRuntime?: ClaudeRuntime;
   downloadLocalModel?: true;
   installed?: true;
+  installedFixture?: {
+    accountHome: string;
+    dataDirectory: string;
+    port: number;
+    secrets: SecretStore;
+    secretSlots: SecretStore;
+  };
   liveWorkNow?: () => number;
   conversationFixture?: {
     clock?: true;
@@ -173,7 +181,22 @@ export async function boot(
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
   try {
-    const home = injected.accountHome ?? userInfo().homedir;
+    const fixture = injected.installedFixture;
+    if (
+      fixture &&
+      (!injected.installed ||
+        !fixture.accountHome ||
+        !fixture.dataDirectory ||
+        !fixture.secrets ||
+        !fixture.secretSlots ||
+        !Number.isInteger(fixture.port) ||
+        fixture.port < 1 ||
+        fixture.port > 65535 ||
+        fixture.port === DEFAULT_PORT)
+    )
+      throw new SettingsError('invalid installed boot fixture');
+    const home =
+      fixture?.accountHome ?? injected.accountHome ?? userInfo().homedir;
     const canonical = canonicalDirectory(home);
     stage = 'background-intent';
     if (injected.installed && !backgroundWorkAllowed(canonical)) {
@@ -181,7 +204,18 @@ export async function boot(
       return 0;
     }
     stage = 'settings';
-    const settings = readSettings(injected.installed ? {} : process.env, home);
+    const settings = readSettings(
+      fixture
+        ? {
+            ACCOMPLICE_DATA_DIR: fixture.dataDirectory,
+            ACCOMPLICE_PORT: String(fixture.port),
+            ACCOMPLICE_SECRET_STORE: 'memory',
+          }
+        : injected.installed
+          ? {}
+          : process.env,
+      home,
+    );
 
     stage = 'directories';
     settings.dataDirectory = privateDirectory(settings.dataDirectory);
@@ -220,6 +254,7 @@ export async function boot(
     stage = 'secrets';
     // Only keychain mode constructs and invokes the native adapter.
     const secrets =
+      fixture?.secrets ??
       injected.secrets ??
       (settings.secretStore === 'keychain'
         ? new KeychainSecretStore()
@@ -285,6 +320,7 @@ export async function boot(
       if (!stopping) {
         stage = 'worker';
         const slots =
+          fixture?.secretSlots ??
           injected.secretSlots ??
           (memoryMode
             ? new MemorySecretStore()
@@ -343,6 +379,7 @@ export async function boot(
             if (app) logSlackHistory(app.log, event);
           },
           rebuildFixture?.trace,
+          injected.installed,
         );
         const outcome = await Promise.race([
           worker.ready.then((failure) => ({ failure })),

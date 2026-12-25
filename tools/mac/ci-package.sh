@@ -104,6 +104,7 @@ check() {
   cat "$diagnostics"
   : > "$diagnostics"
 }
-check pnpm nx run mac:package --output-style=static
+check pnpm nx run mac:package --output-style=static --args="--no-earlier-install"
 check pnpm nx run service:bundle --output-style=static
 check node tools/mac/smoke-service.mjs image tools/mac/dist/package/Accomplice.dmg
+check node tools/mac/smoke-keychain.mjs "$scratch"

@@ -1,7 +1,9 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import {
   cpSync,
+  existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -15,19 +17,34 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   mountedImage,
-  nodeInApp,
   signCode,
   signingIdentity,
   verifyApp,
 } from './package.mjs';
 import { run } from './native-payload.mjs';
+import { fixtureLaunch, installedPlist } from './installed-launch.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const guard = fileURLToPath(new URL('./smoke-no-network.mjs', import.meta.url));
 const entitlements = new URL('./node.entitlements.plist', import.meta.url);
 const smokeSecret = Buffer.alloc(32, 31).toString('base64url');
 // Fixture code is run by the bundled Node, but never shipped in the image.
-async function bootInFixture(service, home) {
+export async function bootInFixture(service, scratch) {
+  const {
+    HOME: home,
+    ACCOMPLICE_DATA_DIR: dataDirectory,
+    ACCOMPLICE_PORT: value,
+  } = process.env;
+  const port = Number(value);
+  if (
+    !home?.startsWith(scratch + '/') ||
+    !dataDirectory?.startsWith(scratch + '/') ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    port === 43127
+  )
+    throw new Error('Invalid packaged fixture resources');
   const { boot } = await import(
     pathToFileURL(join(service, 'app/dist/boot.js'))
   );
@@ -40,7 +57,16 @@ async function bootInFixture(service, home) {
   );
   const secrets = new MemorySecretStore();
   await secrets.set(LOCAL_ACCESS_ITEM, smokeSecret);
-  process.exitCode = await boot('standard', { accountHome: home, secrets });
+  process.exitCode = await boot('standard', {
+    installed: true,
+    installedFixture: {
+      accountHome: home,
+      dataDirectory,
+      port,
+      secrets,
+      secretSlots: new MemorySecretStore(),
+    },
+  });
 }
 
 async function nativeProbe(service, databasePath) {
@@ -83,16 +109,23 @@ async function nativeProbe(service, databasePath) {
 }
 
 async function availablePort() {
-  const server = createServer();
-  try {
-    await new Promise((resolve, reject) => {
-      server.on('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    return server.address().port;
-  } finally {
-    if (server.listening) await new Promise((resolve) => server.close(resolve));
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const port = randomInt(49152, 65536);
+    const server = createServer();
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', resolve);
+      });
+      return port;
+    } catch (error) {
+      if (error.code !== 'EADDRINUSE') throw error;
+    } finally {
+      if (server.listening)
+        await new Promise((resolve) => server.close(resolve));
+    }
   }
+  throw new Error('No spare loopback port for packaged fixture.');
 }
 
 function verifyNodeExceptions(node, temp, service, database, env) {
@@ -181,7 +214,6 @@ function verifyNodeExceptions(node, temp, service, database, env) {
 async function smoke(image) {
   const temp = mkdtempSync(join(tmpdir(), 'accomplice-smoke-'));
   const app = join(temp, 'Relocated App.app');
-  const node = join(app, nodeInApp);
   const service = join(app, 'Contents/Resources/service');
   const home = join(temp, 'account-' + randomBytes(6).toString('hex'));
   const data = join(temp, 'data');
@@ -195,34 +227,40 @@ async function smoke(image) {
       verifyApp(mounted);
       cpSync(mounted, app, { recursive: true, verbatimSymlinks: true });
     });
+    const fixture = join(temp, 'fixture entry.mjs');
+    writeFileSync(
+      fixture,
+      'import { bootInFixture } from ' +
+        JSON.stringify(pathToFileURL(self).href) +
+        '; await bootInFixture(' +
+        JSON.stringify(service) +
+        ', ' +
+        JSON.stringify(temp) +
+        ');',
+    );
+    const { node, argv0, args } = fixtureLaunch(
+      app,
+      join(app, installedPlist),
+      fixture,
+    );
     const port = await availablePort();
     const env = {
       HOME: home,
       PATH: '/nonexistent',
       TMPDIR: temp,
       ACCOMPLICE_PORT: String(port),
-      ACCOMPLICE_SECRET_STORE: 'memory',
+      // Preload in the file-backed worker too, without changing its explicit argv.
+      NODE_OPTIONS: '--import=' + JSON.stringify(pathToFileURL(guard).href),
       ACCOMPLICE_DATA_DIR: data,
     };
     const origin = 'http://127.0.0.1:' + port;
     function start(env) {
-      const child = spawn(
-        node,
-        [
-          '--no-global-search-paths',
-          '--import',
-          guard,
-          self,
-          'boot',
-          service,
-          home,
-        ],
-        {
-          cwd: temp,
-          env,
-          stdio: ['ignore', 'ignore', 'pipe'],
-        },
-      );
+      const child = spawn(node, args, {
+        argv0,
+        cwd: temp,
+        env,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
       // Keep the tail of what the service said, to show if it never starts.
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', (chunk) => {
@@ -230,7 +268,7 @@ async function smoke(image) {
       });
       const exit = new Promise((resolve, reject) => {
         child.once('error', reject);
-        child.once('exit', (code) => resolve(code));
+        child.once('exit', (code, signal) => resolve(code ?? signal));
       });
       return [child, exit];
     }
@@ -241,28 +279,30 @@ async function smoke(image) {
         redirect: 'error',
       });
     }
-    [first, firstExit] = start(env);
-    let ready = false;
-    const deadline = Date.now() + 30_000;
-    while (Date.now() < deadline) {
-      if (first.exitCode !== null)
-        throw new Error(
-          'Packaged service exited before readiness: ' +
-            first.exitCode +
-            (diagnostics ? '\n' + diagnostics : ''),
-        );
-      const result = await probe(smokeSecret).catch(() => null);
-      if (result?.status === 200) {
-        const health = await result.json();
-        ready = health.status === 'ready' && health.database === 'ok';
-        if (ready) break;
+    async function ready(child) {
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline) {
+        if (child.exitCode !== null || child.signalCode !== null)
+          throw new Error(
+            'Packaged fixture exited before readiness: ' +
+              (child.exitCode ?? child.signalCode) +
+              (diagnostics ? '\n' + diagnostics : ''),
+          );
+        const result = await probe(smokeSecret).catch(() => null);
+        if (result?.status === 200) {
+          const health = await result.json();
+          if (health.status === 'ready' && health.database === 'ok') {
+            if ((await probe('wrong-token')).status !== 401)
+              throw new Error('Packaged fixture accepted a wrong bearer');
+            return;
+          }
+        }
+        await delay(100);
       }
-      await delay(100);
+      throw new Error('Authenticated core readiness not verified');
     }
-    if (!ready || (await probe('wrong-token')).status !== 401)
-      throw new Error(
-        'Authenticated core readiness (or bearer rejection) not verified',
-      );
+    [first, firstExit] = start(env);
+    await ready(first);
     run(
       node,
       [
@@ -297,30 +337,64 @@ async function smoke(image) {
         'Canonical account lock did not reject the second bundled process',
       );
     if (
-      readFileSync(join(data, 'service.log'), 'utf8').includes(
-        'sqlite-vec-unavailable',
-      )
+      readFileSync(
+        join(home, 'Library/Logs/Accomplice/service.log'),
+        'utf8',
+      ).includes('sqlite-vec-unavailable')
     )
       throw new Error('Packaged writer could not load sqlite-vec');
+    first.kill('SIGKILL');
+    if (
+      (await Promise.race([firstExit, delay(5000, null, { ref: false })])) !==
+      'SIGKILL'
+    )
+      throw new Error('Packaged fixture did not exit abnormally');
+    [first, firstExit] = start(env);
+    await ready(first);
     first.kill('SIGTERM');
     if (
       (await Promise.race([firstExit, delay(10_000, null, { ref: false })])) !==
       0
     )
       throw new Error('Packaged service did not shut down cleanly');
+    const heldHome = join(temp, 'held-home');
+    const account = join(heldHome, 'Library/Application Support/Accomplice');
+    const heldData = join(temp, 'held-data');
+    mkdirSync(account, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(account, 'background-service.json'),
+      '{"version":1,"intent":"maintenance-hold"}',
+      { mode: 0o600 },
+    );
+    [second, secondExit] = start({
+      ...env,
+      HOME: heldHome,
+      ACCOMPLICE_DATA_DIR: heldData,
+    });
+    if (
+      (await Promise.race([secondExit, delay(5000, null, { ref: false })])) !==
+        0 ||
+      existsSync(heldData) ||
+      existsSync(join(heldHome, 'Library/Logs'))
+    )
+      throw new Error(
+        'Held packaged fixture did not exit before opening resources',
+      );
     console.log(
-      'Packaged Node served authenticated health and loaded Metal and sqlite-vec in isolation.',
+      'Packaged Node started, restarted after a crash, honored the hold, and loaded Metal and sqlite-vec in isolation.',
     );
   } finally {
     for (const child of [first, second])
-      if (child?.exitCode === null) child.kill('SIGKILL');
+      if (child?.exitCode === null && child.signalCode === null)
+        child.kill('SIGKILL');
     await Promise.allSettled([firstExit, secondExit]);
     rmSync(temp, { recursive: true, force: true });
   }
 }
 
-const [mode, path, value] = process.argv.slice(2);
-if (mode === 'boot') await bootInFixture(path, value);
-else if (mode === 'native') await nativeProbe(path, value);
-else if (mode === 'image') await smoke(path);
-else throw new Error('Expected a packaged image');
+if (process.argv[1] === self) {
+  const [mode, path, value] = process.argv.slice(2);
+  if (mode === 'native') await nativeProbe(path, value);
+  else if (mode === 'image') await smoke(path);
+  else throw new Error('Expected a packaged image');
+}

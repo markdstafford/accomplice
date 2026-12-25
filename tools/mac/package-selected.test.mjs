@@ -51,7 +51,7 @@ test('packaging, locked dependencies, and raw native resources trigger packaging
     'tools/build-mac-bundle.mjs',
     'apps/mac/src-tauri/tauri.installed.conf.json',
     'apps/mac/src-tauri/Cargo.lock',
-    'packages/store/src/keychain-helper.m',
+    'packages/store/src/installed-keychain-helper.m',
     'packages/store/migrations/new.sql',
     'packages/store/migrations/meta/unknown.json',
     'packages/store/migrations/0037_extension.dylib',
@@ -65,4 +65,14 @@ test('packaging, locked dependencies, and raw native resources trigger packaging
     assert.equal(affectsPackage([path]), true, path);
     assert.equal(affectsPackage([...migration, path]), true, path);
   }
+});
+
+test('installed bootstrap and file-backed worker changes trigger packaging', () => {
+  for (const file of [
+    'installed',
+    'boot',
+    'database-client',
+    'database-worker',
+  ])
+    assert.equal(affectsPackage([`apps/service/src/${file}.ts`]), true, file);
 });

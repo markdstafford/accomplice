@@ -11,10 +11,14 @@ const files = new Set([
   'pnpm-workspace.yaml',
   'tools/build-mac-bundle.mjs',
   'apps/service/package.json',
+  'apps/service/src/installed.ts',
+  'apps/service/src/boot.ts',
+  'apps/service/src/database-client.ts',
+  'apps/service/src/database-worker.ts',
   'packages/embeddings/package.json',
   'packages/store/package.json',
   'packages/store/build-keychain.mjs',
-  'packages/store/src/keychain-helper.m',
+  'packages/store/src/installed-keychain-helper.m',
 ]);
 
 // Static verification exercises the staged store on fresh and upgraded databases.

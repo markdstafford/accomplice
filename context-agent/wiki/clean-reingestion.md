@@ -27,7 +27,17 @@ A profile is one data folder: the database, its logs and the local search model.
   new profile means stopping the old one.
 - **Never open the old folder with a newer build.** A newer build upgrades the database as it
   starts, and the older build can't read it afterwards. The steps use a separate checkout.
-- **Import depth is fixed when Slack connects.** It is 30 days unless you change it first.
+- **Set import depth before connecting Slack.** It is 30 days unless changed first.
+  The setter refuses a connected source or an existing history run. It supports the
+  existing profile and rehearsal modes and the installed command
+  `node tools/reingestion/set-depth.mjs --installed 35`. The installed mode resolves the
+  account DB and reads only the fixed bundled-helper bearer, requires ready loopback
+  HTTP, and rejects redirects. A successful PUT alone never prints success; only
+  matching readback from `GET /v1/config/slack` does. This is a script guard, not an
+  API rule against a concurrent manual Slack connection. A scratch run on main with
+  connected Slack and no history run issued PUT and printed success after a
+  missing per-key GET. The regression fixture now checks that condition sends no
+  PUT, and that a failed or different namespace readback cannot print success.
 - **Build from `ea8b021` or later, and never from `7340d7e`.** `ea8b021` (#219) includes #151,
   so the AI reads the clean text from the start and doesn't sort and summarize twice. The
   installed app built from `7340d7e` can't start its service: a package it needs is missing.
@@ -470,7 +480,7 @@ anything but a rehearsal.
 | --- | --- |
 | `switch.sh` | Switches the launch agent between the old and new profile. Tested by `tools/verify/reingestion-switch.test.mjs`, on a Mac only. |
 | `report.mjs` | Counts messages, clean versions, AI use and size. Read-only. |
-| `set-depth.mjs` | Sets the import depth, and refuses once the import has started. |
+| `set-depth.mjs` | Prechecks Slack connection and first-import state in one read-only snapshot, writes with a fresh receipt key, then checks the saved namespace record. |
 | `rehearse.mjs` | Runs the built service on made-up Slack. `--stop` stops it. |
 | `measure-formation.mjs` | Runs a synthetic, jobs-off CommonRecords stream into a new folder. |
 | `connect-made-up-slack.mjs` | Connects the made-up workspace. |

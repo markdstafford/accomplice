@@ -111,6 +111,7 @@ export class DatabaseWorker
     history?: SlackReadTransport,
     onHistoryEvent?: (event: SlackHistoryEvent) => void,
     onRebuildTrace?: (trace: RebuildTrace) => void,
+    installed?: true,
   ) {
     const channel = history ? new MessageChannel() : undefined;
     if (channel && history) serveSlackHistory(channel.port1, history);
@@ -125,6 +126,7 @@ export class DatabaseWorker
           ...(channel ? { slackHistoryPort: channel.port2 } : {}),
         },
         transferList: channel ? [channel.port2] : [],
+        ...(installed && { execArgv: ['--no-global-search-paths'] }),
       },
     );
     let signalExit: (code: number) => void;

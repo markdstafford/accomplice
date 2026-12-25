@@ -57,6 +57,26 @@ and verified stop. It refuses if the fence or original application tables
 differ from the verified backup, preserves the failed store, and does not
 clear the blocker. Prepare and certify again before starting the candidate.
 
+The verified pair is published as one directory before any live write. Certification
+sets `finished: true` atomically before clearing the blocker. The next change under
+the hold rotates the finished pair (including retained failed stores) to
+`browse-routing-preparation.previous`, then publishes the new verified pair and
+prunes the aside. File occupancy is already counted by available space; report the
+retained backup and failed-store bytes separately, and budget for the new backup
+plus its verification copy before rotating. No cleanup earns credit for future free bytes.
+
+Restore only selects the current pair. If only the aside exists, the latest
+attempt has not changed the live DB. Put the earlier build back and use its usual
+certification check to clear the blocker, or retry the new preparation. Never
+restore the aside as a substitute. If a new unfinished pair exists after a crash,
+verify its checksum and current authority, finish aside cleanup, and resume. A
+certified earlier store restored from an unfinished pair closes that pair without
+replaying the newer update. Restore after protected post-update writes still
+refuses; the hold and blocker remain intact across the restore swap. A scratch
+A-at-0046/B-at-0047 probe on main refused B with `incompatible_preparation` after a
+normal read-fence write. The two-target tests now compare the pre-B protected
+state after retry and restore, including the interruptions around the renames.
+
 Preparation accepts the known migration hashes in `priorBrowseSchemas` (0034 to
 0036 and 0043 to 0046) as well as the current schema. Do not use a relative
 "previous migration" check. **Every new migration must add the index before it to

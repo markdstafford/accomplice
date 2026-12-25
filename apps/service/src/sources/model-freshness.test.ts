@@ -4,7 +4,13 @@ import {
   Conversations,
   registerConversationTuning,
 } from '@accomplice/conversations';
-import { Jobs, type JobEvent, type WorkerClock } from '@accomplice/jobs';
+import {
+  Jobs,
+  modelInputKey,
+  modelInputWait,
+  type JobEvent,
+  type WorkerClock,
+} from '@accomplice/jobs';
 import {
   Lifecycle,
   outcomeEvidenceTask,
@@ -508,6 +514,14 @@ test.for(['gap', 'endpoint'] as const)(
         SELECT reason,seq FROM job_wakes WHERE reason NOT LIKE 'slack-%' ORDER BY reason
       `),
         );
+      const endpointSlots = () =>
+        db.read((r) =>
+          r.all(sql`
+        SELECT j.key, r.state, r.reason, r.due_at AS dueAt
+        FROM ai_check_retry r JOIN jobs j ON j.id = r.job_id
+        WHERE r.destination = 'scripted-grouping' ORDER BY j.key
+      `),
+        );
 
       jobs.start();
       let connection = open();
@@ -552,22 +566,36 @@ test.for(['gap', 'endpoint'] as const)(
         connection = open();
       }
       await advance(1_000);
-      const parkedReason =
-        mode === 'gap'
-          ? 'conversation-source-held:' + sourceId
-          : 'ai-endpoint-paused:scripted-grouping';
+      const sourceHold = 'conversation-source-held:' + sourceId;
       const parked = state().filter(({ state }) => state === 'blocked');
       expect(parked).toHaveLength(100);
       expect(new Set(parked.map(({ key }) => key)).size).toBe(100);
-      expect(
-        parked.every(
-          ({ reason, claims }) => reason === parkedReason && claims === 1,
-        ),
-      ).toBe(true);
+      for (const { key, reason, claims } of parked) {
+        expect(claims, key).toBe(1);
+        expect(reason, key).toBe(
+          mode === 'gap' ? sourceHold : modelInputWait(modelInputKey(key)),
+        );
+      }
+      if (mode === 'endpoint')
+        expect(endpointSlots()).toEqual(
+          parked.map(({ key }) => ({
+            key,
+            state: 'waiting',
+            reason: 'quota',
+            dueAt: expect.any(Number),
+          })),
+        );
       expect(accessReads).toBe(mode === 'gap' ? 1 : 0);
       if (mode === 'gap') expect(calls).toBe(0);
       expect(evidenceCalls).toBe(0);
-      const before = { jobs: state(), wakes: wakes(), calls, evidenceCalls };
+      const snapshot = () => ({
+        jobs: state(),
+        wakes: wakes(),
+        calls,
+        evidenceCalls,
+        ...(mode === 'endpoint' && { slots: endpointSlots() }),
+      });
+      const before = snapshot();
       const { held, gapRunId, accessGeneration, connectionGeneration } = live();
       expect(held).toBe(mode === 'gap');
       expect(gapRunId !== null).toBe(mode === 'gap');
@@ -581,9 +609,7 @@ test.for(['gap', 'endpoint'] as const)(
         });
         expect(fresh()).toBe(false);
         await advance(1);
-        expect({ jobs: state(), wakes: wakes(), calls, evidenceCalls }).toEqual(
-          before,
-        );
+        expect(snapshot()).toEqual(before);
         expect(live()).toMatchObject({
           held,
           gapRunId,
@@ -599,9 +625,7 @@ test.for(['gap', 'endpoint'] as const)(
         ).toEqual({ kind: 'ok' });
         expect(fresh()).toBe(true);
         await advance(1);
-        expect({ jobs: state(), wakes: wakes(), calls, evidenceCalls }).toEqual(
-          before,
-        );
+        expect(snapshot()).toEqual(before);
         expect(live()).toMatchObject({
           held,
           gapRunId,
@@ -617,11 +641,11 @@ test.for(['gap', 'endpoint'] as const)(
         await advance(95_000);
         expect(accessReads).toBe(1);
         expect(live().held).toBe(false);
-        expect(wakes().filter(({ reason }) => reason === parkedReason)).toEqual(
-          [{ reason: parkedReason, seq: expect.any(Number) }],
-        );
+        expect(wakes().filter(({ reason }) => reason === sourceHold)).toEqual([
+          { reason: sourceHold, seq: expect.any(Number) },
+        ]);
         expect(
-          unblock.mock.calls.filter(([, reason]) => reason === parkedReason),
+          unblock.mock.calls.filter(([, reason]) => reason === sourceHold),
         ).toHaveLength(1);
         expect(state()).toEqual(
           parked.map((row) => ({

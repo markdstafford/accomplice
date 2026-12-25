@@ -162,6 +162,10 @@
   deliver cancellation. It does not replace or accelerate Jobs' token
   admission. Inject its time into the store, generated work, and AI pause
   scheduling; advance Slack freshness separately across the checkpoint loop.
+- The endpoint case returns HTTP 402. The endpoint stays paused, but the
+  generated jobs park on per-input waits backed by durable quota slots so
+  recovery can release them in batches. The checkpoint loop proves that
+  both the Jobs rows and these waiting slots remain unchanged.
 - Advance the full 95-second virtual release window before checking exact
   claims, wakes, provider calls and evidence commits. Stopping at the
   expected commits can hide delayed duplicate dispatches. Keep the

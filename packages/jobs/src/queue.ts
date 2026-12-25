@@ -447,6 +447,13 @@ export class Queue {
   }
 
   /** Fence one replaceable handler obligation, even if it owns a live lease. */
+  wasLeaseExhausted(db: ReadDatabase, id: number, trigger: number): boolean {
+    return !!db.get(sql`
+      SELECT 1 FROM jobs WHERE id = ${id} AND last_trigger_seq = ${trigger}
+        AND state = 'dead' AND last_error = 'lease-expired'
+    `);
+  }
+
   retireHandler(
     tx: DatabaseTransaction,
     owner: string | { type: string },

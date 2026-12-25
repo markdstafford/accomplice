@@ -1,4 +1,8 @@
 import {
+  claudeCandidate,
+  claudeRuntime,
+  saveSubscription,
+  subscription,
   localValidator,
   refreshLocalChecks,
   registerLocalTargetValidator,
@@ -12,6 +16,7 @@ import { expect, test } from 'vitest';
 import { actionIdentity } from './actions.js';
 import { AiWriter, type AiEditRequest } from './ai-writer.js';
 import { composeJobs } from './jobs.js';
+import { SubscriptionWriter } from './ai-subscription.js';
 
 test('local model rechecks do not conflict with an in-flight remote edit', () => {
   const db = new ApplicationDatabase(':memory:');
@@ -102,5 +107,113 @@ test('local model rechecks do not conflict with an in-flight remote edit', () =>
   } finally {
     db.close();
     registerLocalTargetValidator(localValidator);
+  }
+});
+
+test('an unavailable Team startup check preserves the confirmed seat and charged-credit permission', () => {
+  const db = new ApplicationDatabase(':memory:');
+  try {
+    db.migrate();
+    const now = Date.now();
+    const binding = {
+      ...claudeRuntime,
+      revision: 3,
+      plan: 'team' as const,
+      identity: 'fixture-seat',
+      label: 'Invented Team',
+      model: claudeCandidate,
+    };
+    const selections = [
+      {
+        task: 'conversation-summary' as const,
+        revisionId: 'fixture-summary',
+        routeVersion: 2,
+      },
+    ];
+    const grant = { binding: binding.revision, evidence: 4, selections };
+    const authorization = {
+      ...grant,
+      category: 'charged' as const,
+      expiresAt: now + 60_000,
+    };
+    const observation = {
+      ...claudeRuntime,
+      identity: binding.identity,
+      label: binding.label,
+      models: [binding.model],
+      isolation: true,
+      sameContext: true,
+      recipes: { summary: { context: 65_536, completion: 4096 } },
+    };
+    const check = { value: observation, at: now - 100 };
+    db.transaction((tx) =>
+      saveSubscription(tx.db, {
+        version: 5,
+        generation: 8,
+        evidence: grant.evidence,
+        binding,
+        check,
+        authorization,
+        grant,
+        disabled: false,
+        previouslyEnabled: selections,
+        incident: null,
+        recovery: null,
+        pause: {
+          reason: 'restart',
+          generation: 8,
+          at: now,
+          independentReview: false,
+        },
+        policy: {
+          owner: 'owner',
+          binding: binding.revision,
+          source: 'workspace-admin',
+          observedAt: now - 100,
+          permissionSource: 'workspace-admin',
+          permissionObservedAt: now - 100,
+          permission: true,
+          allowance: 'available',
+          extraUsage: 'enabled',
+          usesCredits: true,
+          expiresAt: now + 120_000,
+        },
+      }),
+    );
+    const driver = new SubscriptionWriter(
+      db,
+      new SecretMetadata(db),
+      composeJobs(db, () => undefined),
+    );
+    const action = { action: 'check', expectedVersion: 5 } as const;
+    const reply = driver.commit({
+      action,
+      identity: actionIdentity(
+        'offline-fixture',
+        'updateAiSubscription',
+        {},
+        action,
+      ),
+      checked: null,
+    });
+    expect(reply).toMatchObject({
+      status: 200,
+      body: {
+        status: 'paused',
+        pause: null,
+        availability: { reason: 'session' },
+        enabled: [],
+      },
+    });
+    expect(db.readCommitted(subscription)).toMatchObject({
+      generation: 8,
+      evidence: grant.evidence,
+      grant,
+      authorization,
+      check,
+      availability: { stage: 'inspect', nextCheckAt: expect.any(Number) },
+    });
+  } finally {
+    db.close();
   }
 });

@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-12-24
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -44,6 +44,8 @@ AI use is configured as data in the service, in four linked records:
   - **remote**: an endpoint, which supplies the protocol, address, and credential; or
   - **local**: a runtime inside the service (node-llama-cpp, ADR-007) and a pinned model file with its
     checksum, needing no endpoint or credential.
+
+  A profile can also run through a Claude Team seat, using the Claude Code installed on the Mac.
 
   Settings include effort and thinking where the model supports them, output limits, and for embedding
   profiles the dimension and the input recipe (ADR-007).

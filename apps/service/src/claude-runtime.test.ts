@@ -153,9 +153,9 @@ test('an incompatible ceiling or rendered size stops before reservation without 
   });
   expect(f.runtime.prepare).not.toHaveBeenCalled();
   f.seat.countInput.mockResolvedValueOnce(28_000);
-  expect(await f.call()).toEqual({
-    status: 'blocked',
-    reason: 'ai-failed-input:logical-key',
+  expect(await f.call()).toMatchObject({
+    status: 'failure',
+    subscriptionFailure: 'input-too-long',
   });
   expect(f.database.aiBegin).not.toHaveBeenCalled();
   expect(f.seat.submit).not.toHaveBeenCalled();
@@ -169,7 +169,7 @@ test('a different seat and a stale admission both send nothing', async () => {
   });
   expect(await f.call()).toMatchObject({
     status: 'failure',
-    subscriptionFailure: 'pre-send',
+    subscriptionFailure: 'identity-or-billing',
   });
   expect(f.database.aiBegin).not.toHaveBeenCalled();
   const gate = {
@@ -243,12 +243,46 @@ test('authorization expiring before handoff proves no submission', async () => {
   expect(f.seat.submit).not.toHaveBeenCalled();
 });
 
+test.each([
+  [80_000, null, 'response'],
+  [91_000, null, 'failure'],
+  [80_000, 79_000, 'failure'],
+] as const)(
+  'Team answer at %s ms respects the absolute cutoff, including expiry %s',
+  async (delivery, permit, status) => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture('conversation-summary', 'summary');
+      f.seat.submit.mockImplementationOnce(
+        async () =>
+          new Promise((resolve) => {
+            setTimeout(
+              () => resolve({ kind: 'complete', text: '{}' }),
+              delivery,
+            );
+          }),
+      );
+      if (permit !== null)
+        f.database.aiBegin.mockResolvedValueOnce({
+          status: 'dispatch',
+          subscriptionExpiresAt: Date.now() + permit,
+        });
+      const answer = f.call();
+      await vi.advanceTimersByTimeAsync(delivery);
+      expect(await answer).toMatchObject({ status });
+      expect(f.seat.submit).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 test('listing the exact model does not qualify an execution context set to an alias', async () => {
   const f = fixture('conversation-summary', 'summary');
   f.runtime.prepare.mockResolvedValueOnce({ ...f.seat, model: 'haiku' });
   expect(await f.call()).toMatchObject({
     status: 'failure',
-    subscriptionFailure: 'pre-send',
+    subscriptionFailure: 'identity-or-billing',
   });
   expect(f.database.aiBegin).not.toHaveBeenCalled();
   expect(f.seat.submit).not.toHaveBeenCalled();

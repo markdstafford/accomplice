@@ -5,6 +5,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { FailureDiagnostics } from '../outcomes.js';
 import { normalizeEndpoint, type Destination, type Reason } from '../config.js';
 
+export const REMOTE_INFERENCE_TIMEOUT_MS = 45_000;
+export const REMOTE_PROBE_TIMEOUT_MS = 10_000;
 export type AiFetch = typeof globalThis.fetch;
 export class ProviderFailure extends Error {
   constructor(
@@ -90,7 +92,6 @@ const inputCodes = new Set([
   'request_too_large',
   'prompt_too_long',
   'input_length_exceeded',
-  'content_policy_violation',
 ]);
 
 function safeCode(raw: unknown, evidence: Evidence): string | null {
@@ -147,7 +148,7 @@ export function safeFailure(
   const raw =
     evidence.protocol === 'anthropic-messages'
       ? (inner.code ?? inner.type)
-      : (outer.code ?? inner.code);
+      : (inner.code ?? outer.code);
   const code = safeCode(raw, evidence);
   const status =
     typeof outer.status === 'number' &&
@@ -162,6 +163,21 @@ export function safeFailure(
     inner.message,
     evidence.model,
   );
+  const explicitLength =
+    status === 413 ||
+    (typeof raw === 'string' && inputCodes.has(raw)) ||
+    (evidence.protocol === 'anthropic-messages' &&
+      status === 400 &&
+      raw === 'invalid_request_error' &&
+      typeof inner.message === 'string' &&
+      inner.message.length <= 100 &&
+      /^prompt is too long: [0-9]+ tokens > [0-9]+ maximum$(?![\s\S])/.test(
+        inner.message,
+      ));
+  const transportTimeout =
+    status === null &&
+    (error instanceof OpenAI.APIConnectionTimeoutError ||
+      error instanceof Anthropic.APIConnectionTimeoutError);
   const failureClass =
     status === 402 || (code !== null && quotaCodes.has(code))
       ? 'quota'
@@ -169,19 +185,21 @@ export function safeFailure(
         ? 'unauthorized'
         : status === 429 || (code !== null && rateCodes.has(code))
           ? 'rate-limited'
-          : status !== null && status >= 500
-            ? 'server-error'
-            : status === null &&
-                (error instanceof OpenAI.APIConnectionError ||
-                  error instanceof Anthropic.APIConnectionError)
-              ? 'network'
-              : explicit
-                ? 'configuration'
-                : status === 400 ||
-                    status === 422 ||
-                    (code !== null && inputCodes.has(code))
-                  ? 'request-rejected'
-                  : 'provider-rejected';
+          : explicit
+            ? 'configuration'
+            : explicitLength
+              ? 'request-rejected'
+              : status !== null && status >= 500
+                ? 'server-error'
+                : status === null &&
+                    (error instanceof OpenAI.APIConnectionError ||
+                      error instanceof Anthropic.APIConnectionError)
+                  ? 'network'
+                  : status === 400 ||
+                      status === 422 ||
+                      code === 'content_policy_violation'
+                    ? 'request-rejected'
+                    : 'provider-rejected';
   const floor =
     outer.headers instanceof Headers
       ? retryAfter(outer.headers.get('retry-after'))
@@ -201,6 +219,11 @@ export function safeFailure(
       (check && failureClass === 'unauthorized'),
     {
       failureClass,
+      ...(transportTimeout && { inferenceFailure: 'timeout' as const }),
+      ...(explicitLength &&
+        failureClass === 'request-rejected' && {
+          inferenceFailure: 'input-too-long' as const,
+        }),
       httpStatus: status,
       providerErrorCode: code,
       retryAfterMs: floor,

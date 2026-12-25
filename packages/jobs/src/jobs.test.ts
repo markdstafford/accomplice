@@ -15,6 +15,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { z } from 'zod';
 import {
   Jobs,
+  DestinationWaitElapsed,
   ProviderRetryAfter,
   blocked,
   continueWith,
@@ -1192,6 +1193,56 @@ test('destinations space calls with independent token buckets, caps and retryAft
   expect(calls).toHaveLength(4);
   await h.clock.to(1035);
   expect(calls.at(-1)).toEqual(['provider', 5, 1035]);
+});
+
+test('opt-in pre-grant timeout defers only that claim without starting its guard', async () => {
+  const h = harness();
+  const occupying = gate();
+  const granted: number[] = [];
+  h.jobs.defineDestination('limited', {
+    ratePerSecond: 1000,
+    burst: 1,
+    maxInFlight: 1,
+  });
+  h.define(
+    async (ctx, { version }) => {
+      try {
+        await ctx.call(
+          'limited',
+          () => {
+            granted.push(version);
+            return version === 1 ? occupying.promise : undefined;
+          },
+          { waitMs: version === 2 ? 50 : 75, headroomMs: 210, guardMs: 200 },
+        );
+      } catch (error) {
+        if (!(error instanceof DestinationWaitElapsed)) throw error;
+        return defer(error.until);
+      }
+      done(ctx);
+    },
+    { debounceMs: 0, maxWaitMs: 0 },
+  );
+  h.jobs.start();
+  h.queue(1, 'fixture', 'occupying');
+  await h.clock.to();
+  const second = h.queue(2, 'fixture', 'times-out');
+  h.queue(3, 'fixture', 'next');
+  await h.clock.to(1050);
+  expect(granted).toEqual([1]);
+  expect(h.rows().find(({ id }) => id === second)).toMatchObject({
+    state: 'pending',
+    attempts: 0,
+    not_before: 2050,
+  });
+  occupying.release();
+  await h.clock.to();
+  expect(granted).toEqual([1, 3]);
+  await h.clock.to(2050);
+  expect(granted).toEqual([1, 3, 2]);
+  const stopped = h.jobs.stop();
+  await h.clock.to();
+  await stopped;
 });
 
 test('a destination wait releases the shared slot and handlers only write through publication', async () => {

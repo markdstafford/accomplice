@@ -71,6 +71,28 @@
 
 ## Runtime inference health and spending
 
+- Migration 0047 adds the writer's `ai_check_retry` and
+  `ai_timeout_diagnostics` records. Their clock and batch updates are not
+  Properties writes. The API diagnostic is separate from endpoint recovery; a
+  matched pending diagnostic may be resolved by a newer usable live result.
+  Asks and Generated Properties supply rebind hooks for lease-exhausted
+  carriers; the drain never replays a saved Jobs payload.
+- A deferred destination wait never takes capacity. API and Team opt in to
+  grant-started guards, with shorter pre-grant waits when the handler has less
+  headroom. The reply coordinator releases the AI marker on block or defer,
+  but preserves a Slack source hold. Covering generation can retire an exact
+  authorized reply version without finishing the old check.
+- `ai-incomplete-checks.ts` seeks on the writer's content-free status projection.
+  Access filtering happens before lookahead and before computing ownerless dates.
+  Its conversation label can use an admitted stored title, never a message
+  excerpt. A cursor seals the viewer and read fence, and the HTTP handler submits
+  the bounded reply inside the reader's publication turn. Settings opens the
+  exact preview through its existing admission route without sending an action.
+- Current recovery limits: exhausted-carrier rebinding is wired for reply checks
+  and generated conversation properties, not every producer. The local recovery
+  gate covers failed AI settlement writes; failures in later producer publication
+  transactions still use those producers' existing Jobs recovery behavior.
+
 - Discovery checks remain configuration evidence. Successful models-list reads never clear
   runtime pauses. Endpoint, route and readiness GETs project only the safe committed
   health fields; diagnostics stay in private usage and worker logs. Catalog GETs can
@@ -138,12 +160,17 @@
   and definite no-handoff. Measured tokens and observed continuation do not give a provider
   request count. Estimates require complete disjoint counters and exact list-price support; the
   initial Haiku 5.5 model has no entry in the local rate table. Actual Team debit remains unknown.
-- Regular Team split uses 16,384 and one consumed/possibly consumed submission per stable window
+- Regular Team split uses 16,384 and one answered submission per stable window
   basis. Cut rechecks and pair judgments keep their prior caps. The Team-only budget key is distinct
   from API budgets and revision pins. An invalid terminal reply parks that exact Team window before
   repair, including a placement rejection in its guarded writer turn. Rejected windows do not move
   the reviewed cursor. Material wakes recompute the same window selection. Explicit remote rerouting
-  can admit a known invalid window, never a possibly sent input. No auto-fallback.
+  can admit a known invalid window. Unanswered sends use the saved phase, never auto-fallback.
+- Team temporary availability lives beside confirmed security evidence in
+  `SubscriptionState`. A missing startup observation preserves the current grant;
+  HTTP schedules the next prompt-free inspection and the writer gates one
+  real trial after a matching inspection. The Team answer cutoff is 90 seconds
+  or earlier permission expiry.
 - Migration 0037 rebuilds the revision table and preserves parent references and immutability
   triggers. SQLite ignores `foreign_keys=OFF` inside a transaction; defer references, rebuild,
   verify `foreign_key_check`, then clear deferrals. The new snapshot extends main's 0036.

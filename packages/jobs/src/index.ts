@@ -12,6 +12,7 @@ export {
 } from './types.js';
 export type {
   DomainGuards,
+  DestinationCallTiming,
   Disposition,
   Enqueue,
   JobContext,
@@ -20,7 +21,7 @@ export type {
   Publication,
   WorkerClock,
 } from './types.js';
-export { ProviderRetryAfter } from './destinations.js';
+export { DestinationWaitElapsed, ProviderRetryAfter } from './destinations.js';
 export { modelInputKey, modelInputWait } from './queue.js';
 export type { DestinationLimits } from './destinations.js';
 export { tuningDefaults } from './tuning.js';

@@ -63,6 +63,111 @@ const openai = () =>
     reported_cost: { amount_millionths: 21, currency: 'USD' },
   });
 
+test.each([
+  ['openai-compatible', 413, {}, 'input-too-long'],
+  [
+    'openai-compatible',
+    400,
+    { error: { code: 'prompt_too_long' } },
+    'input-too-long',
+  ],
+  ['openai-compatible', 408, {}, undefined],
+  [
+    'anthropic-messages',
+    400,
+    {
+      type: 'invalid_request_error',
+      message: 'prompt is too long: 70000 tokens > 64000 maximum',
+    },
+    'input-too-long',
+  ],
+  [
+    'anthropic-messages',
+    400,
+    {
+      type: 'invalid_request_error',
+      message: 'prompt is too long: 70000 tokens > 64000 maximum\n',
+    },
+    undefined,
+  ],
+] as const)(
+  'uses bounded length evidence for %s HTTP %s (%s)',
+  async (protocol, status, body, evidence) => {
+    const result = await languageCall(
+      revision(protocol),
+      key,
+      'Synthetic',
+      jsonSchema,
+      signal,
+      async () => Response.json({ error: body }, { status }),
+    ).catch((error: unknown) => error);
+    expect(result).toBeInstanceOf(ProviderFailure);
+    expect((result as ProviderFailure).diagnostics?.inferenceFailure).toBe(
+      evidence,
+    );
+    expect(JSON.stringify(result)).not.toContain('70000 tokens');
+  },
+);
+
+test.each(['anthropic-messages', 'openai-compatible'] as const)(
+  'allows %s inference past 15 seconds and keeps probes at 10 seconds',
+  async (protocol) => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(
+        async (
+          _input: Parameters<typeof globalThis.fetch>[0],
+          init?: RequestInit,
+        ) =>
+          new Promise<Response>((resolve, reject) => {
+            const alarm = setTimeout(
+              () =>
+                resolve(
+                  protocol === 'anthropic-messages' ? anthropic() : openai(),
+                ),
+              20_000,
+            );
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(alarm);
+                reject(init.signal?.reason);
+              },
+              { once: true },
+            );
+          }),
+      );
+      const normal = languageCall(
+        revision(protocol),
+        key,
+        'Synthetic',
+        jsonSchema,
+        signal,
+        fetch,
+      );
+      const probe = languageCall(
+        revision(protocol),
+        key,
+        'Test',
+        jsonSchema,
+        signal,
+        fetch,
+        undefined,
+        true,
+      );
+      const probeSettles = expect(probe).rejects.toMatchObject({
+        diagnostics: { inferenceFailure: 'timeout' },
+      });
+      await vi.advanceTimersByTimeAsync(20_001);
+      await probeSettles;
+      await expect(normal).resolves.toMatchObject({ text: '{"same":true}' });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 test('Anthropic messages use the requested output schema and explicit settings', async () => {
   const r = {
     ...revision('anthropic-messages'),
@@ -465,7 +570,7 @@ test.each([
   [422, 'gateway_unknown-code', 'request-rejected'],
   [408, null, 'provider-rejected'],
   [409, null, 'provider-rejected'],
-  [413, null, 'provider-rejected'],
+  [413, null, 'request-rejected'],
   [413, 'context_length_exceeded', 'request-rejected'],
 ] as const)(
   'classifies HTTP %s with %s using ordered evidence',

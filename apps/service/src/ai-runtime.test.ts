@@ -15,6 +15,8 @@ import { installGroupingRoute } from './grouping.test-support.js';
 import { AiRuntime, callBasis } from './ai-runtime.js';
 import type { CallRequest } from './ai-jobs.js';
 import { pruneAiState } from './ai-recover-dead.js';
+import { aiCheckRetry, aiTimeoutDiagnostics } from './schema/ai-check-retry.js';
+import { unansweredDeadline, nextDayDelayMs } from './ai-check-retry.js';
 
 const failure = (
   failureClass: FailureClass,
@@ -35,9 +37,10 @@ function fixture() {
   if (!revision) throw new Error('Missing fixture revision');
   const target = db.read((r) => dispatchTarget(r, revision));
   if (target.kind !== 'remote') throw new Error('Missing fixture target');
+  let time = 0;
   const jobs = new Jobs(db);
   const runtime = () => {
-    const driver = new AiRuntime(jobs);
+    const driver = new AiRuntime(jobs, () => time);
     driver.register(async () => {});
     return driver;
   };
@@ -65,12 +68,14 @@ function fixture() {
   const settle = (
     a: ReturnType<typeof admit>,
     request: CallRequest,
-    time: number,
+    at: number,
     outcome: Parameters<AiRuntime['settle']>[5],
-  ) =>
-    db.transaction((tx) =>
-      driver.settle(tx, a, request, revision, time, outcome),
+  ) => {
+    time = at;
+    return db.transaction((tx) =>
+      driver.settle(tx, a, request, revision, at, outcome),
     );
+  };
   const health = () => db.read((r) => r.select().from(aiEndpointRuntime).get());
   const budgets = () => db.read((r) => r.select().from(aiInputBudgets).all());
   function probe(
@@ -163,9 +168,9 @@ describe('writer-owned model spending', () => {
         state: 'ready',
         recoveredAtMs: 212_020,
       });
-      expect(
-        f.db.read((db) => f.driver.block(db, f.target, bad.basis)),
-      ).toBeUndefined();
+      expect(f.db.read((db) => f.driver.block(db, f.target, bad.basis))).toBe(
+        'ai-failed-input:' + bad.basis!.logicalKey,
+      );
       f.settle(f.admit(bad), bad, 213_000, {
         usable: false,
         failure: failure('quota', 402),
@@ -254,7 +259,7 @@ describe('writer-owned model spending', () => {
     }
   });
 
-  test('one truncation or two schema-invalid answers stop an unchanged basis, not changed input', () => {
+  test('truncation stops immediately; unreadable language has one inline and one next-day send', () => {
     const f = fixture();
     try {
       const truncated = f.request(1),
@@ -274,6 +279,21 @@ describe('writer-owned model spending', () => {
         usable: false,
         invalid: 'schema-mismatch',
       });
+      const saved = () =>
+        f.db
+          .read((db) => db.select().from(aiCheckRetry).all())
+          .find((row) => row.logicalKey === invalid.basis!.logicalKey);
+      expect(saved()).toMatchObject({
+        mode: 'next-day',
+        reason: 'unreadable',
+        state: 'waiting',
+        dueAt: 200 + nextDayDelayMs,
+      });
+      f.settle(f.admit(invalid), invalid, 200 + nextDayDelayMs, {
+        usable: false,
+        invalid: 'schema-mismatch',
+      });
+      expect(saved()).toMatchObject({ state: 'stopped', dueAt: null });
       expect(
         f.budgets().map(({ reservations, stop }) => [reservations, stop]),
       ).toEqual([
@@ -287,6 +307,73 @@ describe('writer-owned model spending', () => {
     } finally {
       f.db.close();
     }
+  });
+
+  test('coalesces simultaneous first timeout diagnostics without pausing inference', () => {
+    const f = fixture();
+    try {
+      const timedOut = {
+        ...failure('network', 500),
+        httpStatus: null,
+        inferenceFailure: 'timeout' as const,
+      };
+      for (const id of [1, 2]) {
+        const work = f.request(id);
+        f.settle(f.admit(work), work, id * 100, {
+          usable: false,
+          failure: timedOut,
+        });
+      }
+      expect(f.health()).toBeUndefined();
+      expect(f.budgets()).toEqual([]);
+      const rounds = f.db.read((db) =>
+        db.select().from(aiTimeoutDiagnostics).all(),
+      );
+      expect(rounds).toHaveLength(1);
+      expect(rounds[0]).toMatchObject({ dueAt: 100, state: 'pending' });
+      const checks = f.db.read((db) => db.select().from(aiCheckRetry).all());
+      expect(checks).toHaveLength(2);
+      for (const check of checks)
+        expect(check).toMatchObject({
+          state: 'waiting',
+          phase: 1,
+          diagnostic: rounds[0]!.id,
+        });
+    } finally {
+      f.db.close();
+    }
+  });
+
+  test('a rejected key does not schedule an inference probe', () => {
+    const f = fixture();
+    try {
+      const work = f.request(1);
+      f.settle(f.admit(work), work, 500, {
+        usable: false,
+        failure: failure('unauthorized', 401),
+      });
+      expect(f.health()).toMatchObject({
+        state: 'paused',
+        failureClass: 'unauthorized',
+        nextCheckAtMs: null,
+      });
+      expect(
+        f.db.read((db) =>
+          db.all(sql`SELECT id FROM jobs WHERE type = 'ai.endpoint.probe'`),
+        ),
+      ).toEqual([]);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  test('the no-answer phase advances from actual admission, capping at 24 hours', () => {
+    const lastSend = 729_000_000;
+    expect(
+      [0, 1, 2, 3, 4, 5, 6, 7].map(
+        (phase) => (unansweredDeadline(phase, lastSend) - lastSend) / 3_600_000,
+      ),
+    ).toEqual([0, 1, 2, 4, 8, 16, 24, 24]);
   });
 
   test('a route change releases work held only by uncertain legacy spend', () => {

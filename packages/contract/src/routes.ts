@@ -441,6 +441,14 @@ export const routes = {
     path: '/v1/ai/routes',
     responses: { 200: json(ai.aiItems(ai.aiRouteRead)) },
   }),
+  listAiIncompleteChecks: endpoint({
+    operationId: 'listAiIncompleteChecks',
+    method: 'GET',
+    path: '/v1/ai/incomplete-checks',
+    query: ai.aiIncompleteChecksQuery,
+    errors: ['invalid_request', 'storage_unavailable'],
+    responses: { 200: json(ai.aiIncompleteChecks) },
+  }),
   listAiReadiness: endpoint({
     operationId: 'listAiReadiness',
     method: 'GET',

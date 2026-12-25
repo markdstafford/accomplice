@@ -4,12 +4,17 @@ import type {
   ReadDatabase,
   Synchronous,
 } from '@accomplice/store';
-import { Destinations, type DestinationLimits } from './destinations.js';
+import {
+  Destinations,
+  DestinationWaitElapsed,
+  type DestinationLimits,
+} from './destinations.js';
 import { due, Queue, type Claim, type Row } from './queue.js';
 import { priorityClasses, workerTuning, type Tuning } from './tuning.js';
 import {
   retentionType,
   systemClock,
+  type DestinationCallTiming,
   type Disposition,
   type Enqueue,
   type JobContext,
@@ -194,6 +199,10 @@ export class Jobs {
   /** Exact job lookup for a durable obligation; no payload or diagnostics are exposed. */
   status(db: ReadDatabase, id: number): Row['state'] | undefined {
     return this.#queue.status(db, id);
+  }
+
+  wasLeaseExhausted(db: ReadDatabase, id: number, trigger: number): boolean {
+    return this.#queue.wasLeaseExhausted(db, id, trigger);
   }
   historicalType(row: Pick<Row, 'type' | 'key' | 'payload'>) {
     return this.#queue.historicalType(row);
@@ -559,6 +568,7 @@ export class Jobs {
     active: Active,
     destination: string,
     fn: (signal: AbortSignal) => T | PromiseLike<T>,
+    timing?: DestinationCallTiming,
   ): Promise<T> {
     const signal = active.abort.signal;
     signal.throwIfAborted();
@@ -567,6 +577,20 @@ export class Jobs {
       (!active.slot && (!active.cycle || active.calls === 0))
     )
       throw new Error('Job cannot start a destination call');
+    const now = this.#clock.now();
+    if (
+      timing &&
+      (!Object.values(timing).every(
+        (ms) => Number.isSafeInteger(ms) && ms > 0,
+      ) ||
+        timing.headroomMs <= timing.guardMs)
+    )
+      throw new RangeError('Invalid destination call timing');
+    const grantBy = timing
+      ? Math.min(now + timing.waitMs, active.deadline - timing.headroomMs)
+      : undefined;
+    if (grantBy !== undefined && grantBy <= now)
+      throw new DestinationWaitElapsed(now + 1000);
     if (!active.cycle) {
       let resume!: () => void;
       const promise = new Promise<void>((resolve) => {
@@ -582,7 +606,7 @@ export class Jobs {
     active.calls++;
     active.slot = undefined;
     this.#arm(this.#clock.now());
-    const cancel = this.#clock.timer(this.tuning.destinationMs, () => {
+    const expire = () => {
       if (signal.aborted) return;
       const now = this.#clock.now();
       const recover =
@@ -594,11 +618,22 @@ export class Jobs {
         void this.#retryWrite(() =>
           this.#queue.expire(active.claim, this.#clock.now(), true),
         ).catch(() => this.#fatal());
-    });
+    };
+    let cancel = timing
+      ? undefined
+      : this.#clock.timer(this.tuning.destinationMs, expire);
     try {
-      return await this.#destinations.call(destination, signal, fn);
+      return await this.#destinations.call(
+        destination,
+        signal,
+        (activeSignal) => {
+          if (timing) cancel = this.#clock.timer(timing.guardMs, expire);
+          return fn(activeSignal);
+        },
+        grantBy,
+      );
     } finally {
-      cancel();
+      cancel?.();
       active.calls--;
       if (!active.calls) {
         cycle.settle();
@@ -635,8 +670,9 @@ export class Jobs {
       call: <T>(
         name: string,
         fn: (signal: AbortSignal) => T | PromiseLike<T>,
+        timing?: DestinationCallTiming,
       ) => {
-        const promise = this.#call(active, name, fn);
+        const promise = this.#call(active, name, fn, timing);
         // Track even calls the handler neglects to await.
         void promise.catch(() => undefined);
         return promise;

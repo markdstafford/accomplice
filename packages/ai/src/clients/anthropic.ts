@@ -1,7 +1,11 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { Destination, Settings } from '../config.js';
 import { count, reportedCost } from '../rates.js';
-import { secureFetch, type AiFetch } from './transport.js';
+import {
+  REMOTE_INFERENCE_TIMEOUT_MS,
+  secureFetch,
+  type AiFetch,
+} from './transport.js';
 import type { OutputDiagnostics } from '../outcomes.js';
 
 export function anthropic(
@@ -15,7 +19,6 @@ export function anthropic(
     baseURL: destination.baseAddress,
     logLevel: 'off',
     maxRetries: 0,
-    timeout: 15_000,
     fetch: secureFetch(destination, fetchPort),
   });
 }
@@ -26,6 +29,7 @@ export async function messages(
   prompt: string,
   schema: Record<string, unknown>,
   signal: AbortSignal,
+  timeout = REMOTE_INFERENCE_TIMEOUT_MS,
 ) {
   if ('dimension' in settings) throw new Error('Language settings expected');
   const response = await client.messages.create(
@@ -39,7 +43,7 @@ export async function messages(
       },
       ...(settings.thinking && { thinking: { type: 'adaptive' as const } }),
     },
-    { signal },
+    { signal, timeout },
   );
   const usage = response?.usage;
   const split = usage?.cache_creation;

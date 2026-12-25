@@ -63,7 +63,7 @@ Reuse existing paused and recovery states. Disconnect disables the Accomplice bi
 - `apps/service/src/{ai-jobs,ai-broker,database-worker}.ts` and `packages/conversations/src/grouping/{writer,ports}.ts` — distinguish regular split scans from cut rechecks, carry the Team-only cap, and stop invalid Team windows without repair. Keep `grouping/split-scan.ts` selection and API-key transport behavior unchanged.
 - Reuse `packages/ai/src/{usage,rates}.ts` and existing usage projections and Settings components. Extend only the records and safe projections needed to distinguish submission, observed continuation, usage, and estimation.
 - Reconcile the candidate's `0036_ai_subscription` with main's `0036_lifecycle_first_evidence_gate`; append migrations and regenerate metadata against the current journal and snapshots. Do not replace or renumber shipped migrations.
-- Port the saved acceptance tests into the service fixtures and add installed-adapter coverage. Update the agent code map and wiki alongside implementation. Record the Team-only submission policy in a companion to ADR-006, proposed as `context-human/adrs/adr-016-claude-team-submission-admission.md`, and index it with the reviewed documentation changes.
+- Port the saved acceptance tests into the service fixtures and add installed-adapter coverage. Update the agent code map and wiki alongside implementation.
 
 ### Changes
 
@@ -102,7 +102,7 @@ Changing the binding, disconnecting, recording withdrawal or denial, or replacin
 
 #### Submission bounds and recovery
 
-The owner approved a **submission-level contract for Claude Team** in the Autocatalyst human scope review of this run on 2026-12-16 at 00:34:15 UTC, feedback `fb_e2a9445c-e98e-4958-bfb1-e4f80411dcda` (human message `c5c7b5e1-7e30-4d04-9b10-664571ce6279`). Record that reference in the companion **ADR-016 — Claude Team submission admission**, alongside [ADR-006](../adrs/adr-006-ai-provider-configuration.md). Record the allowed target, durable submission bounds, same-session checks, ambiguity and publication fences, no upstream-request or dollar ceiling, and unknown actual debit. This exception applies only to Claude Team through the published runtime; other providers do not inherit it. Future expansion requires a separate reviewed decision.
+The **submission-level contract for Claude Team** applies only to this target through the published runtime. It limits submissions before each handoff and fences publication against the current permitted session. It does not cap upstream requests or dollars, and actual debit is unknown. Other providers keep their existing controls.
 
 One submission is one Accomplice handoff of a task prompt to a checked runtime session. Claude Code may make several upstream requests for that submission; the adapter does not require a hard upstream-request ceiling or a proven fence in front of every internal request. Earlier loopback stop sequences observed one, two, and four provider POSTs and additional POSTs after abort. These are observations, not bounds. SDK turns and stream events are not proof of how many upstream requests occurred.
 
@@ -188,17 +188,10 @@ After spec approval and authorized implementation, target an independently revie
       - [ ] One handoff with multiple fake provider requests reports one submission. Observed continuation is separate, abort is not evidence of no further activity, and missing observations are not replaced with zero.
       - [ ] Complete measured usage for a known exact rate yields a labeled soft estimate. Missing rates or measurements leave it unknown; it never becomes a Team charge. Existing metered and local accounting stay unchanged.
     - **Dependencies**: Task: Bind opt-in and durable admission to the prepared session
-  - [ ] **Task: Record the approved Team submission contract**
-    - **Description**: Draft the companion ADR alongside ADR-006 for human review and index the approved decision.
-    - **Acceptance criteria**:
-      - [ ] The ADR cites the 00:34:15 UTC scope decision by feedback and human message ID, names the Team-only boundary, and states submission caps, ambiguous-send and publication fences, no upstream-request or dollar ceiling, and unknown actual debit.
-      - [ ] It does not relax any other provider's controls or authorize installed rollout or live qualification.
-    - **Dependencies**: Task: Bind opt-in and durable admission to the prepared session
-
 - [ ] **Story: Prepare a reviewed and green PR for the first #104 delivery**
   - [ ] **Task: Record installed-path verification and review evidence**
     - **Description**: After approval, run normal checks and independent review with disposable data and fakes. Use the normal issue-linked PR workflow after verifying all Team acceptance criteria and the Business gate.
     - **Acceptance criteria**:
       - [ ] Record `pnpm verify`, required CI, and independent review results; report any unrun checks and why. Evidence includes the installed adapter with an injected runtime boundary, not only a broker fake.
       - [ ] PR evidence distinguishes delivered Team behavior from gated ChatGPT Business, and records unknown debit and continuation limits. The standard issue-closing reference is allowed for this first delivery after all Team acceptance criteria and the Business gate are verified. No live probe, account change, deployment, or rollout occurs; merge awaits separate coordination.
-    - **Dependencies**: Task: Stop invalid Team windows without repair or lost progress; Task: Separate handoffs, continuation, token reports, and estimates; Task: Record the approved Team submission contract
+    - **Dependencies**: Task: Stop invalid Team windows without repair or lost progress; Task: Separate handoffs, continuation, token reports, and estimates

@@ -78,34 +78,51 @@ export function SubscriptionNotice({
 }) {
   return (
     <div role="status">
-      <p>{states[state.status]}</p>
-      {state.pause && <p>{pauseText[state.pause.reason]}</p>}
-      {state.binding && state.policyStatus !== 'current' && (
-        <p>
-          {state.policyStatus === 'expired'
-            ? 'Workspace evidence expired. Record current evidence for this binding.'
-            : state.policyStatus === 'denied'
-              ? 'Workspace permission was not granted. Dispatch remains off.'
-              : 'Record current workspace evidence for this checked binding.'}
-        </p>
+      {state.availability ? (
+        <>
+          <p>
+            {state.availability.reason === 'storage'
+              ? "Accomplice paused AI checks because it couldn't save an answer. It will keep trying to save."
+              : state.availability.reason === 'session'
+                ? "Accomplice couldn't connect to the Claude Team session."
+                : 'Your AI account reached its usage or spending limit.'}
+          </p>
+          {state.availability.reason !== 'storage' && (
+            <p>Accomplice will try again when the AI provider is available.</p>
+          )}
+        </>
+      ) : (
+        <>
+          <p>{states[state.status]}</p>
+          {state.pause && <p>{pauseText[state.pause.reason]}</p>}
+          {state.binding && state.policyStatus !== 'current' && (
+            <p>
+              {state.policyStatus === 'expired'
+                ? 'Workspace evidence expired. Record current evidence for this binding.'
+                : state.policyStatus === 'denied'
+                  ? 'Workspace permission was not granted. Dispatch remains off.'
+                  : 'Record current workspace evidence for this checked binding.'}
+            </p>
+          )}
+          {state.pause?.independentReview && (
+            <p>
+              Review the account or billing path independently. Signing in again
+              cannot clear this pause.
+            </p>
+          )}
+          {route?.reason && <p>{readiness[route.reason]}</p>}
+          {!!route?.unavailable.length && (
+            <p>
+              {route.compatible.length ? 'Partially compatible. ' : ''}Waiting:{' '}
+              {route.unavailable.map((r) => recipeLabels[r] ?? r).join(', ')}.
+            </p>
+          )}
+          {!!route?.compatible.length &&
+            !state.enabled.some((s) => s.task === route.task) && (
+              <p>This task is not enabled.</p>
+            )}
+        </>
       )}
-      {state.pause?.independentReview && (
-        <p>
-          Review the account or billing path independently. Signing in again
-          cannot clear this pause.
-        </p>
-      )}
-      {route?.reason && <p>{readiness[route.reason]}</p>}
-      {!!route?.unavailable.length && (
-        <p>
-          {route.compatible.length ? 'Partially compatible. ' : ''}Waiting:{' '}
-          {route.unavailable.map((r) => recipeLabels[r] ?? r).join(', ')}.
-        </p>
-      )}
-      {!!route?.compatible.length &&
-        !state.enabled.some((s) => s.task === route.task) && (
-          <p>This task is not enabled.</p>
-        )}
     </div>
   );
 }

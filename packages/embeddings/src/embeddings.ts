@@ -99,12 +99,18 @@ export type ComputeOne = (
   text: string,
   guards: DomainGuards,
   payload: Payload,
+  support: Extract<CurrentInput, { status: 'permitted' }>['support'],
 ) => Promise<Float32Array | Disposition | { kind: 'finished' }>;
 type Options = {
   vectorEnabled: boolean | (() => boolean);
   checkSupport: CheckSupport;
   published?: (tx: DatabaseTransaction, ref?: InputRef) => void;
   compute: ComputeOne;
+  checkPublished?: (tx: DatabaseTransaction, job: JobContext['job']) => void;
+  checkExhausted?: (
+    tx: DatabaseTransaction,
+    job: { id: number; lastTriggerSeq: number },
+  ) => void;
   download?: () => DownloadStatus;
   now?: () => number;
   pageSize?: number;
@@ -203,6 +209,7 @@ export class Embeddings {
       maxWaitMs: 2000,
       handler: (ctx, payload) =>
         this.#started ? this.#embed(ctx, payload) : blocked(starting),
+      onDead: (tx, _payload, job) => options.checkExhausted?.(tx, job),
     });
     jobs.defineJobType({
       ...upkeep,
@@ -705,6 +712,7 @@ export class Embeddings {
         })
       ) {
         ctx.commitIfCurrent(guards, (tx, { stale }) => {
+          if (!stale) this.options.checkPublished?.(tx, ctx.job);
           if (
             !stale &&
             this.#rebuilds.published(tx, spaceId, payload, ctx.job.id)
@@ -727,7 +735,7 @@ export class Embeddings {
       if (text !== null) {
         if (!this.#storage.vectorEnabled) return blocked(blockedSpace(spaceId));
         const value = await this.options
-          .compute(ctx, revision, text, guards, payload)
+          .compute(ctx, revision, text, guards, payload, input.support)
           .catch((error: unknown) => {
             this.options.log?.('inference-rejected');
             throw error;
@@ -767,6 +775,7 @@ export class Embeddings {
         this.options.published?.(tx, payload);
       if (this.#rebuilds.published(tx, spaceId, payload, ctx.job.id))
         this.jobs.ensureDue(tx, rebuildFor(spaceId));
+      this.options.checkPublished?.(tx, ctx.job);
     });
     this.#refreshReservation();
   }

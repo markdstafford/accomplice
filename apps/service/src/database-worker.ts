@@ -313,6 +313,15 @@ async function start({
       jobs,
       readiness,
       fixtureClock?.clock.now,
+      () =>
+        send({
+          type: 'job_event',
+          event: {
+            event: 'worker',
+            type: 'ai.inference',
+            outcome: 'team-session-wait',
+          },
+        }),
     );
     const calls = new AiJobs(
       db,
@@ -589,6 +598,15 @@ async function start({
     });
     const asks = (attention = new Attention(db, properties, jobs, {
       referencePermission,
+      retireReplyRetry: (tx, key, jobId) =>
+        dispatch.runtime.retries.retireCarrier(tx, key, jobId),
+      interruptedReply: (snapshot, key, jobId, trigger) =>
+        dispatch.runtime.retries.ownsInterruptedCarrier(
+          snapshot,
+          key,
+          jobId,
+          trigger,
+        ),
       selectRoute(snapshot) {
         const state = aiSnapshot(snapshot);
         const selected = state.routes.find(
@@ -661,6 +679,22 @@ async function start({
         };
       },
     }));
+    dispatch.runtime.retries.rebindReply = (tx, key, jobId) =>
+      asks.rebindInterruptedReply(tx, key, jobId);
+    dispatch.runtime.retries.releaseReply = (tx, key, jobId) =>
+      asks.releaseInterruptedReply(tx, key, jobId);
+    dispatch.runtime.retries.rebindGenerated = (
+      tx,
+      { jobKey, address, source, viewer },
+    ) =>
+      address && source && viewer
+        ? formation.rebindInterruptedGenerated(tx, {
+            jobKey,
+            address,
+            source,
+            viewer,
+          })
+        : undefined;
     const topics = (personalTopics = new Topics(db, properties, jobs, {
       embeddings,
       viewer: 'local',

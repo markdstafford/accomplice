@@ -40,6 +40,7 @@ import type { Jobs } from '@accomplice/jobs';
 import { canonical, errorReply } from './actions.js';
 import { safeSubscription, SubscriptionWriter } from './ai-subscription.js';
 import type { AiRuntime } from './ai-runtime.js';
+import { teamDestination } from './ai-check-retry.js';
 
 export type AiEditRequest = {
   action: ActionIdentity;
@@ -98,6 +99,7 @@ export class AiWriter {
       metadata,
       jobs,
       readinessChanged,
+      (tx) => this.runtime?.retries.wake(tx, teamDestination),
     );
     database.transaction((tx) => {
       this.subscription.recover(tx, Date.now());
@@ -133,8 +135,14 @@ export class AiWriter {
             : read.kind === 'usage'
               ? readUsage(db, read)
               : read.kind === 'subscription'
-                ? safeSubscription(db)
-                : readConfiguration(db, read),
+                ? safeSubscription(
+                    db,
+                    Date.now(),
+                    this.runtime?.storageSince(teamDestination) !== undefined,
+                  )
+                : readConfiguration(db, read, (id) =>
+                    this.runtime?.storageSince(id),
+                  ),
         ),
       };
     } catch (error) {
@@ -289,6 +297,10 @@ export class AiWriter {
                     tx,
                     priorRoute.task,
                     before.currentRevisionId,
+                    after.revisions.find(
+                      ({ id }) => id === current.currentRevisionId,
+                    ),
+                    edit.kind === 'route',
                   );
               }
             }

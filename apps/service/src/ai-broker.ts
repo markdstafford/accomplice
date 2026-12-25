@@ -134,11 +134,10 @@ export function broker(
           key,
           inference.prompt,
           inference.jsonSchema,
-          request.probe
-            ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
-            : signal,
+          signal,
           fetchPort,
           nativeSchema,
+          !!request.probe,
         );
         return {
           status: 'response',
@@ -156,10 +155,9 @@ export function broker(
         revision,
         key,
         inference.inputs,
-        request.probe
-          ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
-          : signal,
+        signal,
         fetchPort,
+        !!request.probe,
       );
       return {
         status: 'response',

@@ -1,4 +1,4 @@
-import { eq, and, inArray, isNotNull, like } from 'drizzle-orm';
+import { eq, and, inArray, isNotNull, like, sql } from 'drizzle-orm';
 import {
   aiInputBudgets,
   aiSubscriptionBindings,
@@ -47,6 +47,7 @@ export type SubscriptionMutation = {
   identity: ActionIdentity;
   action: AiSubscriptionAction;
   checked?: RuntimeCheck | null;
+  incompatible?: true;
 };
 
 function selected(db: ReadDatabase) {
@@ -96,10 +97,18 @@ function validSelections(
 export function safeSubscription(
   db: ReadDatabase,
   now = Date.now(),
+  storage = false,
 ): AiSubscriptionState {
   const s = subscription(db);
   const candidate = s.check?.value;
   const { binding } = s;
+  const availability =
+    !s.pause &&
+    s.grant &&
+    binding &&
+    s.availability?.binding === binding.revision
+      ? s.availability
+      : null;
   const status = policyStatus(s, now);
   const policy = status === 'missing' ? null : s.policy;
   const pause =
@@ -139,9 +148,10 @@ export function safeSubscription(
                 : ('controls' as const),
     };
   });
-  const active = choices.filter(
-    (r) => r.compatible.length > 0 && enabled(s, r, now),
-  );
+  const active =
+    availability || storage
+      ? []
+      : choices.filter((r) => r.compatible.length > 0 && enabled(s, r, now));
   const risk = s.authorization;
   const authorized =
     status === 'current' &&
@@ -160,19 +170,33 @@ export function safeSubscription(
   return {
     version: s.version,
     evidence: s.evidence,
-    status: pause
-      ? 'paused'
-      : !binding
-        ? 'not-connected'
-        : active.length
-          ? 'enabled'
-          : !s.disabled &&
-              policy?.permission &&
-              choices.some(
-                (r) => r.compatible.length && allowedBilling(s, [r], now),
-              )
-            ? 'ready-to-enable'
-            : 'dispatch-off',
+    ...(storage
+      ? {
+          availability: { reason: 'storage' as const, nextCheckAt: null },
+        }
+      : availability && {
+          availability: {
+            reason: availability.reason,
+            nextCheckAt:
+              availability.stage === 'inspect'
+                ? availability.nextCheckAt
+                : null,
+          },
+        }),
+    status:
+      pause || availability || storage
+        ? 'paused'
+        : !binding
+          ? 'not-connected'
+          : active.length
+            ? 'enabled'
+            : !s.disabled &&
+                policy?.permission &&
+                choices.some(
+                  (r) => r.compatible.length && allowedBilling(s, [r], now),
+                )
+              ? 'ready-to-enable'
+              : 'dispatch-off',
     candidate: candidate
       ? {
           label: candidate.label,
@@ -239,6 +263,7 @@ export class SubscriptionWriter {
     private readonly metadata: SecretMetadata,
     private readonly jobs: Jobs,
     private readonly changed?: (tx: DatabaseTransaction) => void,
+    private readonly sessionRestored?: (tx: DatabaseTransaction) => void,
   ) {}
   prepare(input: SubscriptionMutation): ContractReply | null {
     return this.db.readCommitted((db) => {
@@ -255,7 +280,12 @@ export class SubscriptionWriter {
       return null;
     });
   }
-  commit({ identity, action, checked }: SubscriptionMutation): ContractReply {
+  commit({
+    identity,
+    action,
+    checked,
+    incompatible,
+  }: SubscriptionMutation): ContractReply {
     try {
       return (
         executeAction(
@@ -276,6 +306,29 @@ export class SubscriptionWriter {
             switch (action.action) {
               case 'check': {
                 if (checked === undefined) conflict();
+                if (incompatible && s.binding) {
+                  pauseState(s, 'runtime', now);
+                  s.grant = s.authorization = null;
+                  s.availability = null;
+                  s.evidence++;
+                  break;
+                }
+                if (!checked) {
+                  if (
+                    s.binding &&
+                    s.grant &&
+                    (!s.pause || s.pause.reason === 'restart')
+                  ) {
+                    if (!allowedBilling(s, s.grant.selections, now)) {
+                      pauseState(s, 'billing', now);
+                      s.grant = null;
+                    } else {
+                      if (s.pause?.reason === 'restart') s.pause = null;
+                      parkAvailability(s, 'session', now);
+                    }
+                  } else if (!s.binding) s.check = { at: now, value: null };
+                  break;
+                }
                 s.check = { at: now, value: checked ?? null };
                 if (s.binding && !sameRuntime(s.binding, checked)) {
                   if (!s.pause || s.pause.reason === 'restart')
@@ -283,6 +336,7 @@ export class SubscriptionWriter {
                   s.grant = null;
                   s.authorization = null;
                   s.evidence++;
+                  s.availability = null;
                 } else if (s.pause?.reason === 'restart') {
                   const g = s.grant;
                   if (
@@ -313,6 +367,15 @@ export class SubscriptionWriter {
                 ) {
                   pauseState(s, 'runtime', now);
                   s.grant = null;
+                } else if (
+                  s.availability?.stage === 'inspect' &&
+                  s.grant &&
+                  s.availability.binding === s.binding?.revision &&
+                  !s.pause
+                ) {
+                  s.availability.stage = 'trial';
+                  wakes = s.grant.selections;
+                  this.sessionRestored?.(tx);
                 }
                 break;
               }
@@ -475,6 +538,7 @@ export class SubscriptionWriter {
                   ];
                   s.generation++;
                   wakes = selections;
+                  this.sessionRestored?.(tx);
                 }
                 break;
               }
@@ -538,15 +602,39 @@ export class SubscriptionWriter {
   }
   recover(tx: DatabaseTransaction, now: number) {
     const s = subscription(tx.db);
+    const savedPossible = tx.db.get(sql`
+      SELECT 1 FROM ai_check_retry WHERE destination = 'subscription:claude-team' AND state = 'sending'
+    `);
     const pending = tx.db
       .update(aiSubscriptionCalls)
       .set({ status: 'held' })
-      .where(eq(aiSubscriptionCalls.status, 'possible'))
+      .where(
+        and(
+          eq(aiSubscriptionCalls.status, 'possible'),
+          sql`
+        NOT EXISTS (SELECT 1 FROM ai_check_retry WHERE call_id = ${aiSubscriptionCalls.id})
+      `,
+        ),
+      )
       .returning({ id: aiSubscriptionCalls.id })
       .all();
     if (pending.length) pauseState(s, 'ambiguous', now);
-    else if (!s.pause && s.grant) pauseState(s, 'restart', now);
-    else return;
+    else if (!s.pause && s.grant) {
+      if (s.availability) {
+        if (s.availability.stage === 'trial')
+          parkAvailability(s, 'session', now);
+      } else if (savedPossible) {
+        if (s.binding)
+          s.availability = {
+            stage: 'inspect',
+            binding: s.binding.revision,
+            reason: 'session',
+            delay: 15_000,
+            nextCheckAt: now,
+            trialCall: null,
+          };
+      } else pauseState(s, 'restart', now);
+    } else return;
     s.version++;
     saveSubscription(tx.db, s);
   }
@@ -623,6 +711,7 @@ export function currentSubscription(
   revision: Revision,
   recipe: Recipe,
   now: number,
+  admission = false,
 ) {
   const row = selected(db).find(
     (r) => r.selection.task === task && r.revision.id === revision.id,
@@ -631,6 +720,10 @@ export function currentSubscription(
   if (
     !row ||
     !state.binding ||
+    (admission &&
+      state.availability?.binding === state.binding.revision &&
+      (state.availability.stage === 'inspect' ||
+        !!state.availability.trialCall)) ||
     !compatible(state, task, revision, recipe) ||
     !enabled(state, row.selection, now)
   )
@@ -785,9 +878,86 @@ export function recordPreSendFailure(
 ) {
   const s = subscription(tx.db);
   if (s.generation !== generation || s.pause || !s.grant) return;
-  pauseState(s, 'pre-send', now);
+  if (s.availability?.stage === 'inspect') return;
+  parkAvailability(s, 'session', now);
   s.version++;
   saveSubscription(tx.db, s);
+}
+
+function parkAvailability(
+  state: SubscriptionState,
+  reason: 'session' | 'quota',
+  now: number,
+) {
+  const binding = state.binding?.revision;
+  if (!binding) return;
+  const prior = state.availability;
+  const delay =
+    prior?.binding === binding ? Math.min(300_000, prior.delay * 2) : 15_000;
+  state.availability = {
+    binding,
+    reason,
+    stage: 'inspect',
+    delay,
+    nextCheckAt: now + delay,
+    trialCall: null,
+  };
+}
+
+export function markSubscriptionTrial(tx: DatabaseTransaction, callId: string) {
+  const state = subscription(tx.db);
+  if (
+    state.availability?.stage === 'trial' &&
+    state.availability.binding === state.binding?.revision
+  ) {
+    state.availability.trialCall = callId;
+    state.version++;
+    saveSubscription(tx.db, state);
+  }
+}
+
+export function recordTeamMismatch(
+  tx: DatabaseTransaction,
+  generation: number,
+  now: number,
+) {
+  const state = subscription(tx.db);
+  if (generation !== state.generation) return;
+  pauseState(state, 'runtime', now);
+  state.availability = null;
+  state.grant = null;
+  state.authorization = null;
+  state.version++;
+  saveSubscription(tx.db, state);
+}
+
+/** Dispatch evidence is not an outage until independent logical owners fail.
+ * Purely local interruptions never call this function. */
+export function recordTeamDispatch(
+  tx: DatabaseTransaction,
+  generation: number,
+  owner: string,
+  now: number,
+  answered: boolean,
+) {
+  const state = subscription(tx.db);
+  if (!state.binding || state.generation !== generation || state.pause) return;
+  const prior = state.dispatchSuspect;
+  if (answered) {
+    if (!prior) return;
+    state.dispatchSuspect = null;
+  } else if (state.availability) return;
+  else if (
+    prior?.binding === state.binding.revision &&
+    prior.owner !== owner &&
+    now - prior.at <= 300_000
+  ) {
+    parkAvailability(state, 'session', now);
+    state.dispatchSuspect = null;
+  } else
+    state.dispatchSuspect = { binding: state.binding.revision, owner, at: now };
+  state.version++;
+  saveSubscription(tx.db, state);
 }
 
 export function settleSubscription(
@@ -820,9 +990,9 @@ export function settleSubscription(
       .where(eq(aiSubscriptionCalls.id, id))
       .run();
   const state = subscription(tx.db);
-  const ambiguous =
-    outcome === 'ambiguous' || outcome === 'identity-or-billing';
+  const ambiguous = outcome === 'identity-or-billing';
   const nonConsumption =
+    outcome === 'ambiguous' ||
     outcome === 'pre-send' ||
     outcome === 'withdrawn-before-send' ||
     outcome === 'quota';
@@ -855,16 +1025,20 @@ export function settleSubscription(
         .where(eq(aiInputBudgets.id, call.basis))
         .run();
   }
-  if (
-    ambiguous ||
-    (current && (outcome === 'quota' || outcome === 'pre-send'))
-  ) {
-    pauseState(
-      state,
-      ambiguous ? 'ambiguous' : outcome,
-      now,
-      outcome === 'identity-or-billing',
-    );
+  if (ambiguous) {
+    pauseState(state, 'ambiguous', now, outcome === 'identity-or-billing');
+    state.version++;
+    saveSubscription(tx.db, state);
+  } else if (current) {
+    const trial = state.availability?.trialCall === id;
+    if (
+      outcome === 'quota' ||
+      outcome === 'pre-send' ||
+      (trial && outcome !== 'settled')
+    )
+      parkAvailability(state, outcome === 'quota' ? 'quota' : 'session', now);
+    else if (trial) state.availability = null;
+    else return;
     state.version++;
     saveSubscription(tx.db, state);
   }

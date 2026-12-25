@@ -78,7 +78,7 @@ At serialization, explicitly project the fixed fields and a fresh checked list; 
 
 #### Settlement and scope
 
-Only the original completion and handoff marker drive accounting. Preserve the `identity-or-billing` outcome, pause and recheck behavior, held reservation and input budget, recorded handoff, unknown usage and cost, and existing provider error code. Continue counting observed starts separately from accepted starts. Do not retry or fall back on unchanged held input, publish rejected output, or replace the last permitted result. Keep the existing constraints in [ADR-006](../adrs/adr-006-ai-provider-configuration.md) and [ADR-016](../adrs/adr-016-claude-team-submission-admission.md). Live qualification, compatibility fixes, and any change to billing, admission, recovery, or publication are out of scope.
+Only the original completion and handoff marker drive accounting. Preserve the `identity-or-billing` outcome, pause and recheck behavior, held reservation and input budget, recorded handoff, unknown usage and cost, and existing provider error code. Continue counting observed starts separately from accepted starts. Do not retry or fall back on unchanged held input, publish rejected output, or replace the last permitted result. Keep the existing constraints in [ADR-006](../adrs/adr-006-ai-provider-configuration.md). Live qualification, compatibility fixes, and any change to billing, admission, recovery, or publication are out of scope.
 
 #### Alternatives and risks
 

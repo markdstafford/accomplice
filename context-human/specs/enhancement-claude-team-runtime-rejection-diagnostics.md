@@ -45,7 +45,7 @@ A synthetic summary passed preflight but was held after the adapter returned `id
 
 #### Scope and invariants
 
-Keep the [provider routing contract](../adrs/adr-006-ai-provider-configuration.md) and the owner-approved submission limits recorded in [ADR-016](../adrs/adr-016-claude-team-submission-admission.md). Keep all current guard predicates and their order, including preflight, same-session and exact-model checks, launch isolation, identity, permission, billing evidence, route and exposure authorization, reservation and generation fences, and publication checks. Do not change the public API, client, schema, usage ledger, dependencies, or any other provider route. No new service, endpoint, runtime file or other persisted artifact, log stream, metrics, alerts, or log shipping. The only wire change is optional metadata on the existing service-private submit reply.
+Keep the [provider routing contract](../adrs/adr-006-ai-provider-configuration.md) and the existing Claude Team submission limits. Keep all current guard predicates and their order, including preflight, same-session and exact-model checks, launch isolation, identity, permission, billing evidence, route and exposure authorization, reservation and generation fences, and publication checks. Do not change the public API, client, schema, usage ledger, dependencies, or any other provider route. No new service, endpoint, runtime file or other persisted artifact, log stream, metrics, alerts, or log shipping. The only wire change is optional metadata on the existing service-private submit reply.
 
 #### Reason codes and stages
 

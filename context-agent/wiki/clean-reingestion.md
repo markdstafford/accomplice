@@ -7,6 +7,9 @@ There are two halves. [Rehearse it](#rehearse-it) uses a made-up Slack workspace
 touch a real profile. [Do it for real](#do-it-for-real) replaces the profile that is running.
 A profile is one data folder: the database, its logs and the local search model.
 
+For the signed app and its permanent data, use
+[set up the installed app](installed-setup.md) instead.
+
 ## What to know first
 
 - **Use a new, empty profile.** Don't clear or reuse the old one. The old folder stays as it

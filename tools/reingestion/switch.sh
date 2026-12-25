@@ -29,7 +29,7 @@ trap 'trap - EXIT; echo "Interrupted. Run the same command again, or see where t
 trap '[[ $? == 0 ]] || echo "STOPPED: a command failed; see above. It is safe to run this again." >&2' EXIT
 setting() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
 data_of() { setting "$1" EnvironmentVariables:ACCOMPLICE_DATA_DIR; }
-pid() { launchctl print "$AGENT" 2>/dev/null | awk '/^\tpid = /{print $3; exit}'; }
+pid() { launchctl print "$AGENT" 2>/dev/null | awk '/^\tpid = / && !seen++ {print $3}'; }
 port_user() { lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true; }
 use_node() {
   cd "$1"

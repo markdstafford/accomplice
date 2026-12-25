@@ -1,0 +1,323 @@
+// Stand-ins for installed.sh, so a test or a rehearsal never reaches this account's
+// Applications folder, launch jobs, Keychain, port or data.
+//   node tools/verify/reingestion-installed.test-support.mjs <new empty folder>
+// builds one to practice in, and prints how to use it. Nothing in it is real.
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+const repo = fileURLToPath(new URL('../../', import.meta.url));
+const dev = 'com.accomplice.service.dev';
+const jobPlist =
+  'Contents/Library/LaunchAgents/com.accomplice.service.installed.plist';
+
+const plist = (body) => `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>${body}</dict></plist>`;
+
+export function database(folder, note) {
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(join(folder, 'accomplice.sqlite'));
+  db.exec('CREATE TABLE IF NOT EXISTS made_up (note TEXT)');
+  db.prepare('INSERT INTO made_up VALUES (?)').run(note);
+  db.close();
+}
+
+export function notes(folder) {
+  const db = new DatabaseSync(join(folder, 'accomplice.sqlite'), {
+    readOnly: true,
+  });
+  try {
+    return db
+      .prepare('SELECT note FROM made_up')
+      .all()
+      .map((row) => row.note);
+  } finally {
+    db.close();
+  }
+}
+
+export function practice(folder) {
+  const root = realpathSync(folder);
+  const put = (path, text = '', mode = 0o600) => {
+    const file = join(root, path);
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, text, { mode });
+    chmodSync(file, mode);
+    return file;
+  };
+  const home = join(root, 'home');
+  const profiles = join(home, 'Library/Application Support');
+  const data = join(profiles, 'Accomplice');
+  const devData = join(profiles, 'Accomplice-dev one');
+  const app = join(root, 'Applications/Accomplice.app');
+  const copy = (name) =>
+    put(
+      'checkout/tools/reingestion/' + name,
+      readFileSync(join(repo, 'tools/reingestion', name), 'utf8')
+        .replace('\nAPPS=/Applications\n', `\nAPPS='${root}/Applications'\n`)
+        .replace(
+          '\nSHARED=/Users/Shared\n',
+          `\nSHARED='${root}/Users/Shared'\n`,
+        ),
+      0o700,
+    );
+  const script = copy('installed.sh');
+  const spare = copy('spare-account.sh');
+  mkdirSync(join(root, 'Users/Shared'), { recursive: true });
+  put('checkout/.node-version', process.versions.node);
+  database(data, 'original');
+  put(
+    'home/Library/Application Support/Accomplice/background-service.json',
+    '{"version":1,"intent":"maintenance-hold"}',
+  );
+  put('home/Library/Application Support/Accomplice/models/a.gguf', 'model');
+  database(devData, 'development');
+  put(
+    `home/Library/LaunchAgents/${dev}.plist`,
+    plist(
+      `<key>EnvironmentVariables</key><dict><key>ACCOMPLICE_DATA_DIR</key><string>${devData}</string></dict>`,
+    ),
+  );
+  put('state/dev', '101');
+  put('state/n', '200');
+  put('state/free', '30');
+
+  const bash = (body) => `#!/bin/bash
+S='${root}/state'; H='${home}'; APP='${app}'
+D="$H/Library/Application Support/Accomplice"; L="$H/Library/Logs/Accomplice"
+next() { N=$(( $(cat "$S/n") + 1 )); echo $N >"$S/n"; }
+${body}`;
+  const stub = (name, body) => put('bin/' + name, bash(body), 0o700);
+  // Two jobs, each with a process number, and the settings macOS last loaded.
+  stub(
+    'launchctl',
+    `case "$2" in *installed) F=job ;; *) F=dev ;; esac
+[[ "$1" != kill ]] || case "$3" in *installed) F=job ;; *) F=dev ;; esac
+case "$1" in
+  print) [[ -e "$S/$F" ]] || exit 113
+    [[ ! -s "$S/$F" ]] || printf '\\tpid = %s\\n' "$(cat "$S/$F")"
+    [[ $F == dev ]] || cat "$S/settings" ;;
+  kill) if [[ "$2" == SIGKILL ]]; then "$S/serve"; else : >"$S/$F"; fi ;;
+  bootout) rm -f "$S/$F" ;;
+  bootstrap) next; echo $N >"$S/dev"; echo '{"pid":'$N',"msg":"service ready"}' >>"${devData}/service.log" ;;
+esac`,
+  );
+  stub(
+    'hdiutil',
+    `for M; do :; done
+case "$1" in
+  attach) tar x -f "$2" -C "$M" ;;
+  detach) rm -rf "$2/Accomplice.app" ;;
+  create) tar c -f "$M" -C "$3" Accomplice.app ;;
+esac`,
+  );
+  stub(
+    'codesign',
+    `for F; do :; done
+if [[ "$1" == --verify ]]; then [[ ! -e "$F/broken" ]]
+elif [[ "$1" == --force ]]; then echo changed >"$F/version"
+elif [[ -d "$F" ]]; then echo "Authority=Made up" >&2; echo "CDHash=$(cat "$F/version")" >&2
+else echo "CDHash=$(cat "$F")" >&2; fi`,
+  );
+  stub('pgrep', '[[ -e "$S/open" ]]');
+  stub('nc', '[[ -e "$S/port" || -s "$S/dev" || -s "$S/job" ]]');
+  // The app registers its job the first time, and starts it unless it's on hold.
+  stub(
+    'open',
+    `echo "(The made-up Accomplice window opens.)"
+[[ -d "$APP" ]] || exit 0
+if [[ ! -e "$S/job" ]]; then restart-mac >/dev/null
+elif [[ ! -s "$S/job" ]] && ! grep -q hold "$D/background-service.json" 2>/dev/null; then "$S/serve"; fi`,
+  );
+  stub('df', 'echo header; echo "disk 1 1 $(cat "$S/free")"');
+  stub('sleep', 'true');
+  stub(
+    'git',
+    `case "$*" in rev-parse*) echo abc1234 ;; *archive*) tar c -C '${root}/checkout' tools ;; esac`,
+  );
+  stub('fnm', 'true');
+  stub('node', `echo v${process.versions.node}`);
+  stub(
+    'security',
+    `echo '  1) ${'A'.repeat(40)} "Made up"'; echo; echo '  Valid identities only'`,
+  );
+  stub(
+    'pnpm',
+    `echo "pnpm $* as $ACCOMPLICE_SIGN_IDENTITY" >>"$S/calls"
+[[ "$1" != nx ]] || cp "$S/next.dmg" '${root}/checkout/tools/mac/dist/package/Accomplice.dmg'`,
+  );
+  mkdirSync(join(root, 'checkout/tools/mac/dist/package'), { recursive: true });
+  // What a Mac restart does: loads every job again, with the settings now in the app.
+  stub(
+    'restart-mac',
+    `rm -f "$S/job" "$S/dev"
+[[ ! -f "$H/Library/LaunchAgents/${dev}.plist" ]] || launchctl bootstrap
+[[ -d "$APP" ]] || exit 0
+/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:3' "$APP/${jobPlist}" >"$S/settings"
+: >"$S/job"
+grep -q hold "$D/background-service.json" 2>/dev/null || "$S/serve"
+echo "The made-up Mac restarted."`,
+  );
+  put(
+    'state/serve',
+    bash(`next; mkdir -p "$D" "$L"; echo $N >"$S/job"
+echo '{"pid":'$N',"msg":"service ready"}' >>"$L/service.log"
+cp "$APP/version" "$D/ran-version"
+[[ -e "$D/accomplice.sqlite" ]] || touch "$D/accomplice.sqlite"`),
+    0o700,
+  );
+
+  function makeApp(folder, version, helper) {
+    const inside = (path, text, mode) => {
+      const file = join(folder, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text, { mode });
+    };
+    inside('version', version);
+    inside(
+      'Contents/Info.plist',
+      plist('<key>CFBundleVersion</key><string>0</string>'),
+    );
+    inside(
+      jobPlist,
+      plist(
+        '<key>ProgramArguments</key><array><string>node</string><string>a</string><string>b</string>' +
+          `<string>${helper ? 'new' : 'old'} settings</string></array>`,
+      ),
+    );
+    if (helper)
+      inside('Contents/Resources/service/bin/keychain-helper', helper);
+    inside(
+      'Contents/Resources/service/bin/node',
+      bash(`echo "$*" >>"$S/calls"
+case "$*" in
+  *input-type*) [[ -s "$S/job" ]] ;;
+  *" 29") exit 1 ;;
+  *) echo "Ran: \${*##*/}" ;;
+esac`),
+      0o700,
+    );
+    inside(
+      'Contents/MacOS/accomplice-mac',
+      bash(`I="$D/background-service.json"
+echo "$2" >>"$S/calls"
+[[ ! -e "$S/fail-$2" ]] || { echo "$2 did not complete" >&2; exit 1; }
+case "$2" in
+  stop-for-replacement) echo '{"intent":"maintenance-hold"}' >"$I"; : >"$S/job" ;;
+  prepare-browse-routing) grep -q hold "$I" ;;
+  start-after-replacement) grep -q hold "$I" || exit 1; echo '{"intent":"enabled"}' >"$I"; "$S/serve" ;;
+esac`),
+      0o700,
+    );
+  }
+  makeApp(app, 'december', '');
+  put('state/job', '');
+  put('state/settings', 'old settings\n');
+
+  // An image is an archive, which the made-up hdiutil unpacks.
+  function image(version, helper = 'helper one') {
+    const contents = join(root, 'images', version);
+    makeApp(join(contents, 'Accomplice.app'), version, helper);
+    const file = join(root, version + '.dmg');
+    execFileSync('/usr/bin/tar', ['c', '-f', file, '-C', contents, '.']);
+    return file;
+  }
+  cpSync(image('first'), join(root, 'state/next.dmg'));
+  const env = { HOME: home, PATH: join(root, 'bin') + ':/usr/bin:/bin' };
+  // The spare account starts with nothing, and can't see this one's jobs.
+  function spareAccount() {
+    renameSync(home, join(root, 'home-of-owner'));
+    mkdirSync(profiles, { recursive: true, mode: 0o700 });
+    rmSync(join(root, 'state/dev'), { force: true });
+    rmSync(join(root, 'state/job'), { force: true });
+  }
+  return {
+    root,
+    home,
+    profiles,
+    data,
+    devData,
+    app,
+    script,
+    spare,
+    spareAccount,
+    image,
+    put,
+    env,
+  };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const folder = process.argv[2];
+  if (!folder) throw new Error('Name a new, empty folder.');
+  mkdirSync(folder, { recursive: false, mode: 0o700 });
+  const made = practice(folder);
+  const { root, home, image, put } = made;
+  cpSync(image('second'), join(root, 'state/next.dmg'));
+  cpSync(image('first'), join(root, 'state/first.dmg'));
+  symlinkSync(join(root, 'checkout'), join(home, 'accomplice-app'));
+  const command = (name, body) =>
+    put('bin/' + name, `#!/bin/bash\nS='${root}/state'\n${body}\n`, 0o700);
+  for (const name of ['gh', 'git', 'caffeinate'])
+    command(
+      name,
+      `case "$*" in
+  "run list"*) echo '[{"conclusion":"success","headSha":"abc1234","status":"completed"}]' ;;
+  *log*) echo abc1234 ;;
+  rev-parse*) echo abc1234 ;;
+  *archive*) tar c -C '${root}/checkout' tools ;;
+  *"origin/main") echo newer >"$S/newer" ;;
+esac`,
+    );
+  command(
+    'pnpm',
+    `[[ "$1" != nx ]] || cp "$S/$([[ -e "$S/newer" ]] && echo next || echo first).dmg" '${root}/checkout/tools/mac/dist/package/Accomplice.dmg'`,
+  );
+  command(
+    'switch-user',
+    `cd '${root}'
+if [[ -e home-of-owner ]]; then mv home "home-of-spare"; mv home-of-owner home; : >"$S/job"; echo "Now in the owner's account."
+else mv home home-of-owner; if [[ -e home-of-spare ]]; then mv home-of-spare home; else mkdir -p -m 700 "home/Library/Application Support"; fi
+  rm -f "$S/job" "$S/dev"; echo "Now in the spare account."; fi`,
+  );
+  command('log-out-and-in', 'restart-mac >/dev/null; echo "Logged in again."');
+  put(
+    'home/accomplice-clean/tools/reingestion/switch.sh',
+    `#!/bin/bash
+S='${root}/state'
+case "$1" in
+  stop) : >"$S/dev"; echo "The service is stopped." ;;
+  start) launchctl bootstrap; echo "The new profile is running." ;;
+  app) echo "(The development app opens.)" ;;
+esac
+`,
+    0o700,
+  );
+  // Nothing run through this can write outside the folder or reach a service.
+  const enter = put(
+    'practice',
+    `#!/bin/bash
+export HOME='${home}' PATH='${root}/bin:/usr/bin:/bin' TMPDIR='${root}/state'
+cd '${root}'
+exec sandbox-exec -p '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath "${root}") (subpath "/dev"))' '${process.env.SHELL ?? '/bin/zsh'}' -c "$1"
+`,
+    0o700,
+  );
+  console.log(`The practice Mac is in ${root}
+Run every command through it:  ${enter} '<command>'
+Its Applications and Users/Shared are in that folder, not at the top of the disk.
+Clicks have commands: open, restart-mac, log-out-and-in, switch-user.
+To quit Accomplice, do nothing; it is never really open.`);
+}

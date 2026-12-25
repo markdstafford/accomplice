@@ -1421,8 +1421,7 @@ job and foreground replay reconcile generated work from that suffix. The separat
   uses one admission fence for directory, snapshot and exact preview.
 - `apps/service/src/browse-preparation.ts` owns the boot refusal, backup,
   resumable offline batches, certification and guarded restore. Preparation
-  and restore accept explicit prior migrations, including 0043 and 0044 for the
-  membership-index and reply-record upgrades; installed
+  and restore accept explicit prior migrations (`priorBrowseSchemas`); installed
   boot still requires the current migration and its certificate. Restore
   compares a verified scratch copy at the live migration index so newly recorded
   lifecycle gates and Team evidence cannot be lost. The bundled `prepare-browse-routing.ts` entry point is

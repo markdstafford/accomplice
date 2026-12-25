@@ -57,8 +57,16 @@ and verified stop. It refuses if the fence or original application tables
 differ from the verified backup, preserves the failed store, and does not
 clear the blocker. Prepare and certify again before starting the candidate.
 
-Preparation accepts the known 0034, 0035, and 0036 migration hashes as well as
-the current schema. Do not use a relative "previous migration" check.
+Preparation accepts the known migration hashes in `priorBrowseSchemas` (0034 to
+0036 and 0043 to 0046) as well as the current schema. Do not use a relative
+"previous migration" check. **Every new migration must add the index before it to
+that list and to its test**, or an installed store on the previous version cannot be
+prepared. #95 added 0047 without 0046, and nothing failed.
+
+Restore's comparison does not open `vec0` search-vector tables, because that needs
+the sqlite-vec extension. It compares each one's definition and every row of its
+ordinary companion tables, which hold all of its data. Any other virtual table is
+still opened, so an unknown kind stops the restore.
 When restoring at 0036 or later, migrate only the verified comparison copy
 through the live database's recognized journal index. Comparing every original
 table at the same schema lets a newly added, still-null `evidence_gate` or

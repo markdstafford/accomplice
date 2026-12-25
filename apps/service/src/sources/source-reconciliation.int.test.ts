@@ -674,7 +674,8 @@ test('upgrade_bootstrap_has_budgeted_history_call_count', async () => {
     },
     {
       description: 'the frozen 120-place bootstrap',
-      deadlineMs: 240_000,
+      // Up to 230 s on hosted runners, busy throughout. This only catches a hang.
+      deadlineMs: 480_000,
       intervalMs: 100,
     },
   );
@@ -699,7 +700,7 @@ test('upgrade_bootstrap_has_budgeted_history_call_count', async () => {
     202,
   );
   fence.release();
-}, 300_000);
+}, 540_000);
 
 test('limits_rate_floors_and_permission_changes_preserve_coverage', async () => {
   const f = await fixture(true);

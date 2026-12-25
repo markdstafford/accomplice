@@ -68,6 +68,17 @@ async function liveGapFixture(includeReply = false) {
       [{ state: 'complete' }],
     ),
   );
+  // Pairing also schedules one reconciliation read. Left waiting, it would run
+  // after the restart and be counted with the gap recovery's own reads.
+  await until('the first scheduled reconciliation read', () =>
+    isDeepStrictEqual(
+      query(
+        f.filename,
+        "SELECT state FROM slack_reconciliation_unit WHERE lane='recent'",
+      ),
+      [{ state: 'checked' }],
+    ),
+  );
   await initial.stop();
   const sqlite = new Sqlite(f.filename);
   try {

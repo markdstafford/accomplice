@@ -170,3 +170,33 @@ There are now eight, planned at 242 to 275 s. `ai-process` (275 s) sets the floo
 not help until that file is split. The record is the median of runs 51629058496,
 51491748792, 51427754166, 51387635993 and 51383179632, except the deep file, which is the median of the
 six measurements (run 51645777267).
+
+## Integration runs only in CI, 2026-12-24
+
+Autocatalyst no longer runs the integration group on the owner's Mac before a pull request opens. It
+still runs static-unit and browser there. The hosted shards are the integration check, and `main`
+requires "Common checks", which fails when any shard fails or is canceled. Keep that job's name: the
+repository rule matches it. A failure that only happens on a Mac now shows up in the nightly run's
+macOS job, not on the pull request.
+
+`upgrade_bootstrap…` took 82 to 230 s over 28 hosted runs, close to its old 240 s wait. The wait is now
+480 s (test limit 540 s). The test must make its 3,360 reads and is busy throughout (about 3% idle), so
+the wait only catches a hang. Two ways to make it faster were measured and dropped:
+
+- Reading the saved progress from the database instead of asking the service: 2 to 3% faster.
+- Keeping the databases in `/dev/shm`: 4 to 11% faster in five of six pairs.
+
+`liveGapFixture` now waits for the first scheduled reconciliation read before it stops the service. On a
+slow runner that read used to land after the restart and be counted as a retry (#222, run 51682942348).
+Do the same in any fixture that counts provider reads after a restart.
+
+`view-read-populated` failed twice on this change's first run (51702122082): its setup gave the first
+fill of 1,500 rows 30 s. Since #213, list values are saved when a conversation is first placed, not when
+a list is opened, so on the owner's Mac that fill went from 3.2 s to 11.8 s (three runs each, `b6a425a`
+against `70bc6c0`). #213 chose this, and its whole-import measurements did not get slower. The setup wait
+is now 120 s. The 25 ms read budgets the test checks are unchanged.
+
+`view-writer.test.ts` (unit) failed once in run 51704382205: 53 of 54 imported rows were listed. During an
+import, the first refresh stops after 20 ms of thread CPU time and later ones wait for the import to end,
+so a slow runner lists part of the first page. The rest arrive when it ends. The test now fixes the thread
+CPU clock. Do the same in any test that expects a whole page mid-import.

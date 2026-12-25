@@ -248,6 +248,11 @@ test.each(['forward', 'reverse'])(
       original,
       markup,
     } = f;
+    // The first import turn stops after 20 ms of processor time and leaves the
+    // rest until the import ends. A slow runner would admit only part of a page.
+    const cpu = vi
+      .spyOn(process, 'threadCpuUsage')
+      .mockReturnValue({ user: 0, system: 0 });
     try {
       jobs.start();
       await tick();
@@ -353,6 +358,7 @@ test.each(['forward', 'reverse'])(
       expect(read('startedAt').at(-1)).toBe(first.sourceTime);
       expect(read('messageCount').at(-1)).toBe(2);
     } finally {
+      cpu.mockRestore();
       await f.close();
     }
   },

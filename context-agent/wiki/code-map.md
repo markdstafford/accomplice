@@ -999,6 +999,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `Button` and `IconButton` opt into the pressed-action styling; `Chip` shares the base button
   styles and `aria-pressed`, but its active treatment is tint only.
   `menus.tsx` shares action/separator and radio rendering across dropdown and context menus.
+  In a long list, pass `ContextMenu` a function for `items` so closed menus cost nothing.
   `overlays.tsx` tracks menu-surface tooltip suppression per scope and positions the same
   View settings content from either the list boundary or the toolbar trigger.
   `choices.tsx` keeps Radio Group separate from the single-selection Radix Toggle Group that backs

@@ -141,7 +141,19 @@ type MenuContentsProps =
     }
   | (Omit<ChoiceMenu, 'label'> & { items?: readonly MenuItem[] });
 
-type MenuProps = MenuContentsProps & { label: string; trigger: ReactElement };
+// A menu repeated down a long list passes a function, so its items are built
+// only while that menu is open.
+type ContextMenuContentsProps =
+  | MenuContentsProps
+  | {
+      items: () => readonly MenuItem[];
+      options?: never;
+      value?: never;
+      onValueChange?: never;
+    };
+
+type MenuFrame = { label: string; trigger: ReactElement };
+type MenuProps = MenuContentsProps & MenuFrame;
 
 type SelectionMark = { selectionMark?: 'check' | 'current' };
 
@@ -281,13 +293,22 @@ export function Menu({
   );
 }
 
+function ContextMenuContents(props: ContextMenuContentsProps) {
+  return typeof props.items === 'function' ? (
+    <MenuContents primitive={Context} items={props.items()} />
+  ) : (
+    <MenuContents primitive={Context} {...(props as MenuContentsProps)} />
+  );
+}
+
 export function ContextMenu({
   label,
   trigger,
   returnFocus,
   announceExpanded = true,
   ...contents
-}: MenuProps & { returnFocus?: () => void; announceExpanded?: boolean }) {
+}: ContextMenuContentsProps &
+  MenuFrame & { returnFocus?: () => void; announceExpanded?: boolean }) {
   const target = useOverlayTarget();
   const origin = useRef<HTMLElement>(null);
   const [open, setOpen] = useState(false);
@@ -339,7 +360,7 @@ export function ContextMenu({
               }
             }}
           >
-            <MenuContents primitive={Context} {...contents} />
+            <ContextMenuContents {...contents} />
           </Context.Content>
         </Context.Portal>
       )}

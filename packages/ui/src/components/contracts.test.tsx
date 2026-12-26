@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import {
   Button,
+  ContextMenu,
   IconButton,
   Keys,
   spokenKeys,
@@ -607,4 +608,35 @@ test('mixed bindings expose held keys, steps and alternatives in order', async (
       node.getAttribute('data-glyph'),
     ),
   ).toEqual(['⌃', '⇧', 'G', 'then', 'J', 'or', '↓']);
+});
+
+test('a context menu given a function builds its items only while open and keeps them current', async () => {
+  const items = vi.fn((label: string) => [
+    { kind: 'action' as const, id: 'one', label, onSelect: () => {} },
+  ]);
+  const show = (label: string) =>
+    act(async () =>
+      root.render(
+        <OverlayScope target={target}>
+          <ContextMenu
+            label="Sample actions"
+            trigger={<button>Row</button>}
+            items={() => items(label)}
+          />
+        </OverlayScope>,
+      ),
+    );
+  await show('First');
+  await show('Second');
+  expect(items).not.toHaveBeenCalled();
+  await act(async () =>
+    app
+      .querySelector('button')!
+      .dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+      ),
+  );
+  expect(target.textContent).toBe('Second');
+  await show('Third');
+  expect(target.textContent).toBe('Third');
 });

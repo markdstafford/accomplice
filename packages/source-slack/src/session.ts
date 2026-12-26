@@ -1,3 +1,4 @@
+import type { EmojiPass } from './emoji-job.js';
 import type { AccessIssue } from '@accomplice/contract';
 import {
   readSlackSource,
@@ -22,7 +23,8 @@ import type { LiveGapDiagnostic } from './live/event.js';
 import type {
   ReadMethod,
   SlackReadOutcome,
-  SlackReadRequest,
+  ContentReadRequest,
+  SlackPage,
   SlackReadTransport,
 } from './read.js';
 
@@ -38,10 +40,15 @@ export type BoundRead =
   | {
       kind: 'observed';
       sequence: number;
-      outcome: Exclude<
-        SlackReadOutcome,
-        { kind: 'rate-limited' } | { kind: 'credential' }
-      >;
+      outcome:
+        | Exclude<
+            SlackReadOutcome,
+            {
+              kind:
+                'rate-limited' | 'credential' | 'optional-unavailable' | 'page';
+            }
+          >
+        | { kind: 'page'; page: Exclude<SlackPage, { method: 'emoji.list' }> };
     };
 export const transientSlackDelayMs = (failures: number) =>
   Math.min(300_000, 15_000 * 2 ** Math.min(5, failures));
@@ -54,6 +61,7 @@ export type LookupBinding = (
   record: SourceRecord,
 ) => string | null;
 export type SlackHistoryEvent =
+  | EmojiPass
   | ({ code: 'live-gap-opened' } & LiveGapDiagnostic)
   | {
       code:
@@ -145,7 +153,7 @@ export class SlackSession {
   async read(
     call: Call,
     captured: SlackBinding,
-    request: SlackReadRequest,
+    request: ContentReadRequest,
     guard: (db: ReadDatabase) => boolean,
     admit?: (tx: DatabaseTransaction) => { deadline: number } | null,
   ): Promise<BoundRead> {
@@ -224,8 +232,26 @@ export class SlackSession {
             });
             return { kind: 'blocked' };
           }
-          if (outcome.kind === 'page')
+          if (outcome.kind === 'page') {
+            if (outcome.page.method === 'emoji.list')
+              return {
+                kind: 'observed',
+                sequence: dispatch.sequence,
+                outcome: { kind: 'retry' },
+              };
             clearElapsedFloor(tx, captured.record, request.method, now());
+            return {
+              kind: 'observed',
+              sequence: dispatch.sequence,
+              outcome: { kind: 'page', page: outcome.page },
+            };
+          }
+          if (outcome.kind === 'optional-unavailable')
+            return {
+              kind: 'observed',
+              sequence: dispatch.sequence,
+              outcome: { kind: 'retry' },
+            };
           return { kind: 'observed', sequence: dispatch.sequence, outcome };
         });
       },

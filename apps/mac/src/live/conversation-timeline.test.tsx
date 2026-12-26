@@ -497,3 +497,138 @@ test('measures 300 real timeline bodies, preserving anchors and parsing only cha
   if (process.env['ACCOMPLICE_MEASURE_PREVIEW'])
     console.log({ timeline: measures });
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (reason: Error) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+test.each(['refused', 'request failed', 'decode rejected'] as const)(
+  'restores the exact shortcode and holds the first visible message when artwork is %s',
+  async (outcome) => {
+    const reply = deferred<Response>();
+    const decoded = deferred<void>();
+    const decode = vi.fn(() => decoded.promise);
+    const revoke = vi.fn();
+    const NativeURL = URL;
+    vi.stubGlobal(
+      'URL',
+      Object.assign(class extends NativeURL {}, {
+        createObjectURL: () => 'blob:fixture',
+        revokeObjectURL: revoke,
+      }),
+    );
+    vi.stubGlobal(
+      'Image',
+      class {
+        src = '';
+        decode = decode;
+        removeAttribute() {
+          this.src = '';
+        }
+      },
+    );
+    const fetch = vi.fn(() => reply.promise);
+    const fixture = environment(fetch);
+    const shortcode = ':shipit:';
+    const value: ItemPreview = {
+      ...preview([
+        {
+          ...message('above'),
+          resolvedMarkdown: '![:shipit:](accomplice://emoji/e)',
+          text: shortcode,
+        },
+        message('reading', instant + 1000),
+      ]),
+      emoji: [
+        {
+          messageId: 'above',
+          emojiId: 'e',
+          version: 1,
+          shortcode,
+          encodedBytes: 1,
+          animated: false,
+        },
+      ],
+    };
+    render(
+      <div data-preview-scrollport>
+        <LiveConversationTimeline
+          preview={value}
+          emojiView="local-all"
+          emojiAllowed
+          emojiCurrent={() => true}
+          timeline={fixture.make()}
+          session={fixture.session}
+          conversationKey="room"
+          withdrawnAt={undefined}
+          admittedProfileEpoch={1}
+          isCurrent={() => true}
+          failed={vi.fn()}
+        />
+      </div>,
+    );
+    const port = host.querySelector<HTMLElement>('[data-preview-scrollport]')!;
+    const above = host.querySelector<HTMLElement>('#message-above')!;
+    const anchor = host.querySelector<HTMLElement>('#message-reading')!;
+    const slot = () => above.querySelector('[data-emoji-shortcode]')!;
+    const pending = () => slot().hasAttribute('data-box');
+    // jsdom has no layout: simulate the preceding row wrapping to a second
+    // line when the slot becomes text. Exercise the real timeline's snapshot.
+    const precedingHeight = () => (pending() ? 80 : 100);
+    port.getBoundingClientRect = () => new DOMRect(0, 10, 100, 100);
+    above.getBoundingClientRect = () =>
+      new DOMRect(0, 10 - port.scrollTop, 100, precedingHeight());
+    anchor.getBoundingClientRect = () =>
+      new DOMRect(0, 10 + precedingHeight() - port.scrollTop, 100, 50);
+    port.scrollTop = 90;
+    const offset = () =>
+      anchor.getBoundingClientRect().top - port.getBoundingClientRect().top;
+    expect(offset()).toBe(-10);
+    expect(pending()).toBe(true);
+    expect(slot().getAttribute('aria-label')).toBe(shortcode);
+    expect(slot().querySelector('[aria-hidden="true"]')?.textContent).toBe(
+      shortcode,
+    );
+    expect(slot().querySelector('img')).toBeNull();
+
+    await act(async () => {
+      if (outcome === 'refused') reply.resolve(Response.json({ pictures: [] }));
+      else if (outcome === 'request failed')
+        reply.reject(new Error('Network failure'));
+      else
+        reply.resolve(
+          Response.json({
+            pictures: [
+              {
+                messageId: 'above',
+                emojiId: 'e',
+                version: 1,
+                mediaType: 'image/gif',
+                originalBase64: 'YQ==',
+              },
+            ],
+          }),
+        );
+    });
+    if (outcome === 'decode rejected') {
+      expect(decode).toHaveBeenCalledOnce();
+      expect(pending()).toBe(true);
+      await act(async () => decoded.reject(new Error('Invalid image')));
+      expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:fixture');
+    } else {
+      expect(decode).not.toHaveBeenCalled();
+    }
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(pending()).toBe(false);
+    expect(slot().textContent).toBe(shortcode);
+    expect(slot().querySelector('[aria-hidden="true"], img')).toBeNull();
+    expect(slot().getAttribute('role')).toBeNull();
+    expect(port.scrollTop).toBe(110);
+    expect(offset()).toBe(-10);
+  },
+);

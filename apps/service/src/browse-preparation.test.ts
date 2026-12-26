@@ -31,6 +31,9 @@ import { acquireLocks } from './lock.js';
 import { canonicalDirectory } from './settings.js';
 import { boot } from './boot.js';
 
+const migrationsFolder = fileURLToPath(
+  new URL('../../../packages/store/migrations', import.meta.url),
+);
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0))
@@ -44,13 +47,7 @@ function legacyStore(migration = 34) {
   mkdirSync(account, { recursive: true, mode: 0o700 });
   const path = join(account, 'accomplice.sqlite');
   const migrations = join(home, 'legacy-migrations');
-  cpSync(
-    fileURLToPath(
-      new URL('../../../packages/store/migrations', import.meta.url),
-    ),
-    migrations,
-    { recursive: true },
-  );
+  cpSync(migrationsFolder, migrations, { recursive: true });
   const journalPath = join(migrations, 'meta/_journal.json');
   const journal = JSON.parse(readFileSync(journalPath, 'utf8'));
   journal.entries = journal.entries.slice(0, migration + 1);
@@ -481,6 +478,10 @@ test('publication position and same-position permission have separate read fence
 });
 
 const oldTarget = { targetSchema: 46 };
+const bundledJournal = JSON.parse(
+  readFileSync(join(migrationsFolder, 'meta/_journal.json'), 'utf8'),
+) as { entries: { idx: number }[] };
+const currentTarget = bundledJournal.entries.at(-1)!.idx;
 const preparationFolder = 'browse-routing-preparation';
 
 async function firstUpdate() {
@@ -536,7 +537,7 @@ test('consecutive updates preserve the latest held basis and the earlier build c
   expect(JSON.parse(b)).toMatchObject({ finished: true });
   expect(b).not.toBe(a);
   expect(existsSync(previous)).toBe(false);
-  expect(protectedState(path).index).toBe(47);
+  expect(protectedState(path).index).toBe(currentTarget);
   const abort = new AbortController();
   await expect(
     restoreBrowseRoutingBackup({
@@ -548,7 +549,7 @@ test('consecutive updates preserve the latest held basis and the earlier build c
       },
     }),
   ).rejects.toThrow('interrupted');
-  expect(protectedState(path).index).toBe(47);
+  expect(protectedState(path).index).toBe(currentTarget);
   expect(readFileSync(record, 'utf8')).toBe(b);
 
   await restoreBrowseRoutingBackup({ accountHome: home });
@@ -562,7 +563,7 @@ test('consecutive updates preserve the latest held basis and the earlier build c
   expect(existsSync(join(account, 'browse-preparation.json'))).toBe(false);
   expect(readFileSync(record, 'utf8')).toBe(b);
   await prepareBrowseRouting({ accountHome: home });
-  expect(protectedState(path).index).toBe(47);
+  expect(protectedState(path).index).toBe(currentTarget);
   expect(
     readdirSync(current).some((name) => name.startsWith('failed-store-')),
   ).toBe(false);
@@ -609,7 +610,7 @@ test.each([
     existsSync(record) && JSON.parse(readFileSync(record, 'utf8'));
   await prepareBrowseRouting({ accountHome: home });
   const finished = JSON.parse(readFileSync(record, 'utf8'));
-  expect(protectedState(path)).toEqual({ ...before, index: 47 });
+  expect(protectedState(path)).toEqual({ ...before, index: currentTarget });
   expect(finished.finished).toBe(true);
   if (partial && !partial.finished)
     expect(finished).toEqual({ ...partial, finished: true });
@@ -646,7 +647,7 @@ test.each([true, false])(
       expect(JSON.parse(readFileSync(record, 'utf8')).finished).toBe(true);
     }
     await prepareBrowseRouting({ accountHome: home });
-    expect(protectedState(path)).toEqual({ ...before, index: 47 });
+    expect(protectedState(path)).toEqual({ ...before, index: currentTarget });
     expect(JSON.parse(readFileSync(record, 'utf8'))).toMatchObject({
       ...interrupted,
       finished: true,

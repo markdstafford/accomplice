@@ -227,6 +227,15 @@ class QuietSocket extends EventEmitter {
 /** Answers the Slack methods the service uses, and refuses everything else. */
 export function madeUpSlack(world, { scopes, retryAfterOnce = true }) {
   const calls = {};
+  const address = 'https://emoji.slack-edge.com/made-up/shipit.gif';
+  const inventedGif =
+    'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+  const pictures = scopes.includes('emoji:read');
+  const picture = async (request) => {
+    if (!pictures || request !== address) return null;
+    calls.picture = (calls.picture ?? 0) + 1;
+    return Buffer.from(inventedGif, 'base64');
+  };
   let limited = !retryAfterOnce;
   const page = (key, rows, form) => {
     const offset = Number((form.get('cursor') || 'P0').slice(1));
@@ -276,6 +285,10 @@ export function madeUpSlack(world, { scopes, retryAfterOnce = true }) {
           ok: true,
           url: 'wss://wss-primary.slack.com/link/?ticket=made-up',
         };
+      case 'emoji.list':
+        return pictures
+          ? { ok: true, emoji: { shipit: address, shipped: 'alias:shipit' } }
+          : { ok: false, error: 'missing_scope', needed: 'emoji:read' };
       case 'team.profile.get':
         return { ok: true, profile: { fields: [] } };
       case 'users.profile.get':
@@ -345,6 +358,7 @@ export function madeUpSlack(world, { scopes, retryAfterOnce = true }) {
   };
   return {
     calls,
+    picture,
     fetch,
     probe: async () => ({ type: 'hello', connection_info: { app_id: app } }),
     // The wire under the real live connection. It stays up and sends no events.

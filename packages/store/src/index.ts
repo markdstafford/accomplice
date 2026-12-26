@@ -64,3 +64,5 @@ export {
   previewItemPurge,
   trackPreviewContentChanges,
 } from './preview-content-changes.js';
+
+export { previewEmojiChange } from './preview-emoji-changes.js';

@@ -2,6 +2,7 @@
   "channels:history": "Read messages and threads in public channels you can access.",
   "channels:read": "Find public channels and see their membership and details.",
   "chat:write": "Allow a future version to send messages you approve as you. Setup never sends messages.",
+  "emoji:read": "Show custom Slack emoji as pictures. Messages still work without it.",
   "groups:history": "Read messages and threads in private channels you belong to.",
   "groups:read": "Find private channels you belong to and see their membership and details.",
   "im:history": "Read messages and threads in your direct messages.",

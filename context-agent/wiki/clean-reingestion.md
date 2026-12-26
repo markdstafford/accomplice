@@ -466,7 +466,9 @@ sandbox refused pnpm's store operation lock. Packaging was not selected.
 - **Plain-text messages keep `:shortcode:` text for good.** Slack sends some messages, often
   from bots, with no structure. `:shipit:` stays as typed.
 - **No formatting in the app** until #154: bold and links show as plain text. Both are stored.
-- **Custom emoji** show as their `:shortcode:` text in the app for now. They are stored properly.
+- **Custom emoji** show as pictures in message bodies when Slack grants `emoji:read`,
+  Accomplice can prove workspace ownership for the reader, and a valid local download is
+  available. Otherwise the app shows the exact `:shortcode:`.
 - **List titles with AI off** use a short excerpt of the normalized message. Mentions
   use permitted names or neutral wording such as `@someone` and `#channel`. If
   there is no usable normalized excerpt, the title is `Conversation`.
@@ -528,3 +530,46 @@ Isolated measurements of 750 and 1,500 messages in one conversation, with jobs o
 history grew one row per message, each pass read 6 and 12 batches, and a warm pass parsed
 nothing. Processor time was 0.210 s cold and 0.003 s warm at 750, and 0.338 s and 0.007 s at
 1,500.
+
+### Invented custom emoji trial
+
+Run the same `tools/reingestion/rehearse.mjs` workload in separate folders with and
+without `--emoji-pictures`. Connect the invented source with the existing rehearsal
+commands. The opt-in fixture serves a checked GIF and an alias through the development
+transport; the default answers without the grant. Neither trial contacts Slack, an image
+origin, or a model. Compare first layout and decode separately: no grant uses the
+shortcode; a granted, published occurrence reserves 16 px before bytes finish. Reopen
+after the first picture pass; publication never updates the already-open document.
+
+Measure the same emoji-heavy preview, All near 1,000 conversations, import processor time
+and database size in both folders. Record preview message/occurrence counts, All row and
+attempt counts, imported messages, CPU used, and SQLite and WAL bytes separately. Measure
+cache population separately from settled All and import. Report unmeasured combinations
+rather than extrapolating from a tiny GIF or from the TypeScript fixture.
+
+#### Build-round sample (2026-12-26)
+
+The in-process measurement in `apps/service/src/preview-emoji.test.ts` can be
+repeated with `ACCOMPLICE_EMOJI_MEASURE=1` and the service's Vitest unit project.
+These are one-run comparisons with invented data and an empty versus populated
+private cache, not claims about a real workspace:
+
+| Sample | Empty cache | With pictures |
+| --- | ---: | ---: |
+| Emoji-heavy preview HTTP admission (128 messages; 123 approved descriptors) | 40.9 ms, 40.2 ms reader CPU | 35.5 ms, 35.0 ms reader CPU |
+| All HTTP admission (1,000 conversations, 1,127 messages) | 121.4 ms, 12 turns, no restarts | 122.2 ms, 12 turns, no restarts |
+| Shared import map-and-store processor (256 invented Slack messages, eight batches) | 414.5 ms CPU | 364.7 ms CPU |
+| SQLite file / WAL at sample point | 3,653,632 / 4,157,112 bytes | 3,653,632 / 4,157,112 bytes |
+
+The All sample injected 41 private commits after preparation. Its response, fence and
+log head were unchanged; the 43-byte picture and catalog rows fit in the file/WAL
+allocation already present. This does not estimate a full cache. The import sample is
+the shared mapping and write path, not an end-to-end Slack import. Neither the HTTP
+sample nor the client decode-gate unit tests measure browser first paint.
+
+The pinned `pnpm verify` entry point started but could not run static-unit, browser,
+integration or native-mac: the sandbox denied pnpm's store operation lock. Packaging
+was unavailable on this host. Direct typecheck, lint, focused unit, migration-generation
+and OpenAPI checks used the matching local dependency tree. The separate browser
+attempt reached Chromium launch, but macOS denied its Mach-port registration; native
+first paint and a signed Mac run remain unverified.

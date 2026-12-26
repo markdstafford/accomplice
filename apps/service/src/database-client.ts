@@ -39,7 +39,10 @@ import type {
   SlackReadTransport,
 } from '@accomplice/source-slack';
 import type { OriginalsRequest, OriginalsResult } from '@accomplice/sources';
-import { serveSlackHistory } from './sources/history-transport.js';
+import {
+  serveSlackHistory,
+  type PictureFixture,
+} from './sources/history-transport.js';
 import { Worker, MessageChannel } from 'node:worker_threads';
 import type {
   ActionIdentity,
@@ -112,9 +115,13 @@ export class DatabaseWorker
     onHistoryEvent?: (event: SlackHistoryEvent) => void,
     onRebuildTrace?: (trace: RebuildTrace) => void,
     installed?: true,
+    pictures?: PictureFixture,
   ) {
     const channel = history ? new MessageChannel() : undefined;
-    if (channel && history) serveSlackHistory(channel.port1, history);
+    const pictureFixture =
+      startup.composition === 'development' ? pictures : undefined;
+    if (channel && history)
+      serveSlackHistory(channel.port1, history, pictureFixture);
     this.#brokerReady = new Promise<void>((resolve) => {
       this.#brokerSettle = resolve;
     });
@@ -123,6 +130,7 @@ export class DatabaseWorker
       {
         workerData: {
           ...startup,
+          ...(pictureFixture && { slackPictureFixture: true }),
           ...(channel ? { slackHistoryPort: channel.port2 } : {}),
         },
         transferList: channel ? [channel.port2] : [],

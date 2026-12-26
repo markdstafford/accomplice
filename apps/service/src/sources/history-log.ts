@@ -5,6 +5,10 @@ export function logSlackHistory(
   log: Pick<FastifyBaseLogger, 'info' | 'debug'>,
   event: SlackHistoryEvent,
 ): void {
+  if (event.code === 'emoji-pass') {
+    log.info({ stage: 'slack-emoji', ...event }, 'Slack emoji pass');
+    return;
+  }
   const stage = 'slack-history';
   const message = 'Slack history';
   if (event.code !== 'live-gap-opened') {

@@ -150,12 +150,18 @@ export interface DisplayBody {
   readonly tree: Root;
   readonly clipped: boolean;
   readonly candidates: ReadonlyMap<number, ReferenceTarget>;
+  readonly emoji: ReadonlyMap<number, { id: string; shortcode: string }>;
 }
 
-export function parseDisplayBody(prefix: string, clipped = false): DisplayBody {
+export function parseDisplayBody(
+  prefix: string,
+  clipped = false,
+  localEmoji = false,
+): DisplayBody {
   const source = clipped ? prefixBoundary(prefix) : prefix;
   const tree = parseMarkdown(source);
   const candidates = new Map<number, ReferenceTarget>();
+  const emoji = new Map<number, { id: string; shortcode: string }>();
   for (const candidate of collectReferenceCandidates(tree)) {
     if (!candidate.ok || candidate.position?.start.offset === undefined)
       continue;
@@ -181,13 +187,19 @@ export function parseDisplayBody(prefix: string, clipped = false): DisplayBody {
     const token = /^\s*(<[^>]*>|[^\s)]+)/.exec(raw.slice(i + 1))?.[1];
     if (token === address || token === '<' + address + '>')
       candidates.set(start, candidate.target);
+    if (localEmoji && candidate.target.kind === 'emoji') {
+      const match = /^!\[(:[A-Za-z0-9_+-]{1,512}:)\]\(/.exec(raw);
+      if (match && raw === '![' + match[1] + '](' + address + ')')
+        emoji.set(start, { id: candidate.target.id, shortcode: match[1]! });
+    }
   }
-  return { tree, clipped, candidates };
+  return { tree, clipped, candidates, emoji };
 }
 
 export interface DisplayReferences {
   label(target: ReferenceTarget): string | undefined;
   discardProjectedLinks?(): void;
+  localEmoji?(id: string, shortcode: string): boolean;
   picture(
     target: Extract<ReferenceTarget, { kind: 'emoji' }>,
     alt: string,
@@ -279,6 +291,16 @@ function* projectTree(
         if (isInternalDestination(url)) {
           if (image) {
             const wording = internalImageFallback(url, alt ?? '');
+            const occurrence =
+              !compact && body.emoji.get(node.position?.start.offset ?? -1);
+            if (
+              occurrence &&
+              occurrence.shortcode === alt &&
+              references?.localEmoji?.(occurrence.id, alt)
+            ) {
+              add(output, { type: 'image', url, alt });
+              break;
+            }
             const picture =
               !compact && target?.kind === 'emoji'
                 ? references?.picture(target, wording)

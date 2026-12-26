@@ -310,7 +310,12 @@ export function PreviewPane({
     return () => observer.disconnect();
   }, []);
   return (
-    <section {...props} ref={pane} className="ac-ui-preview-pane">
+    <section
+      {...props}
+      ref={pane}
+      data-preview-scrollport=""
+      className="ac-ui-preview-pane"
+    >
       <PreviewOverflow.Provider value={narrow}>
         {children}
       </PreviewOverflow.Provider>

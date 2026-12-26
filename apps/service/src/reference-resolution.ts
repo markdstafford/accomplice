@@ -62,6 +62,7 @@ export function referenceResolution(
     picture?: (record: Emoji) => string | undefined;
     preview?: { queried(): void };
     names?: ReturnType<typeof displayNames>;
+    artwork?: ReturnType<typeof import('./preview-emoji.js').previewArtwork>;
   } = {},
 ) {
   const names = options.names ?? displayNames(db, binding, options.queried);
@@ -107,7 +108,11 @@ export function referenceResolution(
             /^[\p{L}\p{N}][\p{L}\p{N} ,!?;'’]*$/u.test(next.value.markdown));
         const display = plain
           ? undefined
-          : parseDisplayBody(next.value.markdown, next.value.clipped);
+          : parseDisplayBody(
+              next.value.markdown,
+              next.value.clipped,
+              !!options.artwork && !compact,
+            );
         yield;
         window.push({ ...next.value, ...(display && { display }) });
       }
@@ -180,8 +185,18 @@ export function referenceResolution(
           }
         }
       }
+      if (!compact && options.artwork) {
+        const loading = options.artwork.load(window);
+        while (!loading.next().done) {
+          if (expired()) return;
+          yield;
+        }
+      }
       for (const input of window) {
         if (expired()) return;
+        const artwork = compact
+          ? undefined
+          : options.artwork?.message(input.key);
         const mentionedPlaces = new Map<string, PreviewPlace>();
         const label = (target: ReferenceTarget) => {
           if (target.kind === 'account') return accounts.get(target.id)?.label;
@@ -200,7 +215,11 @@ export function referenceResolution(
             })()
           : projectDisplayBody(input.display!, {
               label,
-              discardProjectedLinks: () => mentionedPlaces.clear(),
+              discardProjectedLinks: () => {
+                mentionedPlaces.clear();
+                artwork?.discard();
+              },
+              ...(artwork && { localEmoji: artwork.approve }),
               picture: (target, alt) => {
                 const record = emoji.get(target.id);
                 if (!record || alt !== ':' + record.shortcode + ':') return;
@@ -219,6 +238,7 @@ export function referenceResolution(
           if (expired()) return;
           const step = steps.next();
           if (step.done) {
+            artwork?.admit();
             const staged = resolved(
               {
                 key: input.key,

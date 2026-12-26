@@ -565,7 +565,30 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   cannot. The writer binds place scope to the accepted source and native place. Explicit
   non-shared evidence plus the verified team ID uses workspace scope; all other cases use
   place scope. A transaction-local cache shares one returning upsert per scoped shortcode.
-  Anchors commit with body evidence, survive edits and deletion, and confer no artwork access.
+  Anchors commit with body evidence, survive edits and deletion, and alone confer no artwork access.
+- #216 adds migration 0048's private Slack emoji tables and `source-slack/src/emoji-job.ts`.
+  It follows a durable, bounded rowid scan of those existing anchors. `emoji-catalog.ts`,
+  `emoji-download.ts`, `emoji-image.ts` and `emoji-ownership.ts` own map validation,
+  the pinned download, the bounded format checks, and batched place/account proof.
+  SourceWriter forwards verified scopes and the connector forwards real socket reopens.
+  `history-transport.ts` also carries explicitly injected rehearsal image bytes; the live
+  connector has no fixture path.
+- `apps/service/src/preview-emoji.ts` proves canonical selected occurrences against stored
+  pair evidence and active local artwork. `view-rest.ts` appends approved descriptors on
+  its final fenced turn; POST `/v1/items/:id/preview/emoji` reuses preview membership and
+  re-proves only its entries. Neither compact projections nor AI read private artwork.
+  `store/src/preview-emoji-changes.ts` coalesces evidence-only losses; hard body/access
+  purges still use the existing tracker. All never queries the picture tables.
+- `apps/service/src/sources/emoji-ai-isolation.test.ts` samples the real generated
+  title and summary requests at the injected provider transport. It compares
+  settled model state, grouping and stored vector bytes before and after private
+  artwork commits, then deliberately samples assembly again with identical
+  provider settings. `emoji-job.test.ts` uses the fake clock and streamed
+  downloader to exercise demand discovery, storage, pacing and restart.
+- `apps/mac/src/live/preview-emoji.ts` requests deduplicated native byte batches and owns
+  preview-lifetime object URLs. The read-only Markdown adapter decorates only canonical
+  emoji slots from the admitted preview. The shared `MarkdownEmojiPicture` and lab
+  demonstrate fixed geometry, exact shortcode fallbacks and reduced-motion stills.
   Replay uses recorded sharing and falls back to the owning message's native place ID for
   pre-0041 evidence. It cannot recover a tone the old parser discarded.
   `session.ts` and `pacing.ts` own user-binding checks, observation ordering and rate floors.
@@ -1475,8 +1498,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   for temporary refusals and separately allow one retry for partial content
   after a witnessed optional-work cutoff. `tools/verify/parity.test.mjs`
   checks their shard ownership. `browse-preparation.test.ts` models the shipped
-  supervisor exit/load policy; native `installed.rs` tests the refusal path
-  without starting a launch agent.
+  supervisor exit/load policy. Its rotation fixtures pin the older build's
+  schema, but assert the newer build reaches the last checked-in journal
+  index so additive migrations don't stale the expectation. Native
+  `installed.rs` tests the refusal path without starting a launch agent.
 
 ### Claude Team subscription
 

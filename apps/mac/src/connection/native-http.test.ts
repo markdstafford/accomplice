@@ -158,3 +158,69 @@ test('a completed read detaches its caller abort signal without cancelling other
     'plugin:http|fetch_read_body',
   ]);
 });
+
+test('reads a full bounded emoji batch through the unchanged native HTTP bridge', async () => {
+  const { invoke, send, read } = bridge();
+  const { createClient } = await import('@accomplice/sdk');
+  const endpoint =
+    'http://127.0.0.1:43129/v1/items/r-test/preview/emoji?view=local-all';
+  const entries = Array.from({ length: 4 }, (_, index) => ({
+    messageId: 'message-' + index,
+    emojiId: 'emoji-' + index,
+    version: index + 1,
+  }));
+  const originalBase64 = Buffer.alloc(128 * 1024, 37).toString('base64');
+  const reply = {
+    pictures: entries.map((entry) => ({
+      ...entry,
+      mediaType: 'image/png',
+      originalBase64,
+    })),
+  };
+  const encoded = new TextEncoder().encode(JSON.stringify(reply));
+  send.mockResolvedValueOnce({
+    status: 200,
+    statusText: 'OK',
+    url: endpoint,
+    rid: 2,
+    headers: [
+      ['content-type', 'application/json'],
+      ['cache-control', 'no-store'],
+    ],
+  });
+  let offset = 0;
+  read.mockImplementation(async () => {
+    if (offset === encoded.length) return new Uint8Array([1]);
+    const next = Math.min(offset + 64 * 1024, encoded.length);
+    const chunk = new Uint8Array(next - offset + 1);
+    chunk.set(encoded.subarray(offset, next));
+    offset = next;
+    return chunk;
+  });
+  const client = createClient({
+    baseUrl: 'http://127.0.0.1:43129',
+    secret: 'fixture',
+    fetch: nativeHttpFetch,
+  });
+  expect(
+    await client.readPreviewEmoji({
+      params: { id: 'r-test' },
+      query: { view: 'local-all' },
+      body: { entries },
+      signal: new AbortController().signal,
+    }),
+  ).toEqual(reply);
+  const [, body, options] = invoke.mock.calls[0]!;
+  const { headers } = options as { headers: { 'client-config': string } };
+  expect(
+    JSON.parse(decodeURIComponent(headers['client-config'])),
+  ).toMatchObject({
+    method: 'POST',
+    url: endpoint,
+    headers: expect.arrayContaining([['authorization', 'Bearer fixture']]),
+  });
+  expect(JSON.parse(new TextDecoder().decode(body as Uint8Array))).toEqual({
+    entries,
+  });
+  expect(read.mock.calls.length).toBeGreaterThan(1);
+});

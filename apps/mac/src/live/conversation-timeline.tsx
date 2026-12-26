@@ -20,6 +20,8 @@ import {
   ReadOnlyMarkdown,
   type Mention,
 } from './read-only-markdown.js';
+import { ScrollAnchor } from './scroll-anchor.js';
+import { usePreviewEmoji } from './preview-emoji.js';
 import type { Session } from './use-live-view.js';
 
 const kindLabels: Record<ParticipantIdentity['kind'], string> = {
@@ -73,6 +75,9 @@ type Person = {
 
 export function LiveConversationTimeline({
   preview,
+  emojiView,
+  emojiAllowed = false,
+  emojiCurrent = () => false,
   timeline,
   session,
   conversationKey,
@@ -85,6 +90,9 @@ export function LiveConversationTimeline({
   focusFallback,
 }: {
   preview: ItemPreview;
+  emojiView?: string | undefined;
+  emojiAllowed?: boolean;
+  emojiCurrent?: () => boolean;
   timeline: TimelineEnvironment;
   session: Session;
   conversationKey: string;
@@ -97,6 +105,13 @@ export function LiveConversationTimeline({
   focusFallback?: (() => void) | undefined;
 }) {
   const list = useRef<HTMLOListElement>(null);
+  const emoji = usePreviewEmoji(
+    preview,
+    session,
+    emojiView,
+    emojiAllowed,
+    emojiCurrent,
+  );
   const inspector = useRef<HTMLDivElement>(null);
   const request = useRef<Person | undefined>(undefined);
   const restore = useRef<HTMLElement | undefined>(undefined);
@@ -146,6 +161,33 @@ export function LiveConversationTimeline({
     },
     [],
   );
+
+  useLayoutEffect(() => {
+    const timeline = list.current;
+    if (!timeline) return;
+    const copy = (event: ClipboardEvent) => {
+      const selection = timeline.ownerDocument.getSelection();
+      if (
+        !selection ||
+        selection.isCollapsed ||
+        !selection.containsNode(timeline, true)
+      )
+        return;
+      const artwork = timeline.querySelectorAll(
+        '[data-emoji-shortcode][data-box]',
+      );
+      const range = selection.getRangeAt(0);
+      if ([...artwork].some((box) => range.intersectsNode(box))) {
+        // Use the DOM's text runs, not an image URL, alt duplication, or
+        // the internal Markdown destination. Each slot has one text run.
+        event.clipboardData?.setData('text/plain', range.toString());
+        if (event.clipboardData) event.preventDefault();
+      }
+    };
+    const port = timeline.closest('[data-preview-scrollport]') ?? timeline;
+    port.addEventListener('copy', copy as EventListener);
+    return () => port.removeEventListener('copy', copy as EventListener);
+  }, []);
 
   function openPerson(accountId: string, anchor: HTMLButtonElement) {
     if (!peopleOpen || !anchor.isConnected || !isCurrent()) return;
@@ -254,52 +296,63 @@ export function LiveConversationTimeline({
   };
   return (
     <>
-      <ConversationTimeline
-        listRef={list}
-        places={places}
-        preferences={preferences}
-        messages={preview.messages.map((message) => {
-          const account = message.authorKey;
-          const markdown = message.resolvedMarkdown;
-          const shown = typeof markdown === 'string';
-          return {
-            ...message,
-            shown,
-            slot:
-              account !== null
-                ? hues.slot(conversationKey, account)
-                : undefined,
-            onPerson:
-              account !== null && peopleOpen
-                ? (event) => openPerson(account, event.currentTarget)
-                : undefined,
-            original: destination(
-              message.placeKey ? places.get(message.placeKey) : undefined,
-              'original',
-              message.originalUrl,
-            ),
-            body: shown ? (
-              <ReadOnlyMarkdown
-                source={{
-                  kind: 'reader-projection',
-                  markdown,
-                }}
-                openExternal={openExternal}
-                openMention={openMention}
-                canOpenMention={canOpenMention}
-              />
-            ) : (
-              <PlainMessageBody>
-                {message.resolvedMarkdown === undefined
-                  ? safeReferenceWording(message.text)
-                  : message.text === 'Message not shown in this preview.'
-                    ? message.text
-                    : messageUnavailable}
-              </PlainMessageBody>
-            ),
-          };
-        })}
-      />
+      <ScrollAnchor
+        scope={conversationKey}
+        kind="preview"
+        port={() =>
+          list.current?.closest<HTMLElement>('[data-preview-scrollport]') ??
+          null
+        }
+      >
+        <ConversationTimeline
+          listRef={list}
+          places={places}
+          preferences={preferences}
+          messages={preview.messages.map((message) => {
+            const account = message.authorKey;
+            const markdown = message.resolvedMarkdown;
+            const shown = typeof markdown === 'string';
+            return {
+              ...message,
+              shown,
+              slot:
+                account !== null
+                  ? hues.slot(conversationKey, account)
+                  : undefined,
+              onPerson:
+                account !== null && peopleOpen
+                  ? (event) => openPerson(account, event.currentTarget)
+                  : undefined,
+              original: destination(
+                message.placeKey ? places.get(message.placeKey) : undefined,
+                'original',
+                message.originalUrl,
+              ),
+              body: shown ? (
+                <ReadOnlyMarkdown
+                  source={{
+                    kind: 'reader-projection',
+                    markdown,
+                  }}
+                  messageSelection={message.id}
+                  emoji={(id, shortcode) => emoji(message.id, id, shortcode)}
+                  openExternal={openExternal}
+                  openMention={openMention}
+                  canOpenMention={canOpenMention}
+                />
+              ) : (
+                <PlainMessageBody>
+                  {message.resolvedMarkdown === undefined
+                    ? safeReferenceWording(message.text)
+                    : message.text === 'Message not shown in this preview.'
+                      ? message.text
+                      : messageUnavailable}
+                </PlainMessageBody>
+              ),
+            };
+          })}
+        />
+      </ScrollAnchor>
       {visible && (
         <AnchoredInspector
           anchor={person.anchor}

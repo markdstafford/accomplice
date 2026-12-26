@@ -2,6 +2,7 @@ import { compareTime, exactTime } from '@accomplice/sources';
 import { z } from 'zod';
 import type { AccessIssue } from '@accomplice/contract';
 import { requiredUserScopes } from './manifest.js';
+import { parseEmojiReply, emojiMap } from './emoji-catalog.js';
 import { slackContentFields, slackFileContent } from './message-content.js';
 
 export const slackId = z.string().regex(/^[A-Z][A-Z0-9]{0,63}$/);
@@ -37,6 +38,7 @@ export const slackReadRequest = z
       before: z.iso.date(),
       page: z.int().min(1).max(100),
     }),
+    z.strictObject({ method: z.literal('emoji.list') }),
     z.strictObject({ method: z.literal('team.profile.get') }),
     z.strictObject({ method: z.literal('users.profile.get'), user: slackId }),
     z.strictObject({ method: z.literal('users.list'), ...withCursor }),
@@ -69,7 +71,11 @@ export const slackReadRequest = z
     return true;
   });
 export type SlackReadRequest = z.infer<typeof slackReadRequest>;
-export type ReadMethod = SlackReadRequest['method'];
+export type ContentReadRequest = Exclude<
+  SlackReadRequest,
+  { method: 'emoji.list' }
+>;
+export type ReadMethod = ContentReadRequest['method'];
 
 const title = z.string().max(65536);
 export const slackPlace = z
@@ -276,6 +282,7 @@ const searchPage = z.object({
   }),
 });
 export type SlackPage =
+  | { method: 'emoji.list'; names: Record<string, string> }
   | { method: 'team.profile.get'; fields: z.infer<typeof directoryField>[] }
   | { method: 'users.profile.get'; profile: z.infer<typeof slackProfile> }
   | {
@@ -304,9 +311,11 @@ export type SlackPage =
       cursor: string;
       limited: boolean;
     };
+export type ContentPage = Exclude<SlackPage, { method: 'emoji.list' }>;
 export type SlackReadOutcome =
   | { kind: 'page'; page: SlackPage }
   | { kind: 'restricted'; placeUnavailable?: true }
+  | { kind: 'optional-unavailable' }
   | { kind: 'invalid-cursor' }
   | { kind: 'retry' }
   | { kind: 'credential'; issue: AccessIssue }
@@ -329,6 +338,8 @@ export function validatePage(
   const head = replyHead.safeParse(value);
   if (!head.success) return { kind: 'retry' };
   if (!head.data.ok) {
+    if (request.method === 'emoji.list' && head.data.error === 'missing_scope')
+      return { kind: 'optional-unavailable' };
     if (
       (request.method === 'team.profile.get' ||
         request.method === 'users.profile.get') &&
@@ -351,6 +362,12 @@ export function validatePage(
   }
   try {
     switch (request.method) {
+      case 'emoji.list': {
+        const names = emojiMap(value);
+        return names
+          ? { kind: 'page', page: { method: request.method, names } }
+          : { kind: 'retry' };
+      }
       case 'team.profile.get':
         return {
           kind: 'page',
@@ -551,6 +568,8 @@ export function retryAfter(header: string | null, now: number): number | null {
 
 function formFor(r: SlackReadRequest): URLSearchParams {
   switch (r.method) {
+    case 'emoji.list':
+      return new URLSearchParams();
     case 'team.profile.get':
       return new URLSearchParams({ visibility: 'visible' });
     case 'users.profile.get':
@@ -648,9 +667,12 @@ export function createSlackReadTransport(
           if (size > 8 * 1024 * 1024) return { kind: 'retry' };
           buffers.push(value);
         }
+        const bytes = Buffer.concat(buffers);
         const outcome = validatePage(
           request,
-          JSON.parse(Buffer.concat(buffers).toString('utf8')),
+          request.method === 'emoji.list'
+            ? parseEmojiReply(bytes)
+            : JSON.parse(bytes.toString('utf8')),
         );
         if (outcome.kind === 'rate-limited')
           return { kind: 'rate-limited', retryAt: deadline };

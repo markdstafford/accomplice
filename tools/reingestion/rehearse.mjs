@@ -27,6 +27,7 @@ const { positionals, values } = parseArgs({
     places: { type: 'string' },
     'one-conversation': { type: 'boolean' },
     stop: { type: 'boolean' },
+    'emoji-pictures': { type: 'boolean' },
   },
 });
 const stop = (message) => {
@@ -35,7 +36,7 @@ const stop = (message) => {
 };
 if (positionals.length !== 1)
   stop(
-    'Usage: node tools/reingestion/rehearse.mjs <folder> [--messages N] [--places N] [--one-conversation]\n       node tools/reingestion/rehearse.mjs <folder> --stop',
+    'Usage: node tools/reingestion/rehearse.mjs <folder> [--messages N] [--places N] [--one-conversation] [--emoji-pictures]\n       node tools/reingestion/rehearse.mjs <folder> --stop',
   );
 const root = resolve(positionals[0]);
 const marker = join(root, 'rehearsal.json');
@@ -135,7 +136,9 @@ const { requiredUserScopes } = await load(
 );
 const { LOCAL_ACCESS_ITEM } = await load('packages/store/dist/index.js');
 const slack = madeUpSlack(madeUpWorkspace(saved), {
-  scopes: requiredUserScopes,
+  scopes: values['emoji-pictures']
+    ? [...requiredUserScopes, 'emoji:read']
+    : requiredUserScopes,
 });
 const secrets = new FileSecrets('secrets');
 await secrets.set(LOCAL_ACCESS_ITEM, saved.bearer);
@@ -148,6 +151,7 @@ process.exitCode = await boot('development', {
   secrets,
   secretSlots: new FileSecrets('slots'),
   slackFetch: slack.fetch,
+  slackPictureFixture: slack.picture,
   slackSocket: createLiveSocket(slack.fetch, slack.wire),
   slackValidator: createSlackValidator({
     fetch: slack.fetch,

@@ -1,5 +1,6 @@
 import {
   previewContentChange,
+  previewEmojiChange,
   previewItemPurge,
   readViewReadFence,
   trackPreviewContentChanges,
@@ -604,4 +605,41 @@ test('paired bodies only notify for uncovered former or current conversation row
     db.run(sql`DELETE FROM source_message_bodies`);
   });
   expect(notices()).toHaveLength(2);
+});
+
+test('proof loss reaches an already-open preview even while Browse is settling', () => {
+  referenceFixture(db);
+  trackPreviewContentChanges(db, viewIds, previewItemCoverage);
+  const after = db.changeLog.head();
+  db.transaction((tx) =>
+    tx.recordChange({
+      kind: previewEmojiChange,
+      subjectKind: 'preview-content',
+      subjectId: 'preview-content',
+      viewHints: ['local-all'],
+      data: {},
+    }),
+  );
+  const stalled = new LiveProviders([
+    { ...attentionLive, ready: () => false, reconciling: () => true },
+  ]);
+  const result = db.readCommitted((scope) => {
+    const { databaseId } = readViewReadFence(scope);
+    return renderBatch(
+      scope,
+      stalled,
+      new Set(['local-all']),
+      { databaseId, position: after },
+      false,
+      100,
+      () => {},
+    );
+  });
+  expect(result.head).toBe(after);
+  expect(result.frames).toBe(1);
+  expect(JSON.parse(result.data.trim().slice(6))).toEqual({
+    type: 'preview-content-invalidated',
+    position: after + 1,
+    emojiOnly: true,
+  });
 });

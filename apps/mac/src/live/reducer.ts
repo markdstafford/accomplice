@@ -39,6 +39,7 @@ export interface ViewState {
   readonly withdrawnAt: ReadonlyMap<string, number>;
   readonly previewPurges?: ReadonlyMap<string, number>;
   readonly previewContentAt?: number;
+  readonly previewEmojiAt?: number;
   readonly previewResetAt?: number;
   readonly previewHeld?: boolean;
   readonly ordinaryPosition: number;
@@ -225,6 +226,10 @@ export function applyViewEvent(
 ): ViewState {
   switch (event.type) {
     case 'preview-content-invalidated':
+      if (event.emojiOnly)
+        return event.position <= (state.previewEmojiAt ?? -1)
+          ? state
+          : { ...state, previewEmojiAt: event.position };
       return event.position <= (state.previewContentAt ?? -1)
         ? state
         : {

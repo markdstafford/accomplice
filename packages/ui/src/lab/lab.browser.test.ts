@@ -321,6 +321,45 @@ test.each([
         ),
       ).toEqual(['light', 'dark']);
 
+      for (const label of [
+        ':rehearsed:',
+        ':waving:',
+        ':queued:',
+        ':banner:',
+        ':tower:',
+      ]) {
+        const slots = lab.locator(
+          '[data-emoji-shortcode="' + label + '"][data-box]',
+        );
+        await slots.first().waitFor();
+        expect(
+          await slots.evaluateAll((elements) =>
+            elements.every((node) => {
+              const box = node.getBoundingClientRect();
+              return box.width === 16 && box.height === 16;
+            }),
+          ),
+        ).toBe(true);
+      }
+      expect(
+        await lab
+          .locator('[data-emoji-shortcode=":absent:"][data-box]')
+          .count(),
+      ).toBe(0);
+      const wave = lab.locator('[data-emoji-shortcode=":waving:"]').first();
+      const variant = () =>
+        wave
+          .locator('img')
+          .evaluateAll((images) =>
+            images
+              .filter((node) => getComputedStyle(node).display !== 'none')
+              .map((node) => node.getAttribute('data-emoji-motion')),
+          );
+      await expect.poll(variant).toEqual(['animated']);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await expect.poll(variant).toEqual(['still']);
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await expect.poll(variant).toEqual(['animated']);
       expect(
         requests.every(
           (request) =>

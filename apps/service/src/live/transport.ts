@@ -27,6 +27,7 @@ import {
   type PrepareViewRead,
   type RestViewRead,
 } from './providers.js';
+import type { PreviewEmojiInput } from '@accomplice/contract';
 import { RestBody } from './rest-body.js';
 import {
   encodeEvent,
@@ -294,11 +295,23 @@ export class LiveTransport {
     return this.#boundedRead(prepare, reply, viewId, itemId);
   }
 
+  async previewEmoji(
+    viewId: string,
+    itemId: string,
+    input: PreviewEmojiInput,
+    reply: FastifyReply,
+  ) {
+    const prepare = this.providers.prepareRest();
+    if (!prepare) throw new PublicationUnavailable();
+    return this.#boundedRead(prepare, reply, viewId, itemId, input);
+  }
+
   async #boundedRead(
     prepare: PrepareViewRead,
     reply: FastifyReply,
     viewId?: string,
     previewId?: string,
+    emoji?: PreviewEmojiInput,
   ): Promise<void> {
     if (this.#closed || this.#preparing.size >= maxPreparing)
       throw new PublicationUnavailable();
@@ -316,8 +329,9 @@ export class LiveTransport {
     const started = this.elapsedNow();
     const optionalExpired = () =>
       this.elapsedNow() >= started + previewOptionalMs;
-    const route =
-      previewId !== undefined
+    const route = emoji
+      ? 'preview_emoji'
+      : previewId !== undefined
         ? 'preview'
         : viewId === undefined
           ? 'directory'
@@ -529,6 +543,8 @@ export class LiveTransport {
                     catchingUp,
                     previewId,
                     optionalExpired,
+                    undefined,
+                    emoji,
                   );
                 }
                 scope = db;
@@ -567,6 +583,7 @@ export class LiveTransport {
             await yieldTurn();
             submissionMs = await acquire(() => {
               const { finish } = measure();
+              let chunks: readonly Buffer[] | undefined;
               this.reader.readCommitted((db) => {
                 ready(
                   db,
@@ -574,6 +591,7 @@ export class LiveTransport {
                     catchingUp !== importInProgress(db),
                   finish,
                 );
+                if (plan!.finalize) chunks = plan!.finalize(db, data);
               });
               if (plan!.expired()) throw new ViewReadInvalidated();
               checkOpen();
@@ -600,7 +618,10 @@ export class LiveTransport {
                 'application/json; charset=utf-8',
                 plan!.status?.(),
               );
-              raw.end(data);
+              if (chunks) {
+                for (const chunk of chunks.slice(0, -1)) raw.write(chunk);
+                raw.end(chunks.at(-1));
+              } else raw.end(data);
               // Submission is irrevocable. Record a native overrun, but
               // never attempt to replace an admitted response.
               return finish();

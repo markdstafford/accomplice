@@ -48,3 +48,30 @@ Hands-on run 2026-11-29 (db4838e):
 If Slack will not grant user search or Socket Mode, flag the missing capability before
 claiming support; do not substitute bot privileges. Synthetic and build checks are not a
 manifest import or native transport proof.
+
+## Optional custom emoji pictures (#216)
+
+**Existing connection:** Under **OAuth & Permissions → User Token Scopes**, add
+`emoji:read` to the same Accomplice Slack app, not to bot scopes. Reinstall to the same
+workspace, after admin approval if Slack requests it. Keep both saved tokens and choose
+**Settings → Sources → Slack → Recheck**, or restart. Slack documents that added scopes
+require installation and may add permission to the same token; it does not promise that
+the saved token survives. If Slack rejects it, use **Replace credentials** for the same
+identity. If the old token still works but has no grant, use **Disconnect → Reconnect**
+with the replacement user token and the original app token. Do not intentionally revoke
+either. If permission is blocked, leave it off: it is not needed for messages.
+
+**New connection:** **Copy manifest** requests the optional `emoji:read` user grant.
+It can be removed before installation; if granted later, follow the same reinstall flow.
+**Check and save** records observed grants. Both tokens are still required for the
+connection, and neither should be issued or replaced solely for picture downloads.
+
+**First-run check:** Wait for an `emoji-pass` log entry (stage `slack-emoji`, local service
+log). Reopen a known non-shared channel or a proved home-workspace DM with a selected custom
+emoji. `usableList:false` means no complete list has been saved. A successful list with zero
+`matchedAnchors` means no qualifying known use matched it. `refusedPictureHost` counts
+catalog names that resolved outside the allowlist. The two accepted static origins are
+inferred, not an exhaustive Slack guarantee; don't expand the allowlist or follow redirects
+to fix a count. `capacityStop` means the source hit the local storage ceiling; cleanup and
+another daily pass can reconsider it. Report outcomes and counts only, never app tokens,
+addresses, messages, or pictures. No live Slack validation is part of agent verification.

@@ -1,5 +1,6 @@
 import type {
   ItemRef,
+  PreviewEmojiInput,
   StreamEvent,
   ViewRow,
   ViewGroup,
@@ -46,6 +47,7 @@ export interface RestViewRead {
   expired(): boolean;
   status?(): 200 | 404;
   readonly preview?: PreviewReadSample;
+  finalize?(db: ReadDatabase, data: Buffer): readonly Buffer[];
 }
 
 export type PrepareViewRead = (
@@ -56,6 +58,8 @@ export type PrepareViewRead = (
   catchingUp: boolean,
   previewId?: string,
   optionalExpired?: () => boolean,
+  report?: undefined,
+  emoji?: PreviewEmojiInput,
 ) => RestViewRead;
 
 export interface ViewProjection {

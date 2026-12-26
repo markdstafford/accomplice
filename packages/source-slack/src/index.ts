@@ -11,6 +11,10 @@ export * from './live/event.js';
 export * from './live/intake.js';
 export * from './live/socket.js';
 
+export { downloadEmoji } from './emoji-download.js';
+export { checkEmojiImage } from './emoji-image.js';
+export { SlackEmojiJob, type EmojiPass } from './emoji-job.js';
+export { emojiPlaces, sameWorkspaceDm } from './emoji-ownership.js';
 export { SlackDirectory, type VipReader } from './directory.js';
 
 export { SlackReconciliation } from './catch-up/reconciliation.js';

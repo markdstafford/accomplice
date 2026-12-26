@@ -10,14 +10,21 @@ import { Tooltip } from './overlays.tsx';
 export function MarkdownBody({
   children,
   inline = false,
+  messageSelection,
 }: {
   children: ReactNode;
   inline?: boolean;
+  messageSelection?: string | undefined;
 }) {
   return inline ? (
     <span className="ac-ui-markdown-inline">{children}</span>
   ) : (
-    <div className="ac-ui-markdown-body">{children}</div>
+    <div
+      className="ac-ui-markdown-body"
+      data-message-selection={messageSelection}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -52,6 +59,54 @@ export function MarkdownEmoji({
       data-kind={shortcode ? 'shortcode' : 'standard'}
     >
       {children}
+    </span>
+  );
+}
+
+export type EmojiSlot =
+  | { status: 'pending' | 'text' }
+  | {
+      status: 'ready';
+      original: string;
+      still?: string;
+    };
+export function MarkdownEmojiPicture({
+  shortcode,
+  slot,
+}: {
+  shortcode: string;
+  slot: EmojiSlot;
+}) {
+  const box = slot.status !== 'text';
+  return (
+    <span
+      className="ac-ui-emoji-picture"
+      data-box={box || undefined}
+      data-emoji-shortcode={shortcode}
+      role={slot.status === 'pending' ? 'img' : undefined}
+      aria-label={slot.status === 'pending' ? shortcode : undefined}
+    >
+      <span className="ac-ui-emoji-copy" aria-hidden={box || undefined}>
+        {shortcode}
+      </span>
+      {slot.status === 'ready' && (
+        <>
+          <img
+            alt={shortcode}
+            src={slot.original}
+            draggable={false}
+            data-emoji-motion={slot.still ? 'animated' : undefined}
+          />
+          {slot.still && (
+            <img
+              alt={shortcode}
+              src={slot.still}
+              draggable={false}
+              data-emoji-motion="still"
+            />
+          )}
+        </>
+      )}
     </span>
   );
 }

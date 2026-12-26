@@ -17,6 +17,7 @@ import {
   writeSlackConnection,
   writeSourceHealth,
   writeValidationTime,
+  writeObservedSlackScopes,
   type SourceRecord,
 } from '@accomplice/sources';
 import {
@@ -76,6 +77,10 @@ export class SourceWriter {
       restart: boolean,
     ) => void,
     private readonly reconciliation?: SlackReconciliation,
+    private readonly emoji?: (
+      tx: DatabaseTransaction,
+      trigger: 'connected' | 'disconnected' | 'verified' | 'recheck',
+    ) => void,
   ) {}
 
   #version(db: ReadDatabase, record: SourceRecord): PairVersion {
@@ -146,7 +151,8 @@ export class SourceWriter {
 
   commit({ action, now, effect }: SourceWrite): ContractReply {
     const route = routeFor(effect);
-    const commit = (tx: DatabaseTransaction) => this.#apply(tx, effect, now);
+    const commit = (tx: DatabaseTransaction) =>
+      this.#apply(tx, effect, now, !!action);
     if (!action) {
       if (effect.kind !== 'check') throw new Error('Missing source action');
       return this.database.transaction(commit);
@@ -169,6 +175,7 @@ export class SourceWriter {
     tx: DatabaseTransaction,
     effect: SourceEffect,
     now: number,
+    manual: boolean,
   ): ContractReply {
     const record = readSlackSource(tx.db);
     const result = () => ({
@@ -239,6 +246,7 @@ export class SourceWriter {
       this.liveChanged?.(tx, readSlackSource(tx.db)!, 'connected');
       this.enableHistory?.(tx, readSlackSource(tx.db)!);
       this.bindingChange?.(tx, true, true);
+      this.emoji?.(tx, 'connected');
       return {
         status: 200,
         body: { outcome: 'connected', source: this.#state(tx.db, now)?.source },
@@ -264,6 +272,7 @@ export class SourceWriter {
         );
         this.liveChanged?.(tx, readSlackSource(tx.db)!, 'disconnected');
         this.bindingChange?.(tx, false, false);
+        this.emoji?.(tx, 'disconnected');
       }
       return { status: 204 };
     }
@@ -296,6 +305,14 @@ export class SourceWriter {
         checkedHealth(record.health, effect.check),
         now,
       );
+      if (effect.check.outcome === 'verified') {
+        writeObservedSlackScopes(
+          tx,
+          record,
+          effect.check.identity.grantedScopes,
+        );
+        this.emoji?.(tx, manual ? 'recheck' : 'verified');
+      }
       this.liveChanged?.(tx, readSlackSource(tx.db)!, 'check');
       if (effect.check.outcome === 'verified') {
         this.enableHistory?.(tx, readSlackSource(tx.db)!);

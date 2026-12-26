@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'vitest';
 import { createSlackValidator } from './validation.js';
-import { requiredUserScopes, setup } from './manifest.js';
+import { requiredUserScopes, requestedUserScopes, setup } from './manifest.js';
 import { fakeSlack, pair } from '../test/fake-slack/index.js';
 
 const slack = () => {
@@ -20,7 +20,7 @@ test('ships the exact manifest and one explanation for each grant', () => {
   expect(guide.manifest).toContain('token_rotation_enabled: false');
   expect(guide.manifest).not.toContain('    bot:');
   expect(guide.scopeExplanations.map(({ scope }) => scope)).toEqual(
-    requiredUserScopes,
+    requestedUserScopes,
   );
   expect(requiredUserScopes).toContain('search:read');
 });
@@ -146,4 +146,20 @@ test('keeps the network check bounded and cancels the active transport', async (
     outcome: 'check-deferred',
   });
   expect(canceled).toBe(true);
+});
+
+test('an observed emoji grant is preserved but omitting it still verifies', async () => {
+  const f = slack();
+  f.state.scopes = requestedUserScopes.join(',');
+  const granted = await f.validate(pair, { signal });
+  expect(granted).toMatchObject({
+    outcome: 'verified',
+    identity: { grantedScopes: requestedUserScopes },
+  });
+  f.state.scopes = requiredUserScopes.join(',');
+  expect(await f.validate(pair, { signal })).toMatchObject({
+    outcome: 'verified',
+    identity: { grantedScopes: requiredUserScopes },
+  });
+  expect(requiredUserScopes).not.toContain('emoji:read');
 });

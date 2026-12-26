@@ -16,6 +16,7 @@ import {
 import {
   logRequiresResnapshot,
   previewContentChange,
+  previewEmojiChange,
   previewWordingChange,
   previewItemPurge,
   readLogHead,
@@ -186,13 +187,16 @@ export function renderBatch(
       throw new UnsafeProjection();
     // This notice conveys no row data and can purge the preview before the
     // list is ready. Keep the server checkpoint at the last caught-up frame.
-    let contentPrefix = '';
-    let soft = true;
+    const contentPrefix: string[] = [];
+    let urgent = '';
     if (builtIn) {
+      let soft = true;
       let latest: number | undefined;
+      let emojiAt: number | undefined;
       for (let i = rows.length - 1; i >= 0; i--) {
         check();
         const change = rows[i]!;
+        if (change.kind === previewEmojiChange) emojiAt ??= change.position;
         if (
           change.kind === previewContentChange ||
           change.kind === previewWordingChange
@@ -204,8 +208,19 @@ export function renderBatch(
           }
         }
       }
-      if (latest !== undefined)
-        contentPrefix = encodeEvent(
+      if (emojiAt !== undefined && soft) {
+        urgent = encodeEvent(
+          {
+            type: 'preview-content-invalidated',
+            position: emojiAt,
+            emojiOnly: true,
+          },
+          true,
+        );
+        contentPrefix.push(urgent);
+      }
+      if (latest !== undefined) {
+        const wording = encodeEvent(
           {
             type: 'preview-content-invalidated',
             position: latest,
@@ -213,6 +228,9 @@ export function renderBatch(
           },
           true,
         );
+        if (!soft) urgent = wording;
+        contentPrefix.push(wording);
+      }
     }
 
     if (!providers.isReady(db, views)) {
@@ -229,8 +247,8 @@ export function renderBatch(
         throw new UnsafeProjection();
       return {
         head: after,
-        data: soft ? '' : contentPrefix,
-        frames: !soft && contentPrefix ? 1 : 0,
+        data: urgent,
+        frames: urgent ? 1 : 0,
       };
     }
     const logged: { ref: ItemRef; position: number }[] = [];
@@ -270,8 +288,11 @@ export function renderBatch(
 
     if (builtIn) scope.prepareRows(rows, views);
     const ordinary: string[] = [];
-    const prefix: string[] = contentPrefix ? [contentPrefix] : [];
-    let bytes = Buffer.byteLength(contentPrefix);
+    const prefix: string[] = [...contentPrefix];
+    let bytes = contentPrefix.reduce(
+      (size, frame) => size + Buffer.byteLength(frame),
+      0,
+    );
     const append = (event: StreamEvent, to: string[]) => {
       check();
       const data = encodeEvent(event, builtIn);
@@ -292,6 +313,7 @@ export function renderBatch(
       if (
         row.withdrawal ||
         row.kind === previewContentChange ||
+        row.kind === previewEmojiChange ||
         row.kind === previewWordingChange ||
         row.kind === previewItemPurge
       )
@@ -412,7 +434,7 @@ export function renderBatch(
     }
     if (
       !directory &&
-      prefix.length > (contentPrefix ? 1 : 0) &&
+      prefix.length > contentPrefix.length &&
       [...views].some((view) => providers.hasDirectory(view))
     )
       directory = providers.directory(db, check);

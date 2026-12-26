@@ -399,3 +399,76 @@ test('parses 240 mounted bodies once and measures unrelated and one-body commits
     { wall, commits },
   );
 });
+
+test('local emoji slots have exact wording, never split a permitted link, and leave code and generic images alone', () => {
+  const shortcode = ':shipit:';
+  const marker = '![:shipit:](accomplice://emoji/shipit-id)';
+  const source = reader(
+    [
+      '# Heading ' + marker,
+      '',
+      '- Item ' + marker,
+      '',
+      '| Picture | Text |',
+      '| --- | --- |',
+      '| ' + marker + ' | ready |',
+      '',
+      '[' + marker + '](https://example.test/release)',
+      '',
+      '`' + marker + '`',
+      '',
+      '![Generic](https://example.test/photo)',
+      '',
+      marker,
+    ].join('\n'),
+  );
+  const openExternal = vi.fn();
+  const renderState = (slot: import('@accomplice/ui').EmojiSlot) =>
+    render(
+      <ReadOnlyMarkdown
+        source={source}
+        openExternal={openExternal}
+        emoji={(id, label) =>
+          id === 'shipit-id' && label === shortcode ? slot : undefined
+        }
+      />,
+    );
+
+  renderState({ status: 'pending' });
+  const boxes = [
+    ...host.querySelectorAll<HTMLElement>('[data-emoji-shortcode]'),
+  ];
+  expect(boxes).toHaveLength(5);
+  expect(host.querySelectorAll('img')).toHaveLength(0);
+  for (const box of boxes) {
+    expect(box.getAttribute('aria-label')).toBe(shortcode);
+    expect(box.getAttribute('role')).toBe('img');
+    expect(box.textContent).toBe(shortcode);
+  }
+  const link = host.querySelector<HTMLAnchorElement>(
+    'a[href="https://example.test/release"]',
+  )!;
+  expect(link.getAttribute('aria-label')).toContain(shortcode);
+  act(() => link.click());
+  expect(openExternal).toHaveBeenCalledWith('https://example.test/release');
+
+  renderState({
+    status: 'ready',
+    original: 'blob:original',
+    still: 'blob:still',
+  });
+  expect(host.querySelectorAll('img[alt=":shipit:"]')).toHaveLength(10);
+  expect(host.querySelectorAll('[data-box]')).toHaveLength(5);
+  expect(host.querySelector('code')?.textContent).toContain('reference');
+  expect(
+    host.querySelector<HTMLAnchorElement>(
+      'a[href="https://example.test/release"]',
+    ),
+  ).toBe(link);
+
+  renderState({ status: 'text' });
+  expect(host.querySelectorAll('img,[data-box]')).toHaveLength(0);
+  expect(boxes.every((element) => element.textContent === shortcode)).toBe(
+    true,
+  );
+});

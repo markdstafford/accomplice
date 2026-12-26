@@ -56,10 +56,14 @@ import {
   liveBindingKey,
   SlackConnector,
   SlackDirectory,
+  SlackEmojiJob,
   SlackSession,
   backfillDays,
 } from '@accomplice/source-slack';
-import { workerSlackHistory } from './sources/history-transport.js';
+import {
+  workerSlackHistory,
+  workerPictureFixture,
+} from './sources/history-transport.js';
 import {
   CommonRecords,
   readSlackSource,
@@ -124,6 +128,7 @@ async function start({
   slackHistoryPort,
   slackLive,
   slackHistoryTestSpeed,
+  slackPictureFixture,
   syntheticParticipantDirectory: directoryFixture,
   conversationFixture,
   conversationFixtureClock: enableFixtureClock,
@@ -1073,6 +1078,15 @@ async function start({
           if (source) conversations.bindingChanged(tx, source.id);
         },
       );
+    const emoji =
+      session &&
+      new SlackEmojiJob(
+        session,
+        jobs,
+        composition === 'development' && slackHistoryPort && slackPictureFixture
+          ? workerPictureFixture(slackHistoryPort)
+          : undefined,
+      );
     const fixture =
       directoryFixture && composition === 'development'
         ? (
@@ -1125,6 +1139,9 @@ async function start({
         slackLive.overlap,
       );
     if (intake && history) {
+      intake.onSocketOpened = (tx, reconnect) => {
+        if (reconnect) emoji?.configure(tx, 'reconnect');
+      };
       intake.onPermissionLost = (tx, sourceId) => {
         invalidateProfile(tx);
         conversations.bindingChanged(tx, sourceId);
@@ -1174,6 +1191,7 @@ async function start({
         }),
       bindingChange,
       reconciliation || undefined,
+      (tx, trigger) => emoji?.configure(tx, trigger),
     );
     const profile = new ProfileWriter(
       db,

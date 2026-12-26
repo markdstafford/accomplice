@@ -301,3 +301,14 @@ The installed app's data is kept in `Accomplice-installed-…`. Installing again
   outside again. The Keychain helper stays byte for byte the same, as in a real update.
 - In these scripts, don't let `awk`, `sed` or `head` stop reading early. With `pipefail`, the
   command still writing fails, and so does the script.
+
+### Custom Slack emoji and rollback
+
+The committed local picture cache is part of the database and backs up with it, but its
+artwork is separate from retained message originals. An installed `go-back` restores the
+saved development installation; pictures added only to the installed copy do not follow
+it. `undo-update` restores the saved full copy. Reading always checks the restored
+connection, current grant, and occurrence proof. Rollback does not restore a token that
+Slack invalidated. Reuse both saved Slack tokens when possible; see the same-identity
+**Replace credentials** or **Disconnect → Reconnect** instructions in
+[Slack setup](slack-setup.md#optional-custom-emoji-pictures-216).

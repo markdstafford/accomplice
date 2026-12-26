@@ -711,11 +711,15 @@ own formatting within its timeline item. Plain fallbacks preserve line breaks.
   text, not controls.
 - Code and tables scroll in their own labeled, focusable regions when needed. Both keep
   their bordered sunken surfaces and use `--ui-markdown-block-max`; cells keep their column
-  headers. Images use wording and may
-  offer a link, never a fetched image.
-- Standard emoji use `--text-ui-emoji` (16px), independent of heading typography. Workspace
-  shortcode fallbacks inherit the surrounding text size in the same slot. Future artwork
-  can use the 16px token. Inline and block code do not use the emoji slot.
+  headers. Generic images use wording and may offer a link; they never load pixels.
+- Standard emoji use `--text-ui-emoji` (16px), independent of heading typography.
+  `MarkdownEmojiPicture` uses that same square token for verified custom emoji, aligned
+  to the text bottom. Its first layout is an empty box with the exact shortcode as
+  accessible text. Ready pictures use contain fitting; Reduce Motion displays only the
+  checked still variant. The exact shortcode remains the only copy wording. Fallback
+  returns to inherited prose size and the preview preserves the reading anchor. The lab
+  covers still, animated, pending, fallback, wide, and tall slots. Inline and fenced code
+  do not use the slot.
 - A disabled checkbox exposes task state without a Tab stop. Strike is visual on completed
   wording only, not on surrounding whitespace, the checkbox, or nested items. Authored
   strike remains semantic.

@@ -1089,6 +1089,27 @@ export function useItemActions({
           <LiveConversationTimeline
             key={selection}
             preview={current}
+            emojiView={live?.viewId}
+            emojiAllowed={
+              !!live?.marker &&
+              itemReadIsCurrent(
+                current.marker,
+                live.marker,
+                live.previewEmojiAt,
+              )
+            }
+            emojiCurrent={() => {
+              const access = key && readPreviewAccess?.(key);
+              return (
+                (!readPreviewAccess || !!access) &&
+                (!access ||
+                  itemReadIsCurrent(
+                    current.marker,
+                    access.marker,
+                    access.emojiAt,
+                  ))
+              );
+            }}
             timeline={timeline}
             session={session}
             conversationKey={key}

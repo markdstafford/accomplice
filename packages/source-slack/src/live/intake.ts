@@ -583,6 +583,8 @@ export class SlackIntake {
     if (!state.held)
       this.session.afterCommit(tx, { ...diagnostic, code: 'live-gap-opened' });
   }
+  onSocketOpened?: (tx: DatabaseTransaction, reconnect: boolean) => void;
+  #socketOpened = false;
   #open(
     tx: DatabaseTransaction,
     record: SourceRecord,
@@ -636,6 +638,10 @@ export class SlackIntake {
       tx.db.select().from(slackPendingEvents).where(pendingFor(record.id)).get()
     )
       this.#queueAccess(tx, next);
+    this.onSocketOpened?.(tx, this.#socketOpened);
+    this.session.database.afterCommit(tx, () => {
+      this.#socketOpened = true;
+    });
     return { kind: 'opened', connection: next.connectionGeneration };
   }
   execute(cmd: LiveCommand): LiveResult {

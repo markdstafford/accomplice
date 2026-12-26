@@ -1,6 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -19,6 +20,7 @@ import {
   MarkdownBlock,
   MarkdownBody,
   MarkdownEmoji,
+  MarkdownEmojiPicture,
   MarkdownHeading,
   MarkdownLink,
   MarkdownMention,
@@ -570,6 +572,52 @@ export function DesignLab({
   );
 }
 
+const emojiLabArtwork = [
+  'image/png:iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFElEQVR4nGPQLZj+nxjMMKqQvgoBpS3b7aJXz9IAAAAASUVORK5CYII=',
+  'image/gif:R0lGODlhAQABAIAAACaTaO6ZPyH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwAAAAAAQABAAACAkQBACH5BAAyAAAALAAAAAABAAEAAAICTAEAOw==',
+  'image/gif:R0lGODlhAQABAIAAACaTaO6ZPyH5BAAyAAAALAAAAAABAAEAAAICRAEAOw==',
+  'image/png:iVBORw0KGgoAAAANSUhEUgAAABoAAAAICAYAAADnVO9eAAAAF0lEQVR4nGPQLZj+nx6YYdSiUYuGr0UAmyPJgG4JU1MAAAAASUVORK5CYII=',
+  'image/png:iVBORw0KGgoAAAANSUhEUgAAAAgAAAAaCAYAAACKER0bAAAAGElEQVR4nGPQLZj+Hx9mGFUwqmBUAekKALEVyYAQKrZaAAAAAElFTkSuQmCC',
+];
+function EmojiLab() {
+  const [objects, setObjects] = useState<string[]>([]);
+  useEffect(() => {
+    const next = emojiLabArtwork.map((item) => {
+      const [type, bytes] = item.split(':');
+      return URL.createObjectURL(
+        new Blob(
+          [Uint8Array.from(atob(bytes!), (value) => value.charCodeAt(0))],
+          { type: type! },
+        ),
+      );
+    });
+    setObjects(next);
+    return () => next.forEach(URL.revokeObjectURL);
+  }, []);
+  const slot = (index: number, still?: number) => {
+    const original = objects[index];
+    return original
+      ? {
+          status: 'ready' as const,
+          original,
+          ...(still !== undefined && { still: objects[still]! }),
+        }
+      : { status: 'pending' as const };
+  };
+  return (
+    <p>
+      Still <MarkdownEmojiPicture shortcode=":rehearsed:" slot={slot(0)} />{' '}
+      Animated <MarkdownEmojiPicture shortcode=":waving:" slot={slot(1, 2)} />{' '}
+      Pending{' '}
+      <MarkdownEmojiPicture shortcode=":queued:" slot={{ status: 'pending' }} />{' '}
+      Fallback{' '}
+      <MarkdownEmojiPicture shortcode=":absent:" slot={{ status: 'text' }} />{' '}
+      Wide <MarkdownEmojiPicture shortcode=":banner:" slot={slot(3)} /> Tall{' '}
+      <MarkdownEmojiPicture shortcode=":tower:" slot={slot(4)} />
+    </p>
+  );
+}
+
 function MarkdownSpecimen({ scheme }: { scheme: Scheme }) {
   return (
     <PreviewPane aria-label={`Read-only Markdown specimen (${scheme})`}>
@@ -582,6 +630,7 @@ function MarkdownSpecimen({ scheme }: { scheme: Scheme }) {
             <MarkdownEmoji>🎉</MarkdownEmoji>{' '}
             <MarkdownEmoji shortcode>:party_parrot:</MarkdownEmoji>
           </p>
+          <EmojiLab />
           <blockquote>
             Keep the <code>dry-run</code> flag enabled.
             <br />

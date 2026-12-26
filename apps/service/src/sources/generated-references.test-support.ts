@@ -30,6 +30,7 @@ export function generatedReferenceFixture(
     jobs: Jobs,
   ) => GeneratedOptions['generate'],
   askModel?: AttentionOptions['generate'],
+  options?: Pick<GeneratedOptions, 'modelConfigured' | 'selectRoute'>,
 ) {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(10_000);
@@ -78,6 +79,7 @@ export function generatedReferenceFixture(
         !askModel && task === 'conversation-summary',
       referencePermission,
       generate: compose(db, jobs),
+      ...options,
     },
   );
   const attention =
@@ -250,7 +252,9 @@ export function generatedReferenceFixture(
     turn: () => vi.advanceTimersByTimeAsync(40),
     async stop() {
       const stopping = jobs.stop();
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(
+        jobs.tuning.drainMs + jobs.tuning.abortGraceMs,
+      );
       await stopping;
       db.close();
       vi.useRealTimers();

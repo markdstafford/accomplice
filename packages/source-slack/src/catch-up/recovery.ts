@@ -30,8 +30,8 @@ import { anchorMappedObservation } from '../map/identities.js';
 import { reserveObservation } from '../pacing.js';
 import {
   positiveSlackRead,
-  type SlackPage,
-  type SlackReadRequest,
+  type ContentPage,
+  type ContentReadRequest,
 } from '../read.js';
 import {
   transientSlackDelayMs,
@@ -751,7 +751,7 @@ export class SlackRecovery {
       else this.#schedule(tx, step, true);
     });
   }
-  #request(run: Run, step: Step): SlackReadRequest {
+  #request(run: Run, step: Step): ContentReadRequest {
     if (step.kind === 'search') {
       // Broad whole-date query; exact UTC decimal time and place visibility are checked locally.
       const date = (t: number) =>
@@ -918,7 +918,7 @@ export class SlackRecovery {
     run: Run,
     step: Step,
     binding: SlackBinding,
-    page: SlackPage,
+    page: ContentPage,
     sequence: number,
     candidates: boolean,
   ) {

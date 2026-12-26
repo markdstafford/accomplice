@@ -245,6 +245,7 @@ export function TriagePanel({
           role="region"
           aria-label={messagesLabel}
           className="ac-ui-preview-pane"
+          data-preview-scrollport=""
         >
           {children}
         </div>

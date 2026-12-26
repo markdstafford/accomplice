@@ -1,5 +1,10 @@
 import { sql } from 'drizzle-orm';
 import type { ApplicationDatabase } from './database.js';
+import {
+  finishEmojiProof,
+  previewEmojiChange,
+  trackEmojiProof,
+} from './preview-emoji-changes.js';
 import type { ChangeRow } from './change-log.js';
 
 export const previewContentChange = 'preview-content-invalidated';
@@ -95,10 +100,13 @@ export function trackPreviewContentChanges(
   directNamePublication = false,
 ) {
   database.changeLog.registerKind(previewContentChange, {});
+  database.changeLog.registerKind(previewEmojiChange, {});
   if (directNamePublication)
     database.changeLog.registerKind(previewWordingChange, {});
   database.changeLog.registerKind(previewItemPurge, { coveredAt: 'id' });
-  database.transaction(({ db }) => {
+  database.transaction((tx) => {
+    const { db } = tx;
+    trackEmojiProof(tx);
     db.run(
       sql`CREATE TEMP TABLE preview_content_changed (
         message_id TEXT PRIMARY KEY NOT NULL, former_item TEXT, hard INTEGER NOT NULL
@@ -210,12 +218,14 @@ export function trackPreviewContentChanges(
     const db = tx.db;
     if (db.get(sql`SELECT 1 FROM temp.preview_content_added LIMIT 1`))
       db.run(sql`DELETE FROM temp.preview_content_added`);
-    if (!db.get(sql`SELECT 1 FROM temp.preview_content_changed LIMIT 1`))
-      return;
+    const emojiLost = finishEmojiProof(tx);
     let notify = !!db.get(
       sql`SELECT 1 FROM temp.preview_content_changed WHERE message_id = ''`,
     );
-    if (!notify) {
+    if (
+      !notify &&
+      db.get(sql`SELECT 1 FROM temp.preview_content_changed LIMIT 1`)
+    ) {
       const coverage = new Map<string, number>();
       for (const change of entries)
         for (const itemId of itemCoverage(change))
@@ -272,6 +282,18 @@ export function trackPreviewContentChanges(
     if (notify && !entries.some((entry) => entry.kind === previewContentChange))
       tx.recordChange({
         kind: previewContentChange,
+        subjectId: 'preview-content',
+        subjectKind: 'preview-content',
+        viewHints: [...builtInViews],
+        data: {},
+      });
+    if (
+      emojiLost &&
+      !notify &&
+      !entries.some((entry) => entry.kind === previewContentChange)
+    )
+      tx.recordChange({
+        kind: previewEmojiChange,
         subjectId: 'preview-content',
         subjectKind: 'preview-content',
         viewHints: [...builtInViews],

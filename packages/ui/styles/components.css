@@ -947,3 +947,43 @@ button.ac-ui-markdown-mention {
 .ac-ui-markdown-task-done {
   text-decoration: line-through;
 }
+
+.ac-ui-emoji-picture[data-box] {
+  display: inline-block;
+  position: relative;
+  inline-size: var(--text-ui-emoji);
+  block-size: var(--text-ui-emoji);
+  vertical-align: text-bottom;
+}
+.ac-ui-emoji-picture[data-box] .ac-ui-emoji-copy {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+.ac-ui-emoji-picture img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+.ac-ui-emoji-picture [data-emoji-motion='still'],
+[data-reduced-motion='true']
+  .ac-ui-emoji-picture
+  [data-emoji-motion='animated'] {
+  display: none;
+}
+[data-reduced-motion='true'] .ac-ui-emoji-picture [data-emoji-motion='still'] {
+  display: block;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ac-ui-emoji-picture [data-emoji-motion='animated'] {
+    display: none;
+  }
+  .ac-ui-emoji-picture [data-emoji-motion='still'] {
+    display: block;
+  }
+}

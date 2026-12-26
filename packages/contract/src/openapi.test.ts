@@ -156,7 +156,8 @@ test('every released and development mutation declares the retry contract', () =
   const current = projectOpenApi('full');
   for (const methods of Object.values(current.paths)) {
     for (const [method, route] of Object.entries(methods)) {
-      if (method === 'get') continue;
+      if (method === 'get' || route.operationId === 'readPreviewEmoji')
+        continue;
       expect(route['x-action']).toBe('receipt');
       expect(route.parameters).toContainEqual(
         expect.objectContaining({
@@ -168,6 +169,23 @@ test('every released and development mutation declares the retry contract', () =
       expect(route.responses['409']).toBeDefined();
     }
   }
+});
+
+test('the bounded emoji POST is an authenticated read, not a mutation receipt', () => {
+  const document = projectOpenApi('released');
+  const path = document.paths['/v1/items/{id}/preview/emoji']!.post!;
+  expect(path['x-action']).toBe('none');
+  expect(path.parameters).not.toContainEqual(
+    expect.objectContaining({ name: 'idempotency-key' }),
+  );
+  for (const status of ['200', '400', '401', '404', '413', '500', '503'])
+    expect(path.responses[status]).toBeDefined();
+  expect(
+    document.components.schemas.readPreviewEmoji_body?.properties?.entries,
+  ).toMatchObject({
+    minItems: 1,
+    maxItems: 8,
+  });
 });
 
 test('Slack operations are additive and never project credential fields in replies', () => {

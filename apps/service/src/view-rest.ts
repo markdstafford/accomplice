@@ -1,3 +1,9 @@
+import { sql } from 'drizzle-orm';
+import {
+  emojiCandidates,
+  previewArtwork,
+  releasePreviewEmoji,
+} from './preview-emoji.js';
 import { chunks } from './display-names.js';
 import type { Lead } from './conversation-presentation.js';
 import {
@@ -19,6 +25,7 @@ import {
   type ItemRef as WireRef,
   type ViewDefinition,
   type PreviewPlace,
+  type PreviewEmojiInput,
 } from '@accomplice/contract';
 import type { ReadDatabase } from '@accomplice/store';
 import {
@@ -33,6 +40,7 @@ import {
   resolveBrowseCohorts,
   type BrowseReconstruction,
   type BrowseCohorts,
+  type ConversationBinding,
 } from '@accomplice/conversations';
 import { readStoredViewProperty, type ItemRef } from '@accomplice/properties';
 import {
@@ -476,6 +484,7 @@ function* encodePreview(
   corrections: BrowseCohorts,
   optionalExpired: () => boolean,
   stats: PreviewReadSample,
+  final: (check: RestViewRead['finalize']) => void,
 ): Generator<void, 200 | 404> {
   const saved = savedView(db(), viewId, viewOwner);
   const reader = ports.binding;
@@ -645,14 +654,29 @@ function* encodePreview(
     );
   }
   body.append('],"messages":[');
-  const workspace = optionalExpired()
+  const identity = optionalExpired()
     ? undefined
-    : readSlackSource(db())?.identity.workspaceId;
+    : readSlackSource(db())?.identity;
+  const workspace = identity?.workspaceId;
+  const artwork = identity?.grantedScopes.includes('emoji:read')
+    ? previewArtwork(db, binding)
+    : undefined;
+  if (artwork)
+    final((snapshot, data) => {
+      const approved = artwork.final(snapshot);
+      return approved.length
+        ? [
+            data.subarray(0, -1),
+            Buffer.from(',"emoji":' + JSON.stringify(approved) + '}'),
+          ]
+        : [data];
+    });
   yield;
   const resolver = referenceResolution(db, binding, workspace, {
     lookup: () => stats.referenceBatches++,
     queried: () => stats.referenceSql++,
     names: presenter.names,
+    ...(artwork && { artwork }),
     preview: { queried: () => stats.containingPlaceSql++ },
   });
   const places = new Map<string, PreviewPlace>();
@@ -721,6 +745,83 @@ function* encodePreview(
   return 200;
 }
 
+function* prepareEmojiReply(
+  db: () => ReadDatabase,
+  body: RestBody,
+  binding: ConversationBinding | undefined,
+  viewId: string,
+  id: string,
+  corrections: BrowseCohorts,
+  input: PreviewEmojiInput,
+  final: (check: RestViewRead['finalize']) => void,
+): Generator<void, 200 | 404> {
+  const notFound = function* () {
+    yield* encodeJson(body, errorReply('not_found').body);
+    return 404 as const;
+  };
+  if (!binding || !validRow.test(id) || !savedView(db(), viewId, viewOwner))
+    return yield* notFound();
+  const address = id.slice(2);
+  let restored: Set<string> | undefined;
+  for (const replacements of corrections.values())
+    for (const replacement of replacements) {
+      if (replacement.address === address) {
+        restored = new Set();
+        for (const member of replacement.members) {
+          restored.add(member);
+          yield;
+        }
+      }
+      yield;
+    }
+  if (!restored) {
+    if (
+      corrections.has(address) ||
+      !conversationViewHasRow(db(), binding, address)
+    )
+      return yield* notFound();
+    let after = -1;
+    for (;;) {
+      const page = conversationViewCandidatePage(db(), binding, address, after);
+      yield;
+      if (page.some((entry) => entry.id !== null)) break;
+      if (page.length < 32) return yield* notFound();
+      after = page.at(-1)!.ordinal;
+    }
+  }
+  const ids = [...new Set(input.entries.map((entry) => entry.messageId))];
+  const allowed =
+    restored ??
+    new Set(
+      db()
+        .all<{ id: string }>(
+          sql`
+    SELECT member.message_id AS id FROM json_each(${JSON.stringify(ids)}) AS id
+    CROSS JOIN conversation_projected_members AS member ON member.message_id = id.value
+      AND member.viewer = ${binding.viewer} AND member.address = ${address}
+  `,
+        )
+        .map(({ id }) => id),
+    );
+  yield;
+  const parsed = new Map<string, ReturnType<typeof parseDisplayBody>>();
+  for (const message of ids) {
+    if (!allowed.has(message)) continue;
+    const pair = previewMessageInput(db(), binding, message);
+    if (pair)
+      parsed.set(message, parseDisplayBody(pair.markdown, pair.clipped, true));
+    yield;
+  }
+  const candidates = emojiCandidates(input, parsed);
+  body.append('{"pictures":[]}');
+  final((snapshot) => [
+    Buffer.from(
+      JSON.stringify(releasePreviewEmoji(snapshot, binding, candidates)),
+    ),
+  ]);
+  return 200;
+}
+
 export function prepareConversationRead(
   db: () => ReadDatabase,
   body: RestBody,
@@ -730,9 +831,14 @@ export function prepareConversationRead(
   previewId?: string,
   optionalExpired: () => boolean = () => false,
   report?: (sample: BrowseReconstruction) => void,
+  emoji?: PreviewEmojiInput,
 ): RestViewRead {
   const now = Date.now();
   let status: 200 | 404 = 200;
+  let finalize: RestViewRead['finalize'];
+  const final = (check: RestViewRead['finalize']) => {
+    finalize = check;
+  };
   const preview: PreviewReadSample | undefined =
     previewId === undefined
       ? undefined
@@ -758,6 +864,19 @@ export function prepareConversationRead(
         )
       : new Map();
     if (previewId !== undefined) {
+      if (emoji) {
+        status = yield* prepareEmojiReply(
+          db,
+          body,
+          ports.binding,
+          selected!,
+          previewId,
+          corrections,
+          emoji,
+          final,
+        );
+        return;
+      }
       status = yield* encodePreview(
         db,
         body,
@@ -768,6 +887,7 @@ export function prepareConversationRead(
         corrections,
         optionalExpired,
         preview!,
+        final,
       );
       return;
     }
@@ -1000,6 +1120,10 @@ export function prepareConversationRead(
   return {
     steps: steps(),
     ...(preview && { preview }),
+    ...(previewId !== undefined && {
+      finalize: (db: ReadDatabase, data: Buffer) =>
+        finalize?.(db, data) ?? [data],
+    }),
     status: () => status,
     expired: () => dateChanged?.(Date.now()) ?? false,
   };

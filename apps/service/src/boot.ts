@@ -75,6 +75,7 @@ import {
 import manifest from '../package.json' with { type: 'json' };
 
 interface BootDependencies {
+  slackPictureFixture?: import('./sources/history-transport.js').PictureFixture;
   accountHome?: string;
   slackValidator?: SlackValidator;
   slackFetch?: typeof fetch;
@@ -380,6 +381,7 @@ export async function boot(
           },
           rebuildFixture?.trace,
           injected.installed,
+          injected.slackPictureFixture,
         );
         const outcome = await Promise.race([
           worker.ready.then((failure) => ({ failure })),

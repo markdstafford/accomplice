@@ -310,3 +310,16 @@ test('cosmetic wording invalidation keeps the current list and document until th
   expect(newer.previewResetAt).toBe(3);
   expect(commitViewBatch(newer, caughtUp(4)).previewHeld).toBe(false);
 });
+
+test('artwork proof loss does not purge the readable document or change the ordinary refresh stamp', () => {
+  const initial = installViewSnapshot(snapshot([row('a', 1)], 'local-all'));
+  const loss = applyViewEvent(initial, {
+    type: 'preview-content-invalidated',
+    position: 2,
+    emojiOnly: true,
+  });
+  expect(loss.previewEmojiAt).toBe(2);
+  expect(loss.previewContentAt).toBeUndefined();
+  expect(loss.previewHeld).toBeUndefined();
+  expect(loss.committed).toBe(initial.committed);
+});

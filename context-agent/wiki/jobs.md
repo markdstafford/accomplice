@@ -162,6 +162,7 @@ Registration parity alone is not execution coverage for the import matrix.
 | `slack.receipt-expiry` | Maintenance deadline and trustworthy time; clock/startup or prune continuation. |
 | `slack.catch-up` | Session, scan-to time, staged-run drain and method floor; readiness, drain commit, clock or checkpoint continuation. |
 | `slack.reconcile` | One clock/ledger key and one background pump key per read method and source. Shared method waits and binding-local dispatch floors remain durable. |
+| `slack.emoji` | Current grant and binding, daily or discovery deadline and the saved emoji rate floor; verified grant, Recheck, reconnect, due startup or next page. |
 | `participants.seed` | Missing seed; startup/seed and continuation. |
 | `participants.refresh` | Dirty participant evidence; record/projector change and continuation. |
 | `participants.importance` | Dirty scoring inputs; participant, behavior or relationship change. |

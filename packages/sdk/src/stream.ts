@@ -103,10 +103,12 @@ class ApplicationError extends Error {
 const watchdogMs = 45_000;
 const maxDecodedFrame = 4 * 1024 * 1024;
 
+// Yields one event at a time, except that neighboring removals from one read
+// come together so the consumer can hide them all before anything redraws.
 async function* frames(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   signal: AbortSignal,
-) {
+): AsyncGenerator<readonly StreamEvent[], never, void> {
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let parts: string[] = [];
   let data: string[] = [];
@@ -130,37 +132,50 @@ async function* frames(
     if (!decoded) continue;
     if (skipLf && decoded.startsWith('\n')) decoded = decoded.slice(1);
     skipLf = false;
+    let removals: StreamEvent[] = [];
     let start = 0;
-    for (const match of decoded.matchAll(/\r\n|[\r\n]/g)) {
-      const index = match.index;
-      size += index - start + match[0].length;
-      if (size > maxDecodedFrame) throw new InvalidReplyError();
-      parts.push(decoded.slice(start, index));
-      const line = parts.join('');
-      parts = [];
-      start = index + match[0].length;
-      if (match[0] === '\r' && start === decoded.length) skipLf = true;
-      if (line.startsWith('data:'))
-        data.push(line.slice(line[5] === ' ' ? 6 : 5));
-      if (line) continue;
-      if (data.length) {
-        let value: unknown;
-        try {
-          value = JSON.parse(data.join('\n'));
-        } catch {
-          throw new InvalidReplyError();
+    try {
+      for (const match of decoded.matchAll(/\r\n|[\r\n]/g)) {
+        const index = match.index;
+        size += index - start + match[0].length;
+        if (size > maxDecodedFrame) throw new InvalidReplyError();
+        parts.push(decoded.slice(start, index));
+        const line = parts.join('');
+        parts = [];
+        start = index + match[0].length;
+        if (match[0] === '\r' && start === decoded.length) skipLf = true;
+        if (line.startsWith('data:'))
+          data.push(line.slice(line[5] === ' ' ? 6 : 5));
+        if (line) continue;
+        if (data.length) {
+          let value: unknown;
+          try {
+            value = JSON.parse(data.join('\n'));
+          } catch {
+            throw new InvalidReplyError();
+          }
+          const parsed = routes.stream.responses[200].schema.safeParse(value);
+          if (!parsed.success) throw new InvalidReplyError();
+          if (parsed.data.type === 'withdrawn') removals.push(parsed.data);
+          else {
+            if (removals.length) yield removals;
+            removals = [];
+            yield [parsed.data];
+          }
         }
-        const parsed = routes.stream.responses[200].schema.safeParse(value);
-        if (!parsed.success) throw new InvalidReplyError();
-        yield parsed.data;
+        size = 0;
+        data = [];
       }
-      size = 0;
-      data = [];
+      const remainder = decoded.slice(start);
+      size += remainder.length;
+      if (size > maxDecodedFrame) throw new InvalidReplyError();
+      if (remainder) parts.push(remainder);
+    } catch (error) {
+      // A bad frame must not cost the removals that came before it.
+      if (removals.length) yield removals;
+      throw error;
     }
-    const remainder = decoded.slice(start);
-    size += remainder.length;
-    if (size > maxDecodedFrame) throw new InvalidReplyError();
-    if (remainder) parts.push(remainder);
+    if (removals.length) yield removals;
   }
 }
 
@@ -191,6 +206,20 @@ export function openViewStream(
     }
     signal.throwIfAborted();
   }
+  // Waits only when the consumer does, so removals that arrive together can
+  // leave the screen in one redraw. Each keeps its own position and its turn.
+  async function applyTogether(events: readonly StreamEvent[]) {
+    for (const event of events) {
+      signal.throwIfAborted();
+      try {
+        const pending = options.onEvent(event);
+        if (pending) await pending;
+      } catch (error) {
+        throw new ApplicationError(error);
+      }
+    }
+    signal.throwIfAborted();
+  }
   const state = (value: ViewStreamState) => apply(options.onState, value);
   const connecting = () => state({ status: 'connecting', heldBack: true });
   const backoff = () =>
@@ -213,8 +242,14 @@ export function openViewStream(
       clearTimeout(timer);
       await state({ status: 'reconciling', heldBack: true });
       start();
-      for await (const event of frames(reader, attemptSignal)) {
+      for await (const events of frames(reader, attemptSignal)) {
         clearTimeout(timer);
+        const event = events[0]!;
+        if (event.type === 'withdrawn') {
+          await applyTogether(events);
+          start();
+          continue;
+        }
         if (event.type === 'snapshot-required') {
           checkpoint = undefined;
           await state({

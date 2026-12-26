@@ -199,6 +199,128 @@ test('serially applies split UTF-8 frames, reconnecting from the old marker afte
   }
 });
 
+const removal = (id: string, position: number) => ({
+  type: 'withdrawn' as const,
+  position,
+  early: true,
+  itemRefs: [{ kind: 'item', id }],
+});
+
+test('applies removals that arrive together before anything can redraw', async () => {
+  const turns: number[] = [];
+  const applied: [string, number][] = [];
+  let turn = 0;
+  const reply = [removal('one', 7), removal('two', 5), removal('three', 9)]
+    .map((event) => new TextDecoder().decode(encode(event)))
+    .join('');
+  const client = createClient({
+    baseUrl: base,
+    secret: 'synthetic',
+    fetch: () =>
+      Promise.resolve(
+        sse({
+          start(c) {
+            c.enqueue(new TextEncoder().encode(reply));
+            c.enqueue(encode(caught));
+          },
+        }),
+      ),
+  });
+  const done = Promise.withResolvers<void>();
+  const handle = client.openViewStream({
+    views: ['fixture'],
+    marker: start,
+    onEvent(event) {
+      turns.push(turn);
+      // Runs as soon as this callback's turn ends, as a redraw would.
+      queueMicrotask(() => turn++);
+      if (event.type === 'withdrawn')
+        applied.push([event.itemRefs[0]!.id, event.position]);
+      if (event.type === 'caught-up') done.resolve();
+    },
+    onState() {},
+  });
+  await done.promise;
+  expect(applied).toEqual([
+    ['one', 7],
+    ['two', 5],
+    ['three', 9],
+  ]);
+  expect(turns.slice(0, 3)).toEqual([0, 0, 0]);
+  expect(turns[3]).toBeGreaterThan(0);
+  handle.close();
+  await handle.completion;
+});
+
+test('waits for each removal when the consumer is asynchronous', async () => {
+  const log: string[] = [];
+  const reply = [removal('one', 5), removal('two', 7)]
+    .map((event) => new TextDecoder().decode(encode(event)))
+    .join('');
+  const client = createClient({
+    baseUrl: base,
+    secret: 'synthetic',
+    fetch: () =>
+      Promise.resolve(
+        sse({
+          start(c) {
+            c.enqueue(new TextEncoder().encode(reply));
+            c.enqueue(encode(caught));
+          },
+        }),
+      ),
+  });
+  const done = Promise.withResolvers<void>();
+  const handle = client.openViewStream({
+    views: ['fixture'],
+    marker: start,
+    async onEvent(event) {
+      if (event.type === 'caught-up') return done.resolve();
+      if (event.type !== 'withdrawn') return;
+      const { id } = event.itemRefs[0]!;
+      log.push('start ' + id);
+      await Promise.resolve();
+      log.push('end ' + id);
+    },
+    onState() {},
+  });
+  await done.promise;
+  expect(log).toEqual(['start one', 'end one', 'start two', 'end two']);
+  handle.close();
+  await handle.completion;
+});
+
+test('applies the removals that arrived before an invalid frame', async () => {
+  const applied: string[] = [];
+  const client = createClient({
+    baseUrl: base,
+    secret: 'synthetic',
+    fetch: () =>
+      Promise.resolve(
+        sse({
+          start(c) {
+            c.enqueue(
+              new TextEncoder().encode(
+                new TextDecoder().decode(encode(removal('one', 5))) +
+                  'data: {"type":"unknown"}\n\n',
+              ),
+            );
+          },
+        }),
+      ),
+  });
+  const handle = client.openViewStream({
+    views: ['fixture'],
+    marker: start,
+    onEvent(event) {
+      if (event.type === 'withdrawn') applied.push(event.itemRefs[0]!.id);
+    },
+    onState() {},
+  });
+  await expect(handle.completion).rejects.toBeInstanceOf(InvalidReplyError);
+  expect(applied).toEqual(['one']);
+});
+
 test.each([false, true])(
   'waits before accepting replacement snapshot (reject = %s)',
   async (reject) => {

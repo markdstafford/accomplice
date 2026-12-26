@@ -797,7 +797,7 @@ export function ScratchList({
           label="Conversation actions"
           trigger={option}
           announceExpanded={false}
-          items={actions.menu(row, 'row_menu')}
+          items={() => actions.menu(row, 'row_menu')}
           returnFocus={() => list.current?.focus({ preventScroll: true })}
         />
       </Fragment>

@@ -28,9 +28,11 @@
   actually emitted in that batch. Counts and rows represent current visibility.
 - The marker is the opaque versioned (database ID, committed position) token.
   `caught-up` alone advances the stream checkpoint after callback acknowledgment.
-  The SDK applies events serially, reports holdback on setup/backoff, and
-  invalidates all unreconciled caches on resnapshot before installing a new
-  snapshot. Only a new applied `caught-up` clears holdback. Heartbeats at 15s
+  The SDK applies events serially. Neighboring `withdrawn` events from one read
+  run in the same turn unless the callback returns a promise, so a channel's rows
+  leave in one redraw. Each keeps its own position. The SDK reports holdback on
+  setup/backoff, and invalidates all unreconciled caches on resnapshot before
+  installing a new snapshot. Only a new applied `caught-up` clears holdback. Heartbeats at 15s
   reset the SDK's 45s active-wait watchdog but never save a marker.
 - When debugging the partial-replay subprocess test (#33), record the SSE
   event types and the SDK's replacement-snapshot state, not just positions.

@@ -579,6 +579,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   re-proves only its entries. Neither compact projections nor AI read private artwork.
   `store/src/preview-emoji-changes.ts` coalesces evidence-only losses; hard body/access
   purges still use the existing tracker. All never queries the picture tables.
+- `apps/service/src/sources/emoji-ai-isolation.test.ts` samples the real generated
+  title and summary requests at the injected provider transport. It compares
+  settled model state, grouping and stored vector bytes before and after private
+  artwork commits, then deliberately samples assembly again with identical
+  provider settings. `emoji-job.test.ts` uses the fake clock and streamed
+  downloader to exercise demand discovery, storage, pacing and restart.
 - `apps/mac/src/live/preview-emoji.ts` requests deduplicated native byte batches and owns
   preview-lifetime object URLs. The read-only Markdown adapter decorates only canonical
   emoji slots from the admitted preview. The shared `MarkdownEmojiPicture` and lab

@@ -1,3 +1,4 @@
+import { crc32, deflateSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import type { IncomingMessage } from 'node:http';
 import { expect, test, vi } from 'vitest';
@@ -9,6 +10,15 @@ import { createSlackReadTransport, validatePage } from './read.js';
 const asset = 'https://emoji.slack-edge.com/made-up/shipit.gif';
 const gif = Buffer.from(
   'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==',
+  'base64',
+);
+// Invented solid 10×10 raster, also encoded as a baseline JPEG.
+const png = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFElEQVR4nGPQLZj+nxjMMKqQvgoBpS3b7aJXz9IAAAAASUVORK5CYII=',
+  'base64',
+);
+const jpeg = Buffer.from(
+  '/9j//gAQTGF2YzYzLjI0LjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABNAAEBAAAAAAAAAAAAAAAAAAAABgEBAQEAAAAAAAAAAAAAAAAAAAUGEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgACgAKAwESAAISAAMSAP/aAAwDAQACEQMRAD8AnxeGaAAH/9k=',
   'base64',
 );
 const stop = new AbortController().signal;
@@ -170,3 +180,84 @@ test('cancels a fetch whose connection never settles', async () => {
   cancel.abort();
   expect(await pending).toEqual({ kind: 'retry' });
 });
+
+test('accepts ordinary PNG and JPEG, and rejects damaged copies', () => {
+  for (const [original, mediaType] of [
+    [png, 'image/png'],
+    [jpeg, 'image/jpeg'],
+  ] as const) {
+    expect(checkEmojiImage(original)).toEqual({ mediaType, original });
+    expect(checkEmojiImage(original.subarray(0, -1))).toBeUndefined();
+  }
+  const badCrc = Buffer.from(png);
+  badCrc[41] = badCrc[41]! ^ 1; // Change IDAT without fixing its CRC.
+  expect(checkEmojiImage(badCrc)).toBeUndefined();
+  const badSegmentLength = Buffer.from(jpeg);
+  badSegmentLength.writeUInt16BE(0xffff, 4);
+  expect(checkEmojiImage(badSegmentLength)).toBeUndefined();
+});
+
+test('refuses huge PNG and JPEG dimensions, APNG, and multi-picture JPEG', () => {
+  const header = Buffer.from(png.subarray(16, 29));
+  header.writeUInt32BE(1, 4);
+  const line = (width: number) => {
+    header.writeUInt32BE(width, 0);
+    return Buffer.concat([
+      png.subarray(0, 8),
+      pngChunk('IHDR', header),
+      pngChunk('IDAT', deflateSync(Buffer.alloc(1 + width * 4))),
+      png.subarray(-12),
+    ]);
+  };
+  expect(checkEmojiImage(line(512))).toMatchObject({ mediaType: 'image/png' });
+  expect(checkEmojiImage(line(513))).toBeUndefined();
+  expect(checkEmojiImage(line(65_535))).toBeUndefined();
+  const hugeJpeg = Buffer.from(jpeg);
+  const frame = hugeJpeg.indexOf(Buffer.from([0xff, 0xc0]));
+  hugeJpeg.writeUInt16BE(0xffff, frame + 7);
+  expect(checkEmojiImage(hugeJpeg)).toBeUndefined();
+
+  const animated = Buffer.concat([
+    png.subarray(0, 33),
+    pngChunk('acTL', Buffer.from([0, 0, 0, 2, 0, 0, 0, 0])),
+    frameControl(0),
+    png.subarray(33, -12), // First frame uses the original IDAT.
+    frameControl(1),
+    pngChunk(
+      'fdAT',
+      Buffer.concat([Buffer.from([0, 0, 0, 2]), png.subarray(41, -16)]),
+    ),
+    png.subarray(-12),
+  ]);
+  expect(checkEmojiImage(animated)).toBeUndefined();
+  expect(checkEmojiImage(Buffer.concat([jpeg, jpeg]))).toBeUndefined();
+  // Even a complete first JPEG is unusable if its APP2 announces an MP image.
+  expect(
+    checkEmojiImage(
+      Buffer.concat([
+        jpeg.subarray(0, 2),
+        Buffer.from([0xff, 0xe2, 0, 6, 0x4d, 0x50, 0x46, 0]),
+        jpeg.subarray(2),
+      ]),
+    ),
+  ).toBeUndefined();
+});
+
+function frameControl(sequence: number) {
+  const frame = Buffer.alloc(26);
+  frame.writeUInt32BE(sequence, 0);
+  frame.writeUInt32BE(10, 4);
+  frame.writeUInt32BE(10, 8);
+  frame.writeUInt16BE(1, 20);
+  frame.writeUInt16BE(10, 22);
+  return pngChunk('fcTL', frame);
+}
+
+function pngChunk(type: string, data: Buffer) {
+  const chunk = Buffer.alloc(12 + data.length);
+  chunk.writeUInt32BE(data.length, 0);
+  chunk.write(type, 4, 'ascii');
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+  return chunk;
+}

@@ -466,7 +466,9 @@ sandbox refused pnpm's store operation lock. Packaging was not selected.
 - **Plain-text messages keep `:shortcode:` text for good.** Slack sends some messages, often
   from bots, with no structure. `:shipit:` stays as typed.
 - **No formatting in the app** until #154: bold and links show as plain text. Both are stored.
-- **Custom emoji** show as their `:shortcode:` text in the app for now. They are stored properly.
+- **Custom emoji** show as pictures in message bodies when Slack grants `emoji:read`,
+  Accomplice can prove workspace ownership for the reader, and a valid local download is
+  available. Otherwise the app shows the exact `:shortcode:`.
 - **List titles with AI off** use a short excerpt of the normalized message. Mentions
   use permitted names or neutral wording such as `@someone` and `#channel`. If
   there is no usable normalized excerpt, the title is `Conversation`.

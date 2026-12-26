@@ -20,7 +20,7 @@ import {
   workspace,
 } from './reference-resolution.test-support.js';
 import { mapMessage, slackMessage } from '@accomplice/source-slack';
-import { readModelBodies, readSlackSource } from '@accomplice/sources';
+import { readSlackSource } from '@accomplice/sources';
 import { projectModelBody } from '@accomplice/markdown';
 import { attentionLive } from './attention-live.js';
 import { buildApp } from './app.js';
@@ -131,20 +131,6 @@ test('authenticated preview and byte route prove exact stored occurrences, works
     );
     addMessage(tx, 6, marker);
   });
-  const modelInput = () =>
-    writer.readCommitted((db) =>
-      JSON.stringify(
-        [
-          ...readModelBodies(db, [
-            'message-0',
-            'message-1',
-            'message-2',
-          ]).values(),
-        ].map(projectModelBody),
-      ),
-    );
-  const modelBefore = modelInput();
-  expect(modelBefore).toContain(':shipit:');
   const settings = readSettings({});
   const bearer = Buffer.alloc(32, 17);
   const committed = openCommittedReader(filename);
@@ -271,8 +257,6 @@ test('authenticated preview and byte route prove exact stored occurrences, works
       pictures: [],
     });
     expect(writer.readCommitted(readViewReadFence)).toEqual(fence);
-    expect(modelInput()).toBe(modelBefore);
-    expect(modelInput()).not.toContain(asset);
 
     // These writes update neither the normalized pair nor the anchor.
     const body = () =>
@@ -323,6 +307,44 @@ test('authenticated preview and byte route prove exact stored occurrences, works
         .json()
         .emoji.map(({ messageId }: { messageId: string }) => messageId),
     ).toEqual(['message-2', 'message-0']);
+    // Keep the selected body and its place-scoped anchor. Each missing or
+    // conflicting fact must deny both a descriptor and a direct byte read.
+    for (const [deny, restore] of [
+      [
+        sql`UPDATE source_places SET type='group-dm' WHERE identifier='CTHIRD'`,
+        sql`UPDATE source_places SET type='dm' WHERE identifier='CTHIRD'`,
+      ],
+      [
+        sql`UPDATE source_places SET externally_shared=1 WHERE identifier='CTHIRD'`,
+        sql`UPDATE source_places SET externally_shared=NULL WHERE identifier='CTHIRD'`,
+      ],
+      [
+        sql`DELETE FROM source_accounts WHERE id='self'`,
+        sql`INSERT INTO source_accounts(id, source_id, identifier, source_version, material_version, kind, home_workspace)
+          VALUES ('self', ${sourceId}, ${viewer}, '{}', 1, 'human', ${workspace})`,
+      ],
+      [
+        sql`UPDATE source_accounts SET home_workspace='TOTHER' WHERE identifier='UALEX'`,
+        sql`UPDATE source_accounts SET home_workspace=${workspace} WHERE identifier='UALEX'`,
+      ],
+    ] as const) {
+      writer.transaction(({ db }) => db.run(deny));
+      const denied = await read();
+      expect(denied.statusCode, denied.body).toBe(200);
+      expect(denied.json().messages).toContainEqual(
+        expect.objectContaining({ id: 'message-2', text: ':shipit:' }),
+      );
+      expect(denied.json().emoji).toEqual([
+        expect.objectContaining(wanted('message-0', 'emoji-id', 2)),
+      ]);
+      const bytes = await pictures([wanted('message-2', 'dm-emoji', 2)]);
+      expect(bytes.statusCode, bytes.body).toBe(200);
+      expect(bytes.json()).toEqual({ pictures: [] });
+      writer.transaction(({ db }) => db.run(restore));
+      expect(
+        (await pictures([wanted('message-2', 'dm-emoji', 2)])).json().pictures,
+      ).toHaveLength(1);
+    }
     writer.transaction(({ db }) =>
       db.run(
         sql`UPDATE source_places SET dm_peer=${viewer} WHERE identifier='CTHIRD'`,

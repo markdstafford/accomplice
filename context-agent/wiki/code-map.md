@@ -1498,8 +1498,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   for temporary refusals and separately allow one retry for partial content
   after a witnessed optional-work cutoff. `tools/verify/parity.test.mjs`
   checks their shard ownership. `browse-preparation.test.ts` models the shipped
-  supervisor exit/load policy; native `installed.rs` tests the refusal path
-  without starting a launch agent.
+  supervisor exit/load policy. Its rotation fixtures pin the older build's
+  schema, but assert the newer build reaches the last checked-in journal
+  index so additive migrations don't stale the expectation. Native
+  `installed.rs` tests the refusal path without starting a launch agent.
 
 ### Claude Team subscription
 

@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-17
+last_updated: 2026-12-26
 status: active
 ---
 
@@ -154,21 +154,20 @@ Accomplice uses AI for a fixed set of **tasks**:
 | Embeddings | `conversations`, `topics` | embedding model |
 
 Which provider and model does each task is **configuration** (ADR-006): **credentials** (references to
-secrets), **endpoints** (a protocol and address, such as a provider's API or a company gateway),
-**profiles** (a model, its endpoint, and settings such as effort and thinking), and **routing** from
-each task to a profile. The defaults send high-volume tasks to a fast, inexpensive model and summaries
-to a stronger one.
+secrets), **providers** (a subscription, or an address such as a provider's API or a company gateway),
+**profiles** (a model, its provider, and settings such as effort and thinking), and **routing** from
+each task to a profile. The user picks one model for all language tasks and can make exceptions. AI
+starts once the user has connected a provider, chosen a model, and turned it on.
 
-**Embeddings run locally** by default: Qwen3-Embedding-0.6B at full precision, through node-llama-cpp,
-on the Mac's GPU (ADR-007). Embedding is routable like any task. Vectors are only compared with vectors
-from the same embedding profile. Switching profiles rebuilds embeddings in the background, yielding to
-user-visible work:
+**Embeddings run locally**: Qwen3-Embedding-0.6B at full precision, through node-llama-cpp, on the
+Mac's GPU (ADR-007). Vectors are only compared with vectors from the same embedding profile. Switching
+profiles rebuilds embeddings in the background, yielding to user-visible work:
 
 - The new profile is ready only when it covers every current, permitted input through a known point,
   including messages and topics edited or removed during the rebuild, not just a count of items.
 - Until then, results keep using the old vectors, and changes are embedded with both profiles.
-- If the old profile becomes unavailable before the rebuild finishes (its endpoint or credential is
-  gone), ingestion and everything that doesn't need vectors stay live, and vector operations (grouping
+- If the old profile becomes unavailable before the rebuild finishes (its model file is missing or
+  damaged), ingestion and everything that doesn't need vectors stay live, and vector operations (grouping
   candidates, topic similarity, related items) are reported as pending until the new profile is ready.
 
 ## Sources and real time

@@ -237,7 +237,7 @@ test('owner review and local storage replace dates for conversation and ownerles
     expect(read()).toMatchObject({ items: [review], other: [review] });
     db.transaction((tx) => {
       const state = subscription(tx.db);
-      state.pause!.reason = 'permission';
+      state.pause = null;
       saveSubscription(tx.db, state);
     });
     const permission = { ...review, reason: 'team-permission' };

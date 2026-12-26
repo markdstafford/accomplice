@@ -419,16 +419,9 @@ export class ClaudeHandoff {
         if (admission.status === 'inspect')
           throw new Error('Invalid subscription admission');
         if (admission.status !== 'dispatch') return { stop: admission };
-        if (
-          abortSignal.aborted ||
-          check.generation <= this.#closedGeneration ||
-          admission.subscriptionExpiresAt === undefined ||
-          (admission.subscriptionExpiresAt !== null &&
-            admission.subscriptionExpiresAt <= Date.now())
-        )
+        if (abortSignal.aborted || check.generation <= this.#closedGeneration)
           return { stop: failed('withdrawn-before-send') };
-        const permitExpiry = admission.subscriptionExpiresAt ?? Infinity;
-        const expiry = claudeAnswerCutoff(permitExpiry);
+        const expiry = claudeAnswerCutoff(Infinity);
         expiryTimer = setTimeout(
           () => abort.abort(),
           Math.max(0, expiry - Date.now()),
@@ -442,7 +435,6 @@ export class ClaudeHandoff {
         try {
           return {
             expiry,
-            answerLimited: expiry < permitExpiry,
             completion: seat
               .submit(input, abortSignal, expiry)
               .catch((): ClaudeCompletion => ({ kind: 'ambiguous' })),
@@ -461,7 +453,7 @@ export class ClaudeHandoff {
         result.kind !== 'quota'
       ) {
         return {
-          ...failed(handed.answerLimited ? 'timeout' : 'ambiguous'),
+          ...failed('timeout'),
           teamHandoff:
             'handedOff' in result && result.handedOff === false
               ? 'not-sent'

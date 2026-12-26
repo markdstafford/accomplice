@@ -1480,7 +1480,7 @@ job and foreground replay reconcile generated work from that suffix. The separat
 
 ### Claude Team subscription
 
-- `packages/ai/src/subscription.ts` defines checked bindings, expiring policy and authorization,
+- `packages/ai/src/subscription.ts` defines checked bindings, grants,
   recipe compatibility and Team-only caps. `schema/subscription.ts` and migration 0037 store the slot,
   immutable bindings and possible/held sends; `usage.ts` projects handoffs, continuation and
   soft estimates separately from existing provider accounting.
@@ -1497,7 +1497,7 @@ job and foreground replay reconcile generated work from that suffix. The separat
   validation shared by worker and parent, and private file projection. `ClaudeHandoff`
   schedules the append outside admission and settlement;
   `boot.ts` supplies the same live `service.log` descriptor getter for either runtime selection.
-  `ai-subscription.ts` owns receipt-backed policy,
+  `ai-subscription.ts` owns receipt-backed
   route grants and cross-route holds. `ai-jobs.ts` links the private Team window budget to the
   grouping writer, including guarded placement rejection.
 - `packages/contract/src/ai/index.ts` and `routes.ts` add subscription and extended catalog

@@ -481,36 +481,11 @@ const selections = z
   .refine(
     (items) => new Set(items.map((item) => item.task)).size === items.length,
   );
-const source = z.enum(['workspace-admin', 'quota-settings']);
-const policy = z.strictObject({
-  permissionSource: z.enum(['workspace-admin', 'workspace-policy']),
-  permissionObservedAt: time,
-  observedAt: time,
-  source,
-  permission: z.boolean(),
-  allowance: z.enum(['available', 'unavailable', 'unknown']),
-  extraUsage: z.enum(['disabled', 'enabled', 'unknown']),
-  usesCredits: z.boolean().nullable(),
-});
 const expected = { expectedVersion: time };
 const scope = { binding: version, evidence: time, selections };
-const category = z.enum(['charged', 'unknown']);
 export const aiSubscriptionAction = z.discriminatedUnion('action', [
   z.strictObject({ ...expected, action: z.literal('check') }),
   z.strictObject({ ...expected, action: z.literal('select'), model: name }),
-  z.strictObject({
-    ...expected,
-    action: z.literal('attest'),
-    binding: version,
-    policy,
-  }),
-  z.strictObject({
-    ...expected,
-    ...scope,
-    action: z.literal('authorize'),
-    category,
-    expiresAt: time,
-  }),
   z.strictObject({ ...expected, ...scope, action: z.literal('enable') }),
   z.strictObject({
     ...expected,
@@ -518,16 +493,6 @@ export const aiSubscriptionAction = z.discriminatedUnion('action', [
     action: z.literal('resume'),
     pauseGeneration: version,
     acknowledgeHold: z.boolean().optional(),
-  }),
-  z.strictObject({
-    ...expected,
-    action: z.literal('record-quota-recovery'),
-    binding: version,
-    pauseGeneration: version,
-    source,
-    observedAt: time,
-    observation: z.enum(['reset', 'available']),
-    noBillingChange: z.literal(true),
   }),
   z.strictObject({ ...expected, action: z.literal('disable') }),
   z.strictObject({ ...expected, action: z.literal('disconnect') }),
@@ -567,32 +532,10 @@ export const aiSubscriptionState = z.strictObject({
       sdk: name,
     })
     .nullable(),
-  billing: z.enum(['included', 'charged', 'unknown']),
-  policyStatus: z.enum([
-    'missing',
-    'mismatched',
-    'expired',
-    'denied',
-    'current',
-  ]),
-  policy: policy
-    .extend({ owner: z.literal('owner'), binding: version, expiresAt: time })
-    .nullable(),
-  authorized: z
-    .strictObject({ category, selections, expiresAt: time })
-    .nullable(),
   enabled: z.array(aiSubscriptionSelection),
   pause: z
     .strictObject({
-      reason: z.enum([
-        'permission',
-        'runtime',
-        'quota',
-        'billing',
-        'pre-send',
-        'ambiguous',
-        'restart',
-      ]),
+      reason: z.enum(['runtime', 'pre-send', 'ambiguous', 'restart']),
       generation: version,
       at: time,
       independentReview: z.boolean(),

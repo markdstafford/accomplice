@@ -121,9 +121,7 @@ test('Routing shows scoped copy, pages, retries a read error and drops a revoked
     );
 
     await act(async () => button('Next').click());
-    await show(
-      "Accomplice doesn't have permission to send this Claude Team check.",
-    );
+    await show("Claude Team isn't turned on for this check.");
     expect(container.textContent).toContain(
       'Review Claude Team settings to continue this check.',
     );

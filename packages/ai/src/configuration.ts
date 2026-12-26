@@ -175,11 +175,11 @@ function routeFor(state: Snapshot, task: Task) {
     revision.target.kind === 'subscription'
       ? task !== 'embedding' &&
         find(state.profiles, row.profileId)?.kind === 'language' &&
-        enabled(
-          state.team,
-          { task, revisionId: revision.id, routeVersion: row.version },
-          Date.now(),
-        ) &&
+        enabled(state.team, {
+          task,
+          revisionId: revision.id,
+          routeVersion: row.version,
+        }) &&
         subscriptionRecipes[task].some((recipe) =>
           compatible(state.team, task, revision, recipe),
         )

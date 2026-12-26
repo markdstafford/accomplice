@@ -211,9 +211,7 @@ export class AiHttp {
         reply?.status === 200 &&
         (action.action === 'disable' ||
           action.action === 'disconnect' ||
-          action.action === 'attest' ||
           action.action === 'select' ||
-          action.action === 'authorize' ||
           (action.action === 'check' &&
             aiSubscriptionState.parse(reply.body).pause?.reason === 'runtime'))
       )

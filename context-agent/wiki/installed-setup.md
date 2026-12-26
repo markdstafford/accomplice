@@ -187,7 +187,14 @@ You need 10 GB free, and both Slack tokens at hand.
 
    **Check:** `Import depth set to 60 days.`
 
-6. **Connect Slack.** In Accomplice choose Slack, then **I already have both tokens**. Paste the
+6. **Check that Slack will send live messages.** In [Slack apps](https://api.slack.com/apps), open
+   your app, then **Event Subscriptions**. **Enable Events** must be on. If it's off, turn it on and
+   save. With it off, the import still works but no new messages arrive, and Settings still says
+   "Live since."
+
+   **Check:** **Enable Events** is still on after you reload the page.
+
+7. **Connect Slack.** In Accomplice choose Slack, then **I already have both tokens**. Paste the
    same **User OAuth Token** and **App-level token** as before. They are on the Slack app's pages,
    under **OAuth & Permissions** and **Basic Information**. Don't make new ones, or going back stops
    working. **Skip "Set up AI."**
@@ -195,7 +202,12 @@ You need 10 GB free, and both Slack tokens at hand.
    **Check:** Settings → Sources shows Slack connected and the import moving.
    **Way back:** if the length was wrong, [go back](#go-back), then start again from step 2.
 
-7. **Leave the Mac awake and online.** `caffeinate -i` in a spare Terminal window does it. A
+8. **Check that a new message arrives.** In Slack, send yourself a message. Then look for it in All
+   in Accomplice. Don't rely on "Live since": it doesn't show that messages are arriving.
+
+   **Check:** the message is there. If it isn't, go back to step 6, then send another.
+
+9. **Leave the Mac awake and online.** `caffeinate -i` in a spare Terminal window does it. A
    restart is fine; the import carries on. Look at any time with:
 
    ```sh
@@ -205,7 +217,10 @@ You need 10 GB free, and both Slack tokens at hand.
    **Check:** when it is finished the last line starts with `PASS`. `NOT YET` is normal until then.
    Also look for:
 
-   - `WITHOUT a clean version`, `Gaps Slack would not fill` and every AI line are 0;
+   - `WITHOUT a clean version` and every AI line are 0;
+   - `Gaps Slack would not fill` is 0, or you know why it isn't. Each conversation Slack refuses to
+     share counts once per day of the import, so one conversation can add about 60 to a 60-day
+     import. Settings → Sources → **Coverage details** lists the periods;
    - `Clean but blank` is at most 1 in 100 messages;
    - in the app, All shows recent conversations, with names rather than codes and no "Message
      unavailable."

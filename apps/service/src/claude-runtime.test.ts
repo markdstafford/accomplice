@@ -29,6 +29,7 @@ import {
   validateClaudeRejection,
   type AppendClaudeRejection,
 } from './claude-diagnostics.js';
+import { CLAUDE_TEAM_ANSWER_TIMEOUT_MS } from './claude-deadline.js';
 import { openPrivateLog } from './settings.js';
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -83,7 +84,6 @@ function fixture(
     aiInspect: vi.fn(),
     aiBegin: vi.fn(async () => ({
       status: 'dispatch' as const,
-      subscriptionExpiresAt: null as number | null,
     })),
   };
   const request: DispatchIdentity = {
@@ -230,26 +230,12 @@ test.each([
   },
 );
 
-test('authorization expiring before handoff proves no submission', async () => {
-  const f = fixture('conversation-summary', 'summary');
-  f.database.aiBegin.mockResolvedValueOnce({
-    status: 'dispatch',
-    subscriptionExpiresAt: Date.now() - 1,
-  });
-  expect(await f.call()).toMatchObject({
-    status: 'failure',
-    subscriptionFailure: 'withdrawn-before-send',
-  });
-  expect(f.seat.submit).not.toHaveBeenCalled();
-});
-
 test.each([
-  [80_000, null, 'response'],
-  [91_000, null, 'failure'],
-  [80_000, 79_000, 'failure'],
+  [80_000, 'response'],
+  [91_000, 'failure'],
 ] as const)(
-  'Team answer at %s ms respects the absolute cutoff, including expiry %s',
-  async (delivery, permit, status) => {
+  'Team answer at %s ms respects the absolute cutoff',
+  async (delivery, status) => {
     vi.useFakeTimers();
     try {
       const f = fixture('conversation-summary', 'summary');
@@ -262,11 +248,6 @@ test.each([
             );
           }),
       );
-      if (permit !== null)
-        f.database.aiBegin.mockResolvedValueOnce({
-          status: 'dispatch',
-          subscriptionExpiresAt: Date.now() + permit,
-        });
       const answer = f.call();
       await vi.advanceTimersByTimeAsync(delivery);
       expect(await answer).toMatchObject({ status });
@@ -537,24 +518,20 @@ test('serialization projects fixed fields and copies a checked init list', async
   }
 });
 
-test('an injected reply arriving after permit expiry cannot emit a diagnostic', async () => {
+test('an injected reply arriving after the answer cutoff cannot emit a diagnostic', async () => {
   vi.useFakeTimers();
   try {
     const append = vi.fn();
     const f = fixture('conversation-summary', 'summary');
     const entered = Promise.withResolvers<void>();
     const reply = Promise.withResolvers<ClaudeCompletion>();
-    f.database.aiBegin.mockResolvedValueOnce({
-      status: 'dispatch',
-      subscriptionExpiresAt: Date.now() + 1000,
-    });
     f.seat.submit.mockImplementationOnce(() => {
       entered.resolve();
       return reply.promise;
     });
     const result = f.call({}, { append });
     await entered.promise;
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(CLAUDE_TEAM_ANSWER_TIMEOUT_MS);
     reply.resolve(rejection);
     expect(await result).toEqual(outcome);
     await vi.runAllTimersAsync();

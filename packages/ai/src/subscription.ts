@@ -12,7 +12,6 @@ export type Selection = {
   revisionId: string;
   routeVersion: number;
 };
-export type Billing = 'included' | 'charged' | 'unknown';
 export type Recipe =
   | 'grouping-pair'
   | 'grouping-split'
@@ -56,28 +55,8 @@ export type Binding = {
   code: string;
   sdk: string;
 };
-export type Policy = {
-  owner: 'owner';
-  binding: number;
-  expiresAt: number;
-  permissionSource: 'workspace-admin' | 'workspace-policy';
-  permissionObservedAt: number;
-  observedAt: number;
-  source: 'workspace-admin' | 'quota-settings';
-  permission: boolean;
-  allowance: 'available' | 'unavailable' | 'unknown';
-  extraUsage: 'disabled' | 'enabled' | 'unknown';
-  usesCredits: boolean | null;
-};
 export type Pause = {
-  reason:
-    | 'permission'
-    | 'runtime'
-    | 'quota'
-    | 'billing'
-    | 'pre-send'
-    | 'ambiguous'
-    | 'restart';
+  reason: 'runtime' | 'pre-send' | 'ambiguous' | 'restart';
   generation: number;
   at: number;
   independentReview: boolean;
@@ -87,29 +66,17 @@ type Scope = {
   evidence: number;
   selections: Selection[];
 };
-export type Authorization = Scope & {
-  category: Exclude<Billing, 'included'>;
-  expiresAt: number;
-};
 export type SubscriptionState = {
   version: number;
   generation: number;
   evidence: number;
   binding: Binding | null;
   check: { at: number; value: RuntimeCheck | null } | null;
-  policy: Policy | null;
-  authorization: Authorization | null;
   grant: Scope | null;
   disabled: boolean;
   previouslyEnabled: Selection[];
   pause: Pause | null;
   incident: Binding | null;
-  recovery: {
-    generation: number;
-    at: number;
-    source: Policy['source'];
-    observation: 'reset' | 'available';
-  } | null;
   /** Transient availability never replaces the last authenticated observation. */
   availability?: {
     binding: number;
@@ -135,14 +102,11 @@ export function subscription(db: AiReader): SubscriptionState {
       evidence: 0,
       binding: null,
       check: null,
-      policy: null,
-      authorization: null,
       grant: null,
       disabled: false,
       previouslyEnabled: [],
       pause: null,
       incident: null,
-      recovery: null,
     }
   );
 }
@@ -154,28 +118,6 @@ export function saveSubscription(db: AiWriter, state: SubscriptionState) {
       set: { state },
     })
     .run();
-}
-export const policyValidityMs = 30 * 24 * 60 * 60 * 1_000;
-
-export function policyStatus(state: SubscriptionState, now: number) {
-  const policy = state.policy;
-  if (!policy || !Number.isSafeInteger(policy.expiresAt) || !policy.binding)
-    return 'missing' as const;
-  if (policy.binding !== state.binding?.revision) return 'mismatched' as const;
-  if (policy.expiresAt <= now) return 'expired' as const;
-  return policy.permission ? ('current' as const) : ('denied' as const);
-}
-
-export function billing(
-  policy: Pick<Policy, 'allowance' | 'extraUsage' | 'usesCredits'> | null,
-): Billing {
-  if (policy?.usesCredits === true)
-    return policy.extraUsage === 'disabled' ? 'unknown' : 'charged';
-  return policy?.allowance === 'available' &&
-    policy.extraUsage === 'disabled' &&
-    policy.usesCredits === false
-    ? 'included'
-    : 'unknown';
 }
 export function sameRuntime(
   binding: Binding,
@@ -241,37 +183,12 @@ export function hasSelection(list: Selection[], selection: Selection) {
       item.routeVersion === selection.routeVersion,
   );
 }
-export function allowedBilling(
-  state: SubscriptionState,
-  selections: Selection[],
-  now: number,
-) {
-  if (policyStatus(state, now) !== 'current') return false;
-  const category = billing(state.policy);
-  const risk = state.authorization;
-  return (
-    category === 'included' ||
-    (!!risk &&
-      risk.category === category &&
-      risk.evidence === state.evidence &&
-      risk.binding === state.binding?.revision &&
-      risk.expiresAt > now &&
-      risk.expiresAt <= state.policy!.expiresAt &&
-      selections.every((s) => hasSelection(risk.selections, s)))
-  );
-}
-export function enabled(
-  state: SubscriptionState,
-  selection: Selection,
-  now: number,
-) {
+export function enabled(state: SubscriptionState, selection: Selection) {
   return (
     !!state.grant &&
     !state.pause &&
-    state.policy?.permission === true &&
     state.grant.binding === state.binding?.revision &&
     state.grant.evidence === state.evidence &&
-    hasSelection(state.grant.selections, selection) &&
-    allowedBilling(state, [selection], now)
+    hasSelection(state.grant.selections, selection)
   );
 }

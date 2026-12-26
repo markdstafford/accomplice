@@ -26,9 +26,13 @@ import { actionIdentity } from './actions.js';
 import { AiWriter, type AiEditRequest } from './ai-writer.js';
 import { composeJobs } from './jobs.js';
 import {
+  currentSubscription,
   markSubscriptionTrial,
   recordTeamDispatch,
+  reserveSubscription,
+  settleSubscription,
   SubscriptionWriter,
+  type SubscriptionMutation,
 } from './ai-subscription.js';
 
 test('local model rechecks do not conflict with an in-flight remote edit', () => {
@@ -123,7 +127,7 @@ test('local model rechecks do not conflict with an in-flight remote edit', () =>
   }
 });
 
-test('an unavailable Team startup check preserves the confirmed seat and charged-credit permission', () => {
+test('an unavailable Team startup check preserves the confirmed seat and grant', () => {
   const db = new ApplicationDatabase(':memory:');
   try {
     db.migrate();
@@ -144,11 +148,6 @@ test('an unavailable Team startup check preserves the confirmed seat and charged
       },
     ];
     const grant = { binding: binding.revision, evidence: 4, selections };
-    const authorization = {
-      ...grant,
-      category: 'charged' as const,
-      expiresAt: now + 60_000,
-    };
     const observation = {
       ...claudeRuntime,
       identity: binding.identity,
@@ -166,30 +165,15 @@ test('an unavailable Team startup check preserves the confirmed seat and charged
         evidence: grant.evidence,
         binding,
         check,
-        authorization,
         grant,
         disabled: false,
         previouslyEnabled: selections,
         incident: null,
-        recovery: null,
         pause: {
           reason: 'restart',
           generation: 8,
           at: now,
           independentReview: false,
-        },
-        policy: {
-          owner: 'owner',
-          binding: binding.revision,
-          source: 'workspace-admin',
-          observedAt: now - 100,
-          permissionSource: 'workspace-admin',
-          permissionObservedAt: now - 100,
-          permission: true,
-          allowance: 'available',
-          extraUsage: 'enabled',
-          usesCredits: true,
-          expiresAt: now + 120_000,
         },
       }),
     );
@@ -222,7 +206,6 @@ test('an unavailable Team startup check preserves the confirmed seat and charged
       generation: 8,
       evidence: grant.evidence,
       grant,
-      authorization,
       check,
       availability: { stage: 'inspect', nextCheckAt: expect.any(Number) },
     });
@@ -291,23 +274,113 @@ function teamFixture(db: ApplicationDatabase, now: number) {
         evidence: 4,
         selections: [...selections],
       },
-      policy: {
-        owner: 'owner',
-        binding: binding.revision,
-        source: 'workspace-admin',
-        observedAt: now,
-        permissionSource: 'workspace-admin',
-        permissionObservedAt: now,
-        permission: true,
-        allowance: 'available',
-        extraUsage: 'disabled',
-        usesCredits: false,
-        expiresAt: now + 120_000,
-      },
     });
   });
   return check;
 }
+
+test('Team enables without billing answers, waits out a quota stop, and blocks a changed account', () => {
+  const db = new ApplicationDatabase(':memory:');
+  try {
+    db.migrate();
+    const checked = teamFixture(db, Date.now());
+    const [selection] = db.read(subscription).grant!.selections;
+    db.transaction((tx) =>
+      saveSubscription(tx.db, {
+        ...subscription(tx.db),
+        grant: null,
+        // An answer saved by an earlier version no longer matters.
+        ...{ policy: { permission: false, expiresAt: 1 } },
+      }),
+    );
+    const driver = new SubscriptionWriter(
+      db,
+      new SecretMetadata(db),
+      composeJobs(db, () => undefined),
+    );
+    const commit = (
+      action: SubscriptionMutation['action'],
+      observed?: SubscriptionMutation['checked'],
+    ) =>
+      driver.commit({
+        action,
+        identity: actionIdentity(
+          'fixture-' + action.expectedVersion,
+          'updateAiSubscription',
+          {},
+          action,
+        ),
+        ...(observed !== undefined && { checked: observed }),
+      });
+    const check = (observed: SubscriptionMutation['checked']) =>
+      commit(
+        { action: 'check', expectedVersion: db.read(subscription).version },
+        observed,
+      );
+    const admitted = () =>
+      db.read((read) =>
+        currentSubscription(
+          read,
+          'conversation-summary',
+          revisionById(read, 'test-team:1')!,
+          'summary',
+          true,
+        ),
+      );
+    const send = (id: string, outcome: 'quota' | 'settled') =>
+      db.transaction((tx) => {
+        const { generation } = subscription(tx.db);
+        reserveSubscription(
+          tx,
+          {
+            id,
+            recipe: 'summary',
+            basis: 'basis',
+            input: 'input',
+            binding: 3,
+            generation,
+            status: 'possible',
+          },
+          { id: 'basis', logicalKey: 'logical' },
+          'fixture:summary',
+          selection!,
+        );
+        markSubscriptionTrial(tx, id);
+        settleSubscription(tx, id, Date.now(), outcome);
+      });
+
+    expect(admitted()).toBeUndefined();
+    const { version, evidence } = db.read(subscription);
+    expect(
+      commit({
+        action: 'enable',
+        expectedVersion: version,
+        binding: 3,
+        evidence,
+        selections: [selection!],
+      }),
+    ).toMatchObject({ status: 200, body: { status: 'enabled' } });
+    expect(admitted()).toBeDefined();
+
+    send('first', 'quota');
+    expect(admitted()).toBeUndefined();
+    expect(check(checked)).toMatchObject({
+      body: { status: 'paused', availability: { reason: 'quota' } },
+    });
+    expect(admitted()).toBeDefined();
+    send('second', 'settled');
+    expect(check(checked)).toMatchObject({
+      body: { status: 'enabled', pause: null },
+    });
+
+    expect(check({ ...checked, identity: 'another-seat' })).toMatchObject({
+      body: { status: 'paused', enabled: [], pause: { reason: 'runtime' } },
+    });
+    expect(admitted()).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});
 
 test.each(['API', 'Team'] as const)(
   '%s recovers a failed AI settlement without restarting Jobs',

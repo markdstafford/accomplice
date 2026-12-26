@@ -215,7 +215,7 @@ already-due work when the emitted fixture advances Jobs independently of Socket 
 
 Team reuses `AiJobs.generateStructured` and the normal queue, not a new inference job. The writer
 reserves one possible send before the broker hands the framed recipe to its checked runtime context.
-A permit expires with the exact connection generation, route revision, policy expiry or billing authorization.
+A permit is tied to the exact connection generation and route revision.
 `JobContext.protectPublication` synchronously checks this dependency alongside producer publication
 guards. A blocked publication skips the producer write and coalesces the newest obligation through
 normal Jobs parking. Known stale completions may account for their own usage, not publish.

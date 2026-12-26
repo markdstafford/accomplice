@@ -54,7 +54,6 @@ import {
 import { eq } from 'drizzle-orm';
 import {
   currentSubscription,
-  holdExpiredTeamPermission,
   subscriptionOwnerBlock,
   teamTrialRank,
   subscriptionInputWait,
@@ -143,7 +142,7 @@ type Unusable =
   | { status: 'stopped' };
 export type CallObservation =
   | Unusable
-  | { status: 'dispatch'; subscriptionExpiresAt?: number | null }
+  | { status: 'dispatch' }
   | { status: 'inspect'; value: CallInspection };
 type TeamHandoff = 'confirmed' | 'not-sent' | 'indeterminate';
 export type CallResult =
@@ -455,7 +454,6 @@ export class AiDispatchWriter {
             request.task,
             current.revision,
             request.recipe,
-            Date.now(),
             true,
           );
         return ready
@@ -548,14 +546,7 @@ export class AiDispatchWriter {
           state.request.inference.kind !== 'language'
         )
           return { status: 'blocked', reason: blockedRoute(task) };
-        const ready = currentSubscription(
-          tx.db,
-          task,
-          revision,
-          recipe,
-          Date.now(),
-          true,
-        );
+        const ready = currentSubscription(tx.db, task, revision, recipe, true);
         if (
           !ready ||
           ready.generation !== seen.generation ||
@@ -606,7 +597,6 @@ export class AiDispatchWriter {
                   other.request.task,
                   target.revision,
                   other.request.recipe,
-                  Date.now(),
                   true,
                 ) &&
                 other.guards.accessIntact(tx.db) &&
@@ -676,7 +666,7 @@ export class AiDispatchWriter {
           },
           now,
         );
-        return { status: 'dispatch', subscriptionExpiresAt: ready.expiresAt };
+        return { status: 'dispatch' };
       }
       if (
         target.endpoint.version !== observed.endpointVersion ||
@@ -1133,8 +1123,6 @@ export class AiJobs {
           guards.inputsUnchanged(tx.db)
         ) {
           const target = dispatchTarget(tx.db, revision);
-          if (target.kind === 'subscription')
-            holdExpiredTeamPermission(tx, Date.now());
           if (target.kind === 'remote' || target.kind === 'subscription')
             this.dispatch.runtime.retries.observeExecution(
               tx,
@@ -1159,7 +1147,7 @@ export class AiJobs {
             return reason;
           if (team) {
             const state = subscription(tx.db);
-            const ownerBlock = subscriptionOwnerBlock(state, Date.now());
+            const ownerBlock = subscriptionOwnerBlock(state);
             if (!state.binding || (!state.availability && !ownerBlock))
               return reason;
             const parked = this.dispatch.runtime.retries.parkBeforeSend(
@@ -1187,7 +1175,7 @@ export class AiJobs {
           const state = subscription(db);
           if (
             state.pause ||
-            subscriptionOwnerBlock(state, Date.now()) ||
+            subscriptionOwnerBlock(state) ||
             state.availability?.stage === 'inspect'
           )
             return blockedReason;
@@ -1304,11 +1292,6 @@ export class AiJobs {
                         result.subscriptionGeneration,
                         Date.now(),
                       );
-                    if (
-                      result.status !== 'failure' ||
-                      result.subscriptionFailure !== 'identity-or-billing'
-                    )
-                      holdExpiredTeamPermission(tx, Date.now());
                     const configured = snapshot(tx.db);
                     const selection = configured.routes.find(
                       (item) => item.task === task,
@@ -1322,7 +1305,6 @@ export class AiJobs {
                       )?.currentRevisionId === revision.id;
                     const ownerBlock = subscriptionOwnerBlock(
                       subscription(tx.db),
-                      Date.now(),
                     );
                     const current =
                       result.status === 'response' &&
@@ -1330,13 +1312,7 @@ export class AiJobs {
                       subscription(tx.db).generation === reserved.generation &&
                       task !== 'embedding' &&
                       recipe &&
-                      currentSubscription(
-                        tx.db,
-                        task,
-                        revision,
-                        recipe,
-                        Date.now(),
-                      ) &&
+                      currentSubscription(tx.db, task, revision, recipe) &&
                       !signal.aborted &&
                       this.jobs.ownsAttempt(tx, request.job) &&
                       this.database.read(
@@ -1735,13 +1711,7 @@ export class AiJobs {
         ) {
           const generation = response.generation;
           ctx.protectPublication?.((db) => {
-            const current = currentSubscription(
-              db,
-              task,
-              revision,
-              recipe,
-              Date.now(),
-            );
+            const current = currentSubscription(db, task, revision, recipe);
             return current?.generation === generation
               ? undefined
               : blockedReason;

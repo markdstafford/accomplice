@@ -16,14 +16,21 @@ const descriptions = JSON.parse(
 const document = parse(manifest) as {
   oauth_config: { scopes: { user: string[] } };
 };
-export const requiredUserScopes = Object.freeze(
+export const emojiScope = 'emoji:read';
+export const optionalUserScopes: readonly string[] = Object.freeze([
+  emojiScope,
+]);
+export const requestedUserScopes = Object.freeze(
   scopeList.parse([...document.oauth_config.scopes.user].sort()),
+);
+export const requiredUserScopes = Object.freeze(
+  requestedUserScopes.filter((scope) => !optionalUserScopes.includes(scope)),
 );
 export const setup = () =>
   slackSetup.parse({
     manifest,
     createAppUrl: slackCreateAppUrl,
-    scopeExplanations: requiredUserScopes.map((scope) => ({
+    scopeExplanations: requestedUserScopes.map((scope) => ({
       scope,
       description: descriptions[scope],
     })),

@@ -19,6 +19,8 @@ import {
   MarkdownBlock,
   MarkdownBody,
   MarkdownEmoji,
+  MarkdownEmojiPicture,
+  type EmojiSlot,
   MarkdownHeading,
   MarkdownLink,
   MarkdownMention,
@@ -31,6 +33,8 @@ type Source = { kind: 'reader-projection' | 'display-text'; markdown: string };
 export type Mention = { kind: 'account' | 'place'; id: string };
 type Block = { kind: 'table' | 'code' | 'image'; ordinal: number };
 type Controls = {
+  emoji?:
+    ((id: string, shortcode: string) => EmojiSlot | undefined) | undefined;
   openExternal?: ((destination: string) => void) | undefined;
   openMention?:
     ((target: Mention, anchor: HTMLButtonElement) => void) | undefined;
@@ -332,6 +336,7 @@ const phrasing = new Set([
   'br',
   'code',
   'md-emoji',
+  'md-emoji-picture',
   'md-link',
   'md-image',
   'md-mention',
@@ -398,6 +403,17 @@ function safePresentation(
                   : ':emoji:'
                 : alt,
             );
+            if (
+              source === 'reader-projection' &&
+              !literal &&
+              classification.kind === 'internal' &&
+              classification.target.kind === 'emoji'
+            )
+              return [
+                element('md-emoji-picture', [text(label)], {
+                  id: classification.target.id,
+                }),
+              ];
             const destination =
               classification.kind === 'external'
                 ? externalDestination(decoded)
@@ -532,7 +548,23 @@ function blockPart(kind: Block['kind']) {
   };
 }
 
+function EmojiPicture({ node, children }: Part) {
+  const { emoji } = useContext(ControlsContext);
+  const id = node?.properties.id;
+  const shortcode =
+    typeof children === 'string' ? children : wording(node?.children ?? []);
+  return (
+    <MarkdownEmojiPicture
+      shortcode={shortcode}
+      slot={
+        (typeof id === 'string' && emoji?.(id, shortcode)) || { status: 'text' }
+      }
+    />
+  );
+}
+
 const components = {
+  'md-emoji-picture': EmojiPicture,
   'md-link': External,
   'md-mention': MentionText,
   'md-emoji': ({ node, children }: Part) => (
@@ -605,19 +637,30 @@ class DocumentBoundary extends Component<
 export function ReadOnlyMarkdown({
   source,
   layout = 'block',
+  emoji,
+  messageSelection,
   openExternal,
   openMention,
   canOpenMention,
   renderBlock,
-}: Controls & { source: Source; layout?: Layout }) {
+}: Controls & { source: Source; layout?: Layout; messageSelection?: string }) {
   if (!source.markdown) return null;
   return (
-    <MarkdownBody inline={layout === 'inline'}>
+    <MarkdownBody
+      inline={layout === 'inline'}
+      messageSelection={messageSelection}
+    >
       <DocumentBoundary
         key={JSON.stringify([source.kind, layout, source.markdown])}
       >
         <ControlsContext.Provider
-          value={{ openExternal, openMention, canOpenMention, renderBlock }}
+          value={{
+            emoji,
+            openExternal,
+            openMention,
+            canOpenMention,
+            renderBlock,
+          }}
         >
           <Parsed
             markdown={source.markdown}

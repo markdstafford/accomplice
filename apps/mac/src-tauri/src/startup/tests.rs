@@ -132,6 +132,7 @@ fn runtime_scope_matches_only_the_resolved_origin_in_main() {
         for url in [
             format!("{origin}/health"),
             format!("{origin}/v1/stream?view=scratch"),
+            format!("{origin}/v1/items/r-test/preview/emoji?view=local-all"),
             if port == 80 {
                 "http://127.0.0.1/v1/scratch".into()
             } else {

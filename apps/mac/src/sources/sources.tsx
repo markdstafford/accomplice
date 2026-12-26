@@ -720,6 +720,13 @@ export function Sources({
               connected={source.status === 'connected'}
             />
             {source.status === 'connected' && renderImportant?.(source)}
+            {source.status === 'connected' &&
+              !source.grantedScopes.includes('emoji:read') && (
+                <p>
+                  For custom emoji pictures, add the emoji permission in Slack,
+                  reinstall the app, then choose Recheck.
+                </p>
+              )}
             {source.health.validationNotice && !validationDelayed && (
               <p role="status">Couldn’t check Slack access. We’ll try again.</p>
             )}

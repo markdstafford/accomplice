@@ -158,6 +158,7 @@ export interface SourceDatabase {
 export interface DatabaseStartup {
   filename: string;
   slackHistoryPort?: MessagePort;
+  slackPictureFixture?: true;
   slackLive?: { overlap?: number; testFaults?: true };
   /** Composition-only acceleration for synthetic emitted-worker tests. */
   slackHistoryTestSpeed?: number;

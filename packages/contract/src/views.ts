@@ -140,6 +140,51 @@ export const viewActionContext = extendedItemAttention.options[0]
   .extend({ checking: z.boolean() });
 export const previewParams = z.strictObject({ id: identifier });
 export const previewQuery = z.strictObject({ view: identifier });
+export const emojiRequestLimit = 8 * 1024;
+export const emojiBatchBytes = 512 * 1024;
+export const emojiPreviewBytes = 4 * 1024 * 1024;
+export const emojiPreviewVersions = 32;
+const emojiEntry = z.strictObject({
+  messageId: identifier,
+  emojiId: identifier,
+  version: z.int().positive(),
+});
+export const emojiDescriptor = emojiEntry.extend({
+  shortcode: z.string().regex(/^:[A-Za-z0-9_+-]{1,512}:$/),
+  encodedBytes: z
+    .int()
+    .positive()
+    .max(256 * 1024),
+  animated: z.boolean(),
+});
+export const previewEmojiInput = z.strictObject({
+  entries: z
+    .array(emojiEntry)
+    .min(1)
+    .max(8)
+    .refine(
+      (entries) =>
+        new Set(
+          entries.map(({ messageId, emojiId, version }) =>
+            JSON.stringify([messageId, emojiId, version]),
+          ),
+        ).size === entries.length,
+    ),
+});
+export const previewEmojiOutput = z.strictObject({
+  pictures: z
+    .array(
+      emojiEntry.extend({
+        mediaType: z.enum(['image/png', 'image/jpeg', 'image/gif']),
+        originalBase64: z.base64().min(4).max(174764),
+        stillBase64: z.base64().min(4).max(174764).optional(),
+      }),
+    )
+    .max(8),
+});
+export type EmojiDescriptor = z.infer<typeof emojiDescriptor>;
+export type PreviewEmojiInput = z.infer<typeof previewEmojiInput>;
+export type PreviewEmojiOutput = z.infer<typeof previewEmojiOutput>;
 const sourceUrl = z.url({ protocol: /^https$/ });
 export const previewPlace = z
   .strictObject({
@@ -157,6 +202,7 @@ export const previewBody = z.strictObject({
   place: z.string().nullable(),
   pins: z.array(viewProperty),
   places: z.array(previewPlace),
+  emoji: z.array(emojiDescriptor).optional(),
   messages: z.array(
     z.strictObject({
       id: identifier,

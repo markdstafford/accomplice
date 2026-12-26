@@ -130,6 +130,28 @@ export function writeSlackConnection(
     .run();
 }
 
+/** Persist the observed grant without rewriting the connection or its health. */
+export function writeObservedSlackScopes(
+  tx: DatabaseTransaction,
+  record: SourceRecord,
+  grantedScopes: string[],
+) {
+  if (grantedScopes.join(',') === record.identity.grantedScopes.join(','))
+    return;
+  tx.db
+    .update(slackConnections)
+    .set({ grantedScopes })
+    .where(eq(slackConnections.sourceId, record.id))
+    .run();
+  tx.recordChange({
+    kind: 'source-health-changed',
+    subjectKind: 'source',
+    subjectId: record.id,
+    viewHints: [],
+    data: {},
+  });
+}
+
 export function writeValidationTime(
   tx: DatabaseTransaction,
   id: string,

@@ -30,7 +30,7 @@ import {
 } from './map/index.js';
 import { anchorMappedObservation } from './map/identities.js';
 import { refreshDelay, registerPacing } from './pacing.js';
-import type { SlackPage, SlackReadRequest } from './read.js';
+import type { ContentPage, ContentReadRequest } from './read.js';
 import { getLive, historyAccess, placeOrder } from './live/state.js';
 import { SlackSession } from './session.js';
 import {
@@ -220,7 +220,7 @@ export class SlackBackfill {
     });
     this.#setPage(tx, page, { jobId });
   }
-  #request(run: Run, page: Page, record: SourceRecord): SlackReadRequest {
+  #request(run: Run, page: Page, record: SourceRecord): ContentReadRequest {
     switch (page.phase) {
       case 'discovery':
         return {
@@ -431,7 +431,7 @@ export class SlackBackfill {
     tx: DatabaseTransaction,
     run: Run,
     page: Page,
-    response: SlackPage,
+    response: ContentPage,
     ctx: MappingContext,
     admitted: number,
     accessEpoch: number | undefined,

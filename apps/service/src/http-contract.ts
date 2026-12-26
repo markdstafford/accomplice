@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   routes,
+  emojiRequestLimit,
   validateReply,
   type ErrorResponse,
   type ContractReply,
@@ -77,6 +78,7 @@ export function registerRoutes(
     app.route({
       method: route.method,
       url: route.path,
+      ...(key === 'readPreviewEmoji' && { bodyLimit: emojiRequestLimit }),
       async handler(request, reply) {
         const input = readRequest(route, request) as Input<K>;
         const result = await handlers[key](input, reply);

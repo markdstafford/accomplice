@@ -9,11 +9,12 @@ import {
   type SourceRecord,
 } from '@accomplice/sources';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
-import type { ReadMethod } from './read.js';
+import type { ReadMethod, SlackReadRequest } from './read.js';
 
 // Internal customer-built Slack apps use the standard Web API tiers. Stay below
 // Tier 3 (50+/min) and Tier 2 (20+/min) with a single token and one concurrent call.
 const perMinute = {
+  'emoji.list': 15,
   'team.profile.get': 15,
   'users.profile.get': 40,
   'users.conversations': 40,
@@ -22,14 +23,16 @@ const perMinute = {
   'bots.info': 40,
   'conversations.history': 40,
   'conversations.replies': 40,
-} satisfies Record<ReadMethod, number>;
-export const destination = (method: ReadMethod) => 'slack.' + method;
+} satisfies Record<SlackReadRequest['method'], number>;
+export const destination = (method: SlackReadRequest['method']) =>
+  'slack.' + method;
 export function registerPacing(jobs: Jobs, scale = 1) {
   // Only one Slack connection is supported; a shared local gate is conservative
   // across app replacement, while persisted Retry-After is app/workspace scoped.
-  for (const method of Object.keys(perMinute) as ReadMethod[])
+  for (const method of Object.keys(perMinute) as (keyof typeof perMinute)[])
     jobs.defineDestination(destination(method), {
-      ratePerSecond: (scale * perMinute[method]) / 60,
+      ratePerSecond:
+        ((method === 'emoji.list' ? 1 : scale) * perMinute[method]) / 60,
       burst: 1,
       maxInFlight: 1,
     });

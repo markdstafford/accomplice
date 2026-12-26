@@ -337,6 +337,13 @@
       "when": 1798163878085,
       "tag": "0047_ai_check_retry",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1798301459648,
+      "tag": "0048_slack_emoji_artwork",
+      "breakpoints": true
     }
   ]
 }

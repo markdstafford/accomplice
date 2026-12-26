@@ -169,6 +169,8 @@ export {
   MarkdownBlock,
   MarkdownBody,
   MarkdownEmoji,
+  MarkdownEmojiPicture,
+  type EmojiSlot,
   MarkdownHeading,
   MarkdownLink,
   MarkdownMention,

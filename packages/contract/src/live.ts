@@ -142,6 +142,7 @@ export const streamEvent = z.discriminatedUnion('type', [
   frame.extend({
     type: z.literal('preview-content-invalidated'),
     soft: z.literal(true).optional(),
+    emojiOnly: z.literal(true).optional(),
   }),
   frame.extend({
     type: z.literal('preview-invalidated'),

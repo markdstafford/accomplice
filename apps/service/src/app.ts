@@ -484,6 +484,10 @@ export function buildApp(deps: AppDependencies) {
         if (!deps.live) throw new StorageUnavailable();
         return deps.live.listViews(reply);
       },
+      readPreviewEmoji({ params, query, body }, reply) {
+        if (!deps.live) throw new StorageUnavailable();
+        return deps.live.previewEmoji(query.view, params.id, body, reply);
+      },
       getItemPreview({ params, query }, reply) {
         if (!deps.live) throw new StorageUnavailable();
         return deps.live.preview(query.view, params.id, reply);

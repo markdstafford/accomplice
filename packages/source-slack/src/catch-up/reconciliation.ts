@@ -50,7 +50,7 @@ import {
   memberTypes,
   positiveSlackRead,
   type SlackMemberType,
-  type SlackReadRequest,
+  type ContentReadRequest,
 } from '../read.js';
 import { retryFloor } from '../pacing.js';
 import { transientSlackDelayMs, type SlackBinding } from '../session.js';
@@ -1579,7 +1579,7 @@ export class SlackReconciliation {
     });
   }
 
-  #readRequest(u: Unit, binding: SlackBinding): SlackReadRequest {
+  #readRequest(u: Unit, binding: SlackBinding): ContentReadRequest {
     const common = { cursor: u.cursor, reconciliation: true as const };
     if (u.lane === 'discovery')
       return {

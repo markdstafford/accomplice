@@ -42,6 +42,7 @@ export type ViewPresentation =
       withdrawnAt: ViewState['withdrawnAt'];
       marker?: ViewMarker;
       previewContentAt?: number;
+      previewEmojiAt?: number;
       previewResetAt?: number;
       previewHeld?: boolean;
       previewPurges?: ViewState['previewPurges'];
@@ -54,6 +55,7 @@ export type ReadPreviewAccess = (key: string) =>
       generation: number;
       marker: ViewMarker;
       contentAt: number | undefined;
+      emojiAt?: number;
       invalidatedAt: number | undefined;
       withdrawnAt: number | undefined;
     }
@@ -86,6 +88,10 @@ export function useLiveView(
     engine.subscribeCache,
     engine.getPreviewContentAt,
   );
+  const previewEmojiAt = useSyncExternalStore(
+    engine.subscribeCache,
+    engine.getPreviewEmojiAt,
+  );
   const previewResetAt = useSyncExternalStore(
     engine.subscribeCache,
     engine.getPreviewResetAt,
@@ -107,6 +113,7 @@ export function useLiveView(
           projection,
           withdrawnAt,
           ...(marker ? { marker } : {}),
+          ...(previewEmojiAt !== undefined && { previewEmojiAt }),
           ...(previewContentAt !== undefined && { previewContentAt }),
           ...(previewResetAt !== undefined && { previewResetAt }),
           ...(previewHeld && { previewHeld }),
@@ -120,6 +127,7 @@ export function useLiveView(
     withdrawnAt,
     marker,
     previewContentAt,
+    previewEmojiAt,
     previewResetAt,
     previewHeld,
     previewPurges,
@@ -191,6 +199,9 @@ export class LiveView {
       generation: view.generation,
       marker: state.marker,
       contentAt: state.previewContentAt,
+      ...(state.previewEmojiAt !== undefined && {
+        emojiAt: state.previewEmojiAt,
+      }),
       invalidatedAt: state.working.invalidations?.get(key),
       withdrawnAt: this.access.get().get(key),
     };
@@ -355,6 +366,7 @@ export class LiveView {
     }
   }
 
+  getPreviewEmojiAt = () => this.#get()?.previewEmojiAt;
   getPreviewContentAt = () => this.#get()?.previewContentAt;
   getPreviewResetAt = () => this.#get()?.previewResetAt;
   getPreviewHeld = () => this.#get()?.previewHeld;

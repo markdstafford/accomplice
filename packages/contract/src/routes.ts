@@ -5,6 +5,8 @@ import {
   previewParams,
   previewQuery,
   previewBody,
+  previewEmojiInput,
+  previewEmojiOutput,
 } from './views.js';
 import * as profile from './profile.js';
 import * as setup from './onboarding.js';
@@ -242,6 +244,16 @@ export const routes = {
     params: previewParams,
     query: previewQuery,
     responses: { 200: json(previewBody) },
+    errors: ['not_found'],
+  }),
+  readPreviewEmoji: endpoint({
+    operationId: 'readPreviewEmoji',
+    method: 'POST',
+    path: '/v1/items/:id/preview/emoji',
+    params: previewParams,
+    query: previewQuery,
+    body: previewEmojiInput,
+    responses: { 200: json(previewEmojiOutput) },
     errors: ['not_found'],
   }),
   getViewSnapshot: endpoint({

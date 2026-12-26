@@ -1,6 +1,6 @@
 ---
 created: 2026-11-30
-last_updated: 2026-12-23
+last_updated: 2026-12-26
 status: active
 roadmap: foundation
 ---
@@ -145,11 +145,19 @@ Each state says what is true and what happens next, with at most one button.
 ### When something is wrong
 
 - **Healthy:** nothing is shown.
-- **Degraded** (the app still works, for example a source needs to be reconnected): a warning icon
-  appears in the toolbar. Selecting it says what is wrong and where to fix it.
-- **Broken** (what the user is looking at is wrong or out of date): the icon, and a banner at the top of
-  the list. When the list itself has to be held back, as when the service is not running, the centered
-  state described above takes the banner's place.
+- **Recovering** (the app is working on it, for example an AI provider is not answering and the app keeps
+  trying): a warning icon appears in the toolbar. Pointing at it or selecting it lists everything that is
+  wrong, across sources and AI, with a button for each Settings page where something can be fixed.
+- **Needs the user** (for example, a source is disconnected or an AI provider has signed the user out):
+  the icon, and a banner across the list and preview in every mode. The banner says what stopped and that
+  some things may be missing or out of date. Its one button opens the Settings page with the fix, or the
+  icon's list when the problems are on more than one page. The user can dismiss the banner. The icon
+  stays, and the banner returns if the problem is fixed and then happens again.
+- **Unavailable** (the list has to be held back, as when the service is not running): the centered state
+  described above takes the banner's place.
+
+Priya's Claude subscription signs out while she is triaging. A banner says so and offers to open AI
+settings. She dismisses it and finishes the queue. The icon stays in the toolbar until she signs in.
 
 ## Settings
 
@@ -214,8 +222,10 @@ reduced motion, the calm style is used.
 - To do and pinned views show a plain title, with no view chips (user, 2026-11-30).
 - Chat is entered from search, can be pinned in place of the views or fill the content area, and is not
   usually about one item (user, 2026-11-30).
-- Nothing is shown when everything is healthy; an icon when degraded; an icon and a message when broken
-  (user, 2026-11-30).
+- Nothing is shown when everything is healthy (user, 2026-11-30); an icon while the app is recovering;
+  an icon and a banner when the user has to act (user, 2026-12-26).
+- The banner also appears in reading mode and triage mode. It interrupts their focus, because these
+  problems are rare and matter more (user, 2026-12-26).
 - The confirmation appears where the thing was; markers leave on a timer; Undo is a stack (user,
   2026-11-30).
 - Changes to settings save as they are made, except deliberate and destructive actions (user,

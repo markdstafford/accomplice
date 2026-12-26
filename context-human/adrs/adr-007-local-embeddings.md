@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-12-26
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -26,17 +26,19 @@ What matters most:
   a month of history should take minutes, not hours.
 - **Runs inside the service** (ADR-001) without a second runtime to install.
 - **Works on the Mac's GPU now and on a Linux host later.**
-- **Replaceable**, because embedding is a routable task (ADR-006).
+- **Replaceable**, so a later release can move to a better model.
 
 ## Decision
 
-The default embedding profile is **Qwen3-Embedding-0.6B**, at **full 16-bit precision**, run inside
+The embedding model is **Qwen3-Embedding-0.6B**, at **full 16-bit precision**, run inside
 the service through **node-llama-cpp** (llama.cpp's Node.js bindings), which uses the Mac's GPU through
 Metal and the CPU or other GPUs elsewhere.
 
 - **Pinned model.** The exact model file and its checksum are part of the default configuration. The
   service downloads it on first start (it isn't bundled with the app), verifies it, and never upgrades
   it silently: a different model or version is a different embedding profile.
+- **Chosen by the app.** A better model ships with an app update, which starts a rebuild. Settings shows
+  the current model and whether it is ready.
 - **What gets embedded.** The input recipe is part of the profile, so changing it defines a new
   embedding space (ADR-006):
   - **A conversation unit with its messages**: its places and title, then its messages in order, each
@@ -99,8 +101,8 @@ Send text to a provider's embedding endpoint.
 - A per-call cost on the highest-volume task.
 - Every conversation's text leaves the machine for embedding.
 
-**Why not chosen:** Local embedding is good enough at this scale and costs nothing per call; a hosted
-API remains available by routing (ADR-006).
+**Why not chosen:** Local embedding is good enough at this scale and costs nothing per call. Keeping
+vectors apart by profile leaves room to add a hosted API later.
 
 ### Option 2: MLX through a Python helper
 

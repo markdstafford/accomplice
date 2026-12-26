@@ -123,7 +123,7 @@ test('Enable needs only a checked connection and a chosen task', async () => {
     );
     expect(container.querySelector('form')).toBeNull();
     expect(container.textContent).toContain(
-      'If extra usage is on for your seat, checks can cost money after the allowance runs out.',
+      'If your provider charges for use beyond it, checks can cost money after the allowance runs out.',
     );
     expect(button('Enable').disabled).toBe(true);
     await act(async () =>

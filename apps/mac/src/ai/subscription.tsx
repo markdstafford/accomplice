@@ -222,10 +222,6 @@ export function ClaudeTeamSettings({
           <p>
             Selected: Claude Team · {binding.label} · {binding.model}
           </p>
-          <p>
-            One Accomplice submission may make multiple provider requests.
-            Actual debit may be unknown.
-          </p>
           <fieldset disabled={disabled}>
             <legend>Tasks to enable or resume</legend>
             {!choices.length && <p>No compatible tasks selected in Routing.</p>}
@@ -252,8 +248,9 @@ export function ClaudeTeamSettings({
             </p>
           )}
           <p>
-            Checks use your Claude plan’s allowance. If extra usage is on for
-            your seat, checks can cost money after the allowance runs out.
+            Checks use your subscription’s allowance. If your provider charges
+            for use beyond it, checks can cost money after the allowance runs
+            out.
           </p>
           {state.pause?.reason === 'ambiguous' && (
             <CheckField

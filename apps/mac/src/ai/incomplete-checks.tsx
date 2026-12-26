@@ -45,8 +45,7 @@ const reasonText: Record<Status['reason'], string> = {
   truncated: 'The answer is longer than this AI profile allows.',
   interrupted: 'This check stopped before the answer arrived.',
   'service-stopped': 'Accomplice stopped before the answer arrived.',
-  'team-permission':
-    "Accomplice doesn't have permission to send this Claude Team check.",
+  'team-permission': "Claude Team isn't turned on for this check.",
   storage: "Accomplice couldn't save the answer.",
   'attempts-used-up': "Accomplice couldn't finish this check.",
   'team-review':

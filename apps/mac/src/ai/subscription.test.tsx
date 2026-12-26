@@ -14,10 +14,6 @@ const empty: AiSubscriptionState = {
   candidate: null,
   checkedAt: null,
   binding: null,
-  billing: 'unknown',
-  policyStatus: 'missing',
-  policy: null,
-  authorized: null,
   enabled: [],
   pause: null,
   routes: [],
@@ -74,6 +70,66 @@ test('Connect gives sign-in instructions, and Check alone submits a non-inferenc
     });
     await act(async () => finish(Response.json(empty)));
     expect(container.textContent).not.toContain('Checking…');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+test('Enable needs only a checked connection and a chosen task', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const button = (label: string) =>
+    [...container.querySelectorAll('button')].find(
+      (node) => node.textContent === label,
+    )!;
+  try {
+    await act(async () =>
+      root.render(
+        <OverlayScope target={container}>
+          <ClaudeTeamSettings
+            state={{
+              ...empty,
+              status: 'ready-to-enable',
+              checkedAt: 1,
+              binding: {
+                revision: 1,
+                label: 'Invented Team',
+                model: 'claude-haiku-5-5',
+                code: '1',
+                sdk: '1',
+              },
+              routes: [
+                {
+                  task: 'conversation-summary',
+                  revisionId: 'team:1',
+                  routeVersion: 1,
+                  profileName: 'Team summary',
+                  compatible: ['summary'],
+                  unavailable: [],
+                  reason: null,
+                },
+              ],
+            }}
+            client={createClient({ baseUrl: 'http://127.0.0.1:1', secret: '' })}
+            change={async () => undefined}
+            disabled={false}
+          />
+        </OverlayScope>,
+      ),
+    );
+    expect(container.querySelector('form')).toBeNull();
+    expect(container.textContent).toContain(
+      'If extra usage is on for your seat, checks can cost money after the allowance runs out.',
+    );
+    expect(button('Enable').disabled).toBe(true);
+    await act(async () =>
+      container.querySelector<HTMLElement>('[role="checkbox"], input')!.click(),
+    );
+    expect(button('Enable').disabled).toBe(false);
   } finally {
     await act(async () => root.unmount());
     container.remove();

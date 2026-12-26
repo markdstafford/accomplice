@@ -133,10 +133,10 @@ test('emitted boot logs an injected checked-runtime rejection to its own private
         fetch(input, { ...init, signal: AbortSignal.timeout(6000) }),
     });
     const server = { client, conversation };
-    const { attest, scope } = await configureTeam(server, 'included');
+    const { ready, scope } = await configureTeam(server);
     await postTeamMessage(server, 1, 'CPLAN', 'invented-prompt-secret');
     await client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+      body: { ...scope, action: 'enable', expectedVersion: ready.version },
     });
     // Enabling Team seeds the summary asynchronously. Wait for the real job
     // before advancing its clock past the normal generated-work debounce.

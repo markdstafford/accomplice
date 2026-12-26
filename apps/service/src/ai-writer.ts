@@ -141,7 +141,6 @@ export class AiWriter {
               : read.kind === 'subscription'
                 ? safeSubscription(
                     db,
-                    Date.now(),
                     this.runtime?.storageSince(teamDestination) !== undefined,
                   )
                 : readConfiguration(

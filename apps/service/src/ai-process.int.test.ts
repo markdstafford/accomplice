@@ -1571,98 +1571,12 @@ function teamSummaryAttempts() {
   );
 }
 
-test('Team writer fences stale observations and does not renew evidence by inspecting or resaving', async () => {
-  seedTeamSource();
-  const server = await launch(undefined, false, false, undefined, true);
-  const { client } = server;
-  const { attest, scope } = await configureTeam(server, 'unknown');
-  const { owner, expiresAt, binding, ...policy } = attest.policy!;
-  expect(owner).toBe('owner');
-  expect(expiresAt).toBe(
-    Math.min(policy.observedAt, policy.permissionObservedAt) + 30 * 86400_000,
-  );
-
-  const checked = await client.updateAiSubscription({
-    body: { action: 'check', expectedVersion: attest.version },
-  });
-  expect(checked.policy?.expiresAt).toBe(expiresAt);
-  const save = (
-    observed = policy,
-    scoped = binding,
-    version = checked.version,
-  ) =>
-    client.updateAiSubscription({
-      body: {
-        action: 'attest',
-        binding: scoped,
-        expectedVersion: version,
-        policy: observed,
-      },
-    });
-  await expect(save(policy, binding + 1)).rejects.toMatchObject({
-    status: 409,
-  });
-  await expect(
-    save({ ...policy, observedAt: policy.observedAt - 1 }),
-  ).rejects.toMatchObject({ status: 409 });
-  await expect(
-    save({ ...policy, permissionObservedAt: Date.now() + 60_000 }),
-  ).rejects.toMatchObject({ status: 409 });
-  const same = await save();
-  expect(same.policy?.expiresAt).toBe(expiresAt);
-  expect(same.evidence).toBe(checked.evidence);
-  await expect(
-    client.updateAiSubscription({
-      body: {
-        ...scope,
-        action: 'authorize',
-        expectedVersion: same.version,
-        category: 'unknown',
-        expiresAt: expiresAt + 1,
-      },
-    }),
-  ).rejects.toMatchObject({ status: 409 });
-  const denied = await save(
-    { ...policy, permission: false },
-    binding,
-    same.version,
-  );
-  expect(denied.policyStatus).toBe('denied');
-  await expect(
-    client.updateAiSubscription({
-      body: {
-        ...scope,
-        action: 'enable',
-        evidence: denied.evidence,
-        expectedVersion: denied.version,
-      },
-    }),
-  ).rejects.toMatchObject({ status: 409 });
-  expect((await server.state()).teamCalls).toEqual([]);
-  await server.stop();
-}, 30_000);
-
-test('emitted Team summary waits for scoped consent and publishes through the normal job', async () => {
+test('emitted Team summary waits for Enable and publishes through the normal job', async () => {
   seedTeamSource();
   const server = await launch(undefined, false, false, undefined, 'installed');
   const { client } = server;
-  const { attest, scope, profile } = await configureTeam(server, 'unknown');
+  const { ready, scope, profile } = await configureTeam(server);
   const { address, messageId } = await postTeamMessage(server);
-  await expect(
-    client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: attest.version },
-    }),
-  ).rejects.toMatchObject({ status: 409 });
-  const authorized = await client.updateAiSubscription({
-    body: {
-      ...scope,
-      action: 'authorize',
-      expectedVersion: attest.version,
-      category: 'unknown',
-      expiresAt: Date.now() + 60 * 60_000,
-    },
-  });
-  expect(authorized.status).toBe('ready-to-enable');
   expect((await server.state()).teamCalls).toEqual([]);
   expect(
     db((db) =>
@@ -1679,7 +1593,7 @@ test('emitted Team summary waits for scoped consent and publishes through the no
         body: {
           ...scope,
           action: 'enable',
-          expectedVersion: authorized.version,
+          expectedVersion: ready.version,
         },
       })
     ).enabled,
@@ -1790,11 +1704,11 @@ test('emitted Team summary waits for scoped consent and publishes through the no
 test('a Team handoff interrupted by restart retries without using answered allowance', async () => {
   seedTeamSource();
   const before = await launch(undefined, false, false, undefined, true);
-  const { attest, scope } = await configureTeam(before, 'included');
+  const { ready, scope } = await configureTeam(before);
   await before.state({ mode: 'barrier' });
   const { address } = await postTeamMessage(before);
   await before.client.updateAiSubscription({
-    body: { ...scope, action: 'enable', expectedVersion: attest.version },
+    body: { ...scope, action: 'enable', expectedVersion: ready.version },
   });
   await vi.waitFor(
     async () => {
@@ -1832,11 +1746,11 @@ test.each(['prepare-barrier', 'barrier'] as const)(
   async (mode) => {
     seedTeamSource();
     const server = await launch(undefined, false, false, undefined, true);
-    const { attest, scope } = await configureTeam(server, 'included');
+    const { ready, scope } = await configureTeam(server);
     await server.state({ mode });
     const { address } = await postTeamMessage(server);
     const enabled = await server.client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+      body: { ...scope, action: 'enable', expectedVersion: ready.version },
     });
     await vi.waitFor(
       async () => {
@@ -1887,11 +1801,11 @@ test.each(['prepare-barrier', 'barrier'] as const)(
 test('matching Team inspection allows one real trial without a manual Resume', async () => {
   seedTeamSource();
   const server = await launch(undefined, false, false, undefined, true);
-  const { attest, scope } = await configureTeam(server, 'included');
+  const { ready, scope } = await configureTeam(server);
   await server.state({ mode: 'quota' });
   const { address } = await postTeamMessage(server);
   await server.client.updateAiSubscription({
-    body: { ...scope, action: 'enable', expectedVersion: attest.version },
+    body: { ...scope, action: 'enable', expectedVersion: ready.version },
   });
   const paused = await waitFor(
     async () => {
@@ -1932,7 +1846,7 @@ test.each([false, true])(
     seedTeamSource();
     const server = await launch(undefined, false, false, undefined, true);
     const { client } = server;
-    const { attest, scope } = await configureTeam(server, 'included');
+    const { ready, scope } = await configureTeam(server);
     const api = await client.updateAiProfile({
       params: { id: 'stronger' },
       body: {
@@ -1948,7 +1862,7 @@ test.each([false, true])(
     await server.state({ mode: 'ambiguous' });
     const { address } = await postTeamMessage(server);
     await client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+      body: { ...scope, action: 'enable', expectedVersion: ready.version },
     });
     const hour = 3_600_000;
     const saved = () =>
@@ -2012,24 +1926,10 @@ test.each([false, true])(
     expect(before.due_at - before.sent_at).toBe(16 * hour);
     if (ownerHold) {
       const current = await client.getAiSubscription({});
-      const denied = await client.updateAiSubscription({
-        body: {
-          action: 'attest',
-          binding: scope.binding,
-          expectedVersion: current.version,
-          policy: {
-            permissionSource: 'workspace-admin',
-            permissionObservedAt: Date.now(),
-            source: 'workspace-admin',
-            observedAt: Date.now(),
-            permission: false,
-            allowance: 'available',
-            extraUsage: 'disabled',
-            usesCredits: false,
-          },
-        },
+      const held = await client.updateAiSubscription({
+        body: { action: 'disable', expectedVersion: current.version },
       });
-      expect(denied.pause?.reason).toBe('permission');
+      expect(held.enabled).toEqual([]);
       expect(await client.listAiIncompleteChecks({ query: {} })).toMatchObject({
         items: [
           { check: 'summary', condition: 'team-review', retryAtMs: null },
@@ -2047,7 +1947,7 @@ test.each([false, true])(
     });
     const team = await client.getAiSubscription({});
     expect(team.enabled).toEqual([]);
-    expect(team.pause?.reason ?? null).toBe(ownerHold ? 'permission' : null);
+    expect(team.pause).toBeNull();
     expect(await client.listAiIncompleteChecks({ query: {} })).toMatchObject({
       items: [
         {
@@ -2169,11 +2069,11 @@ test.each([
   async (mode, reason, attempts) => {
     seedTeamSource();
     const server = await launch(undefined, false, false, undefined, true);
-    const { attest, scope } = await configureTeam(server, 'included');
+    const { ready, scope } = await configureTeam(server);
     await server.state({ mode });
     const { address } = await postTeamMessage(server);
     await server.client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+      body: { ...scope, action: 'enable', expectedVersion: ready.version },
     });
     await vi.waitFor(
       async () => {
@@ -2234,7 +2134,7 @@ test.each([
 
 async function enableTeamSplit(server: Awaited<ReturnType<typeof launch>>) {
   const { client } = server;
-  const { scope, profile } = await configureTeam(server, 'included');
+  const { scope, profile } = await configureTeam(server);
   const before = (await client.listAiRoutes({})).items.find(
     (route) => route.task === 'grouping-judge',
   )!;
@@ -2645,7 +2545,7 @@ test.each([
       undefined,
       'installed',
     );
-    const { attest, scope } = await configureTeam(server, 'included');
+    const { ready, scope } = await configureTeam(server);
     await server.state({ mode });
     const { address } = await postTeamMessage(
       server,
@@ -2654,7 +2554,7 @@ test.each([
       'invented-prompt-secret',
     );
     await server.client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+      body: { ...scope, action: 'enable', expectedVersion: ready.version },
     });
     const quota = mode === 'quota';
     const ambiguous = mode === 'ambiguity' || mode === 'lost-reply';
@@ -2771,14 +2671,14 @@ test.each([
       undefined,
       'installed',
     );
-    const { attest, scope } = await configureTeam(server, 'included');
+    const { ready, scope } = await configureTeam(server);
     await server.state({ mode: 'valid-none-init' });
     const {
       address,
       messages: [original],
     } = await postTeamMessage(server);
     await server.client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+      body: { ...scope, action: 'enable', expectedVersion: ready.version },
     });
     await vi.waitFor(
       async () => {
@@ -2847,7 +2747,7 @@ test.each([
 test('an admitted Team identity mismatch retries once after the owner checks the binding and resumes', async () => {
   seedTeamSource();
   const server = await launch(undefined, false, false, undefined, 'installed');
-  const { attest, scope } = await configureTeam(server, 'included');
+  const { ready, scope } = await configureTeam(server);
   await server.state({ mode: 'invalid-stream-model' });
   const { address } = await postTeamMessage(
     server,
@@ -2856,7 +2756,7 @@ test('an admitted Team identity mismatch retries once after the owner checks the
     'Synthetic summary',
   );
   await server.client.updateAiSubscription({
-    body: { ...scope, action: 'enable', expectedVersion: attest.version },
+    body: { ...scope, action: 'enable', expectedVersion: ready.version },
   });
   const paused = await waitFor(
     async () => {

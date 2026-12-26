@@ -106,7 +106,7 @@ export function readIncompleteChecks(
     sql` `,
   );
   const team = subscription(db);
-  const teamOwnerBlock = subscriptionOwnerBlock(team, now);
+  const teamOwnerBlock = subscriptionOwnerBlock(team);
   const teamWait =
     team.availability?.binding === team.binding?.revision
       ? team.availability

@@ -3,16 +3,12 @@ import {
   aiInputBudgets,
   aiSubscriptionBindings,
   aiSubscriptionCalls,
-  allowedBilling,
-  billing,
   blockedRoute,
   compatible,
   ConfigError,
   enabled,
   hasSelection,
   matchesBinding,
-  policyStatus,
-  policyValidityMs,
   sameRuntime,
   saveSubscription,
   snapshot,
@@ -94,70 +90,23 @@ function validSelections(
     })
   );
 }
-function permissionPause(state: SubscriptionState, now: number) {
-  if (!state.binding || !state.grant) return null;
-  if (policyStatus(state, now) !== 'current')
-    return {
-      reason: 'permission' as const,
-      at: state.policy?.expiresAt ?? now,
-    };
-  if (!allowedBilling(state, state.grant.selections, now))
-    return {
-      reason: 'billing' as const,
-      at: state.authorization?.expiresAt ?? now,
-    };
-  return null;
-}
-
-function effectiveSubscriptionPause(state: SubscriptionState, now: number) {
-  const expired = permissionPause(state, now);
-  return (
-    state.pause ??
-    (expired && {
-      ...expired,
-      generation: state.generation,
-      independentReview: false,
-    })
-  );
-}
-
-export function subscriptionOwnerBlock(state: SubscriptionState, now: number) {
-  const pause = effectiveSubscriptionPause(state, now);
+export function subscriptionOwnerBlock({ pause, grant }: SubscriptionState) {
   if (pause?.reason === 'restart') return;
-  if (pause)
-    return pause.reason === 'billing' || pause.reason === 'permission'
-      ? 'team-permission'
-      : 'team-review';
-  if (!state.grant) return 'team-permission';
-}
-
-export function holdExpiredTeamPermission(
-  tx: DatabaseTransaction,
-  now: number,
-) {
-  const state = subscription(tx.db);
-  const expired = permissionPause(state, now);
-  if (!expired || state.pause) return;
-  pauseState(state, expired.reason, now);
-  state.version++;
-  saveSubscription(tx.db, state);
+  if (pause) return 'team-review';
+  if (!grant) return 'team-permission';
 }
 
 export function safeSubscription(
   db: ReadDatabase,
-  now = Date.now(),
   storage = false,
 ): AiSubscriptionState {
   const s = subscription(db);
   const candidate = s.check?.value;
-  const { binding } = s;
-  const pause = effectiveSubscriptionPause(s, now);
+  const { binding, pause } = s;
   const availability =
     !pause && s.grant && binding && s.availability?.binding === binding.revision
       ? s.availability
       : null;
-  const status = policyStatus(s, now);
-  const policy = status === 'missing' ? null : s.policy;
   const choices = selected(db).map(({ selection, revision }) => {
     const recipes = subscriptionRecipes[selection.task];
     const available = recipes.filter((recipe) =>
@@ -185,22 +134,7 @@ export function safeSubscription(
   const active =
     availability || storage
       ? []
-      : choices.filter((r) => r.compatible.length > 0 && enabled(s, r, now));
-  const risk = s.authorization;
-  const authorized =
-    status === 'current' &&
-    risk &&
-    policy &&
-    risk.expiresAt <= policy.expiresAt &&
-    risk.expiresAt > now &&
-    risk.binding === binding?.revision &&
-    risk.evidence === s.evidence
-      ? {
-          category: risk.category,
-          selections: risk.selections,
-          expiresAt: risk.expiresAt,
-        }
-      : null;
+      : choices.filter((r) => r.compatible.length > 0 && enabled(s, r));
   const catchingUp =
     !storage &&
     !pause &&
@@ -236,11 +170,7 @@ export function safeSubscription(
           ? 'not-connected'
           : active.length
             ? 'enabled'
-            : !s.disabled &&
-                policy?.permission &&
-                choices.some(
-                  (r) => r.compatible.length && allowedBilling(s, [r], now),
-                )
+            : !s.disabled && choices.some((r) => r.compatible.length)
               ? 'ready-to-enable'
               : 'dispatch-off',
     candidate: candidate
@@ -261,12 +191,7 @@ export function safeSubscription(
           sdk: binding.sdk,
         }
       : null,
-    billing:
-      status === 'current' || status === 'denied' ? billing(policy) : 'unknown',
-    policyStatus: status,
-    policy,
     pause,
-    authorized,
     enabled: active.map(({ task, revisionId, routeVersion }) => ({
       task,
       revisionId,
@@ -298,7 +223,6 @@ function pauseState(
   }
   if (reason === 'ambiguous') s.incident ??= s.binding;
   s.pause = { reason, generation: ++s.generation, at: now, independentReview };
-  s.recovery = null;
 }
 function wake(tx: DatabaseTransaction, jobs: Jobs, selections: Selection[]) {
   for (const { task } of selections) jobs.unblock(tx, blockedRoute(task));
@@ -354,7 +278,7 @@ export class SubscriptionWriter {
                 if (checked === undefined) conflict();
                 if (incompatible && s.binding) {
                   pauseState(s, 'runtime', now);
-                  s.grant = s.authorization = null;
+                  s.grant = null;
                   s.availability = null;
                   s.evidence++;
                   break;
@@ -365,17 +289,8 @@ export class SubscriptionWriter {
                     s.grant &&
                     (!s.pause || s.pause.reason === 'restart')
                   ) {
-                    if (!allowedBilling(s, s.grant.selections, now)) {
-                      pauseState(
-                        s,
-                        permissionPause(s, now)?.reason ?? 'billing',
-                        now,
-                      );
-                      s.grant = null;
-                    } else {
-                      if (s.pause?.reason === 'restart') s.pause = null;
-                      parkAvailability(s, 'session', now);
-                    }
+                    if (s.pause?.reason === 'restart') s.pause = null;
+                    parkAvailability(s, 'session', now);
                   } else if (!s.binding) s.check = { at: now, value: null };
                   break;
                 }
@@ -384,18 +299,15 @@ export class SubscriptionWriter {
                   if (!s.pause || s.pause.reason === 'restart')
                     pauseState(s, 'runtime', now);
                   s.grant = null;
-                  s.authorization = null;
                   s.evidence++;
                   s.availability = null;
                 } else if (s.pause?.reason === 'restart') {
                   const g = s.grant;
                   if (
                     g &&
-                    s.policy?.permission &&
                     g.binding === s.binding?.revision &&
                     g.evidence === s.evidence &&
-                    validSelections(tx.db, s, g.selections) &&
-                    allowedBilling(s, g.selections, now)
+                    validSelections(tx.db, s, g.selections)
                   ) {
                     s.pause = null;
                     wakes = g.selections;
@@ -403,17 +315,6 @@ export class SubscriptionWriter {
                     pauseState(s, 'runtime', now);
                     s.grant = null;
                   }
-                } else if (
-                  !s.pause &&
-                  s.grant &&
-                  !allowedBilling(s, s.grant.selections, now)
-                ) {
-                  pauseState(
-                    s,
-                    permissionPause(s, now)?.reason ?? 'billing',
-                    now,
-                  );
-                  s.grant = null;
                 } else if (
                   !s.pause &&
                   s.grant &&
@@ -458,184 +359,72 @@ export class SubscriptionWriter {
                   .insert(aiSubscriptionBindings)
                   .values({ revision: s.binding.revision, binding: s.binding })
                   .run();
-                s.grant = s.policy = s.authorization = s.recovery = null;
+                s.grant = null;
                 if (s.pause?.reason !== 'ambiguous') s.pause = null;
                 s.evidence++;
                 s.generation++;
                 break;
               }
-              case 'attest': {
-                const prior = s.policy;
-                const p = action.policy;
-                const expiresAt =
-                  Math.min(p.observedAt, p.permissionObservedAt) +
-                  policyValidityMs;
-                if (
-                  !s.binding ||
-                  action.binding !== s.binding.revision ||
-                  !sameRuntime(s.binding, s.check?.value) ||
-                  p.observedAt > now ||
-                  p.permissionObservedAt > now ||
-                  p.observedAt < (prior?.observedAt ?? 0) ||
-                  p.permissionObservedAt < (prior?.permissionObservedAt ?? 0) ||
-                  expiresAt <= now
-                )
-                  return conflict();
-                if (
-                  prior?.binding === action.binding &&
-                  (p.observedAt === prior.observedAt ||
-                    p.permissionObservedAt === prior.permissionObservedAt)
-                ) {
-                  // Reusing one observation is fine only if the associated claim
-                  // is identical. Withdrawal never has to wait for a later tick.
-                  if (
-                    (p.observedAt === prior.observedAt &&
-                      (p.source !== prior.source ||
-                        p.allowance !== prior.allowance ||
-                        p.extraUsage !== prior.extraUsage ||
-                        p.usesCredits !== prior.usesCredits)) ||
-                    (p.permissionObservedAt === prior.permissionObservedAt &&
-                      (p.permissionSource !== prior.permissionSource ||
-                        (p.permission && !prior.permission)))
-                  )
-                    return conflict();
-                  if (
-                    p.observedAt === prior.observedAt &&
-                    p.permissionObservedAt === prior.permissionObservedAt &&
-                    p.permission === prior.permission
-                  )
-                    break;
-                }
-                if (s.grant && !s.pause)
-                  pauseState(s, p.permission ? 'billing' : 'permission', now);
-                s.policy = {
-                  ...p,
-                  binding: action.binding,
-                  expiresAt,
-                  owner: 'owner',
-                };
-                s.grant = s.authorization = null;
-                s.evidence++;
-                s.generation++;
-                break;
-              }
-              case 'authorize':
               case 'enable':
               case 'resume': {
                 const { binding, evidence, selections } = action;
                 if (
                   binding !== s.binding?.revision ||
                   evidence !== s.evidence ||
-                  policyStatus(s, now) !== 'current' ||
                   !validSelections(tx.db, s, selections)
                 )
                   conflict();
-                if (action.action === 'authorize') {
+                if (action.action === 'resume') {
+                  const { pause } = s;
                   if (
-                    billing(s.policy) !== action.category ||
-                    action.expiresAt <= now ||
-                    action.expiresAt > s.policy!.expiresAt
+                    !pause ||
+                    pause.generation !== action.pauseGeneration ||
+                    !s.check ||
+                    !s.binding ||
+                    !sameRuntime(s.binding, s.check.value) ||
+                    s.check.at <= pause.at ||
+                    (pause.reason === 'ambiguous' && !action.acknowledgeHold)
                   )
                     conflict();
-                  if (
-                    !s.pause &&
-                    s.grant &&
-                    !allowedBilling(s, s.grant.selections, now)
-                  ) {
-                    pauseState(s, 'billing', now);
-                    s.grant = null;
-                  }
-                  // A replacement authorization is not a new dispatch grant.
-                  // Fence the prior selection before recording the new exposure.
-                  s.grant = null;
-                  s.generation++;
-                  s.authorization = {
-                    binding,
-                    evidence,
-                    selections,
-                    category: action.category,
-                    expiresAt: action.expiresAt,
-                  };
-                } else {
-                  if (!allowedBilling(s, selections, now)) conflict();
-                  if (action.action === 'resume') {
-                    const pause = effectiveSubscriptionPause(s, now);
-                    if (
-                      !pause ||
-                      pause.generation !== action.pauseGeneration ||
-                      !s.check ||
-                      !s.binding ||
-                      !sameRuntime(s.binding, s.check.value) ||
-                      s.check.at <= pause.at ||
-                      (pause.reason === 'permission' &&
-                        (s.policy?.permissionObservedAt ?? 0) <= pause.at) ||
-                      (pause.reason === 'quota' &&
-                        s.recovery?.generation !== pause.generation) ||
-                      (pause.reason === 'ambiguous' && !action.acknowledgeHold)
-                    )
-                      conflict();
-                    if (pause?.reason === 'ambiguous')
-                      for (const { logicalKey } of heldLogicalInputs(
-                        tx.db,
-                      ).all()) {
-                        this.jobs.unblock(tx, incidentWait(logicalKey));
-                        this.jobs.unblock(tx, modelInputWait(logicalKey));
-                      }
-                    if (pause?.reason === 'ambiguous')
-                      for (const { id } of tx.db
-                        .select({ id: aiSubscriptionCalls.id })
-                        .from(aiSubscriptionCalls)
-                        .where(eq(aiSubscriptionCalls.status, 'held'))
-                        .all())
-                        settleSubscription(
-                          tx,
-                          id,
-                          now,
-                          'ambiguous',
-                          undefined,
-                          { handoff: 'indeterminate' },
-                        );
-                    if (pause?.reason === 'ambiguous') {
-                      s.availability = null;
-                      s.dispatchSuspect = null;
+                  if (pause?.reason === 'ambiguous')
+                    for (const { logicalKey } of heldLogicalInputs(
+                      tx.db,
+                    ).all()) {
+                      this.jobs.unblock(tx, incidentWait(logicalKey));
+                      this.jobs.unblock(tx, modelInputWait(logicalKey));
                     }
-                    s.pause = null;
-                    s.incident = null;
-                    s.recovery = null;
-                  } else if (s.pause) conflict();
-                  s.disabled = false;
-                  s.grant = { binding, evidence, selections };
-                  s.previouslyEnabled = [
-                    ...s.previouslyEnabled.filter(
-                      (prior) => !selections.some((r) => r.task === prior.task),
-                    ),
-                    ...selections,
-                  ];
-                  s.generation++;
-                  wakes = selections;
-                  this.sessionRestored?.(tx);
-                }
+                  if (pause?.reason === 'ambiguous')
+                    for (const { id } of tx.db
+                      .select({ id: aiSubscriptionCalls.id })
+                      .from(aiSubscriptionCalls)
+                      .where(eq(aiSubscriptionCalls.status, 'held'))
+                      .all())
+                      settleSubscription(tx, id, now, 'ambiguous', undefined, {
+                        handoff: 'indeterminate',
+                      });
+                  if (pause?.reason === 'ambiguous') {
+                    s.availability = null;
+                    s.dispatchSuspect = null;
+                  }
+                  s.pause = null;
+                  s.incident = null;
+                } else if (s.pause) conflict();
+                s.disabled = false;
+                s.grant = { binding, evidence, selections };
+                s.previouslyEnabled = [
+                  ...s.previouslyEnabled.filter(
+                    (prior) => !selections.some((r) => r.task === prior.task),
+                  ),
+                  ...selections,
+                ];
+                s.generation++;
+                wakes = selections;
+                this.sessionRestored?.(tx);
                 break;
               }
-              case 'record-quota-recovery':
-                if (
-                  s.pause?.reason !== 'quota' ||
-                  s.pause.generation !== action.pauseGeneration ||
-                  s.binding?.revision !== action.binding ||
-                  action.observedAt <= s.pause.at ||
-                  action.observedAt > now
-                )
-                  conflict();
-                s.recovery = {
-                  generation: action.pauseGeneration,
-                  at: action.observedAt,
-                  source: action.source,
-                  observation: action.observation,
-                };
-                break;
               case 'disable':
               case 'disconnect': {
-                s.grant = s.authorization = null;
+                s.grant = null;
                 s.disabled = true;
                 s.generation++;
                 if (s.pause?.reason === 'restart') s.pause = null;
@@ -654,7 +443,7 @@ export class SubscriptionWriter {
                     pauseState(s, 'ambiguous', now);
                   }
                   if (s.pause?.reason !== 'ambiguous') s.pause = null;
-                  s.binding = s.policy = s.check = s.recovery = null;
+                  s.binding = s.check = null;
                   s.evidence++;
                 }
                 break;
@@ -664,7 +453,7 @@ export class SubscriptionWriter {
             saveSubscription(tx.db, s);
             wake(tx, this.jobs, wakes);
             this.changed?.(tx);
-            return { status: 200, body: safeSubscription(tx.db, now) };
+            return { status: 200, body: safeSubscription(tx.db) };
           },
           (reply) => validateReply(routes.updateAiSubscription, reply),
           this.metadata.installationReceipts,
@@ -763,18 +552,13 @@ export class SubscriptionWriter {
         }
       }
     }
-    const affected = [s.grant, s.authorization].filter((scope) =>
-      scope?.selections.some((r) => ids.has(r.task)),
-    );
+    const affected = s.grant?.selections.some((r) => ids.has(r.task));
     const history = s.previouslyEnabled.filter((r) => !ids.has(r.task));
-    if (!affected.length && history.length === s.previouslyEnabled.length)
-      return;
+    if (!affected && history.length === s.previouslyEnabled.length) return;
     s.previouslyEnabled = history;
-    for (const scope of affected)
-      if (scope)
-        scope.selections = scope.selections.filter((r) => !ids.has(r.task));
+    if (s.grant)
+      s.grant.selections = s.grant.selections.filter((r) => !ids.has(r.task));
     if (!s.grant?.selections.length) s.grant = null;
-    if (!s.authorization?.selections.length) s.authorization = null;
     s.version++;
     saveSubscription(tx.db, s);
   }
@@ -785,7 +569,6 @@ export function currentSubscription(
   task: Selection['task'],
   revision: Revision,
   recipe: Recipe,
-  now: number,
   admission = false,
 ) {
   const row = selected(db).find(
@@ -800,7 +583,7 @@ export function currentSubscription(
       (state.availability.stage === 'inspect' ||
         !!state.availability.trialCall)) ||
     !compatible(state, task, revision, recipe) ||
-    !enabled(state, row.selection, now)
+    !enabled(state, row.selection)
   )
     return;
   const frozen = db
@@ -813,10 +596,6 @@ export function currentSubscription(
   return {
     binding: frozen,
     generation: state.generation,
-    expiresAt:
-      billing(state.policy) === 'included'
-        ? state.policy!.expiresAt
-        : Math.min(state.policy!.expiresAt, state.authorization!.expiresAt),
     recipe,
     check: state.check!.value!,
   };
@@ -1028,7 +807,6 @@ export function recordTeamMismatch(
   pauseState(state, 'runtime', now);
   state.availability = null;
   state.grant = null;
-  state.authorization = null;
   state.version++;
   saveSubscription(tx.db, state);
 }

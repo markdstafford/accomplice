@@ -706,7 +706,7 @@ export class AiCheckRetries {
       destination === teamDestination ? subscription(tx.db) : undefined;
     const paused = team
       ? !!team.pause ||
-        !!subscriptionOwnerBlock(team, Date.now()) ||
+        !!subscriptionOwnerBlock(team) ||
         team.availability?.stage === 'inspect'
       : !!tx.db.get(sql`SELECT 1 FROM ai_endpoint_runtime
           WHERE endpoint_id = ${destination} AND state <> 'ready'`);

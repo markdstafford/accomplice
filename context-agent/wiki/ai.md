@@ -170,11 +170,13 @@
   The label does not replace matching the first-party email and organization, or the no-key
   check. The binding still uses the CLI organization ID. See
   [the launch decision](../decisions/claude-team-launch-username.md).
-- An owner attestation has two observations, the checked binding, writer-computed expiry
-  (30 days from the earlier observation), and a revision. Only current affirmative evidence can
-  enable selected routes. Charged and unknown ranges need separate, shorter-lived authorization.
-  No SDK account response supplies permission or actual billing. Route, binding, evidence, expiry,
-  source and lease fences apply both before dispatch and at publication.
+- Enable needs a matching check and compatible selected routes, nothing else. Accomplice doesn't ask
+  about workspace permission, allowance or extra usage; Settings only notes that checks can cost
+  money. Route, binding, evidence, source and lease fences apply both before dispatch and at
+  publication. `evidence` is a revision that a changed session or binding bumps to void old grants.
+  Saved state from before this change can still hold unread `policy`, `authorization` and `recovery`.
+- A provider quota stop is Team availability (`reason: 'quota'`), not an owner pause. It recovers
+  through inspection and one real trial, with no manual step.
 - `ai_subscription_calls` links the reservation to usage and distinguishes confirmed, indeterminate
   and definite no-handoff. Measured tokens and observed continuation do not give a provider
   request count. Estimates require complete disjoint counters and exact list-price support; the
@@ -188,8 +190,7 @@
 - Team temporary availability lives beside confirmed security evidence in
   `SubscriptionState`. A missing startup observation preserves the current grant;
   HTTP schedules the next prompt-free inspection and the writer gates one
-  real trial after a matching inspection. The Team answer cutoff is 90 seconds
-  or earlier permission expiry.
+  real trial after a matching inspection. The Team answer cutoff is 90 seconds.
 - Migration 0037 rebuilds the revision table and preserves parent references and immutability
   triggers. SQLite ignores `foreign_keys=OFF` inside a transaction; defer references, rebuild,
   verify `foreign_key_check`, then clear deferrals. The new snapshot extends main's 0036.

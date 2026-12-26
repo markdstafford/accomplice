@@ -56,10 +56,9 @@ export function seedTeamSource(filename: string, { offline = false } = {}) {
   }
 }
 
-export async function configureTeam(
-  server: { client: ReturnType<typeof createClient> },
-  policy: 'included' | 'unknown',
-) {
+export async function configureTeam(server: {
+  client: ReturnType<typeof createClient>;
+}) {
   const { client } = server;
   const empty = await client.getAiSubscription({});
   expect(empty.status).toBe('not-connected');
@@ -115,30 +114,14 @@ export async function configureTeam(
     body: { profileId: profile.id, expectedVersion: before.version },
   });
   expect(routed.status).toBe('needs-setup');
-  const attest = await client.updateAiSubscription({
-    body: {
-      action: 'attest',
-      binding: binding.binding!.revision,
-      expectedVersion: binding.version,
-      policy: {
-        permissionSource: 'workspace-admin',
-        permissionObservedAt: Date.now(),
-        source: 'workspace-admin',
-        observedAt: Date.now(),
-        permission: true,
-        allowance: 'available',
-        extraUsage: policy === 'included' ? 'disabled' : 'enabled',
-        usesCredits: false,
-      },
-    },
-  });
-  expect(attest.billing).toBe(policy);
+  const ready = await client.getAiSubscription({});
+  expect(ready.status).toBe('ready-to-enable');
   return {
-    attest,
+    ready,
     profile,
     scope: {
       binding: binding.binding!.revision,
-      evidence: attest.evidence,
+      evidence: ready.evidence,
       selections: [
         {
           task: 'conversation-summary' as const,

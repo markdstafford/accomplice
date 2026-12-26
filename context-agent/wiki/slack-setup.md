@@ -15,7 +15,9 @@ still require loopback TCP. Do not replace fixtures with Slack workspace exports
 1. Use a disposable internal workspace and a test user, with admin approval if required.
    In [Slack apps](https://api.slack.com/apps), create a new app **From an app manifest**
    and paste the shipped YAML. Verify Slack accepts every event and scope, that the app
-   is not distributed or org-deployed, and that rotation is off. Keep the app private.
+   is not distributed or org-deployed, and that rotation is off. Under
+   **Event Subscriptions**, check that **Enable Events** is on, even though the manifest lists
+   the events. Keep the app private.
 2. Install it in the test workspace. Obtain the **User OAuth Token** from **OAuth &
    Permissions**. In the same app's **Basic Information**, create an app-level token with
    `connections:write`. Treat both values and Socket Mode URLs as passwords. Never put
@@ -23,7 +25,9 @@ still require loopback TCP. Do not replace fixtures with Slack workspace exports
 3. In a disposable local account, use the native client after #30. Submit both fields
    and check the workspace, account and app. Since #9 and #10, connecting starts backfill and
    live intake, and that locks the source identity (see step 4). Verify copying the manifest and
-   opening the fixed browser destination.
+   opening the fixed browser destination. Then send yourself a Slack message and check that it
+   arrives in Accomplice. "Live since" in Settings is not proof: a real import showed it while
+   **Enable Events** was off and no live messages arrived.
 4. **Missing-`search:read` guidance:** Slack user tokens keep the scopes they were granted.
    Removing a scope and reinstalling does not take it away from the saved token. Uninstall the
    app (or revoke the token) first, reinstall with the reduced manifest, then use **Replace

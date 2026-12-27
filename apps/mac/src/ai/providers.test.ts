@@ -38,6 +38,11 @@ const api = (value: Partial<Connection> = {}) =>
     keyEnding: '91c0',
     ...value,
   });
+const used = {
+  disposition: 'retrying',
+  checking: false,
+  usedByEnabledCheck: true,
+} as const;
 const now = 1_000_000;
 const minutes = (count: number) => now + count * 60_000;
 
@@ -81,7 +86,7 @@ describe('what a stopped provider says', () => {
       `Claude reached its usage or spending limit. ${again} soon.`,
       'retry',
     ],
-    ['rate-limited', `Claude is limiting requests. ${again} soon.`, 'retry'],
+    ['rate-limited', `Claude is limiting requests. ${again} soon.`, undefined],
     [
       'not-responding',
       "Claude isn't answering. Accomplice will keep trying.",
@@ -103,10 +108,28 @@ describe('what a stopped provider says', () => {
       undefined,
     ],
   ] as const)('%s', (reason, text, repair) => {
-    const stopped = connection({ reason });
+    const stopped = connection({ reason, health: used });
     expect(providerStop(stopped, providerNames([stopped]), now)).toMatchObject({
       text,
       repair,
+    });
+  });
+
+  test.each([
+    ['allowance-reached', 'Claude reached its usage or spending limit.'],
+    ['rate-limited', 'Claude is limiting requests.'],
+    ['not-responding', "Claude isn't answering."],
+    ['server-error', 'Claude reported an error.'],
+    ['provider-rejected', 'Claude rejected requests.'],
+  ] as const)('%s promises nothing when no check uses it', (reason, text) => {
+    const stopped = connection({
+      reason,
+      nextCheckAtMs: minutes(5),
+      health: { ...used, usedByEnabledCheck: false },
+    });
+    expect(providerStop(stopped, providerNames([stopped]), now)).toMatchObject({
+      text,
+      headline: text,
     });
   });
 
@@ -117,13 +140,21 @@ describe('what a stopped provider says', () => {
     [minutes(17 * 60 + 5), '17 hours'],
     [minutes(5 * 24 * 60), '5 days'],
   ])('a limit says when it ends', (nextCheckAtMs, time) => {
-    const stopped = connection({ reason: 'allowance-reached', nextCheckAtMs });
+    const stopped = connection({
+      reason: 'allowance-reached',
+      nextCheckAtMs,
+      health: used,
+    });
     const { text } = providerStop(stopped, providerNames([stopped]), now)!;
     expect(text).toContain(`${again} in ${time}.`);
   });
 
   test('a check time that has passed is soon', () => {
-    const stopped = api({ reason: 'rate-limited', nextCheckAtMs: now - 1 });
+    const stopped = api({
+      reason: 'rate-limited',
+      nextCheckAtMs: now - 1,
+      health: used,
+    });
     expect(providerStop(stopped, providerNames([stopped]), now)!.text).toBe(
       `OpenRouter is limiting requests. ${again} soon.`,
     );

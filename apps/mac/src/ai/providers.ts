@@ -149,7 +149,7 @@ export function providerStop(
   names: ProviderNames,
   now: number,
 ): Stop | undefined {
-  const { reason, state, review, nextCheckAtMs } = connection;
+  const { reason, state, review, health, nextCheckAtMs } = connection;
   // An address saved without its key never became active.
   if (state === 'setup')
     return isSubscription(connection)
@@ -175,6 +175,9 @@ export function providerStop(
     headline: text,
     repair,
   });
+  /** Nothing is tried again while no enabled check uses this provider. */
+  const trying = (why: string, next: string) =>
+    health?.usedByEnabledCheck ? why + ' ' + next : why;
   switch (reason) {
     case 'sign-in-required':
       return says(
@@ -233,31 +236,38 @@ export function providerStop(
     case 'allowance-reached':
       return says(
         'Usage limit reached',
-        `${who} reached its usage or spending limit. ${wait(nextCheckAtMs, now)}`,
+        trying(
+          `${who} reached its usage or spending limit.`,
+          wait(nextCheckAtMs, now),
+        ),
         'retry',
       );
     case 'rate-limited':
       return says(
         'Limiting requests',
-        `${who} is limiting requests. ${wait(nextCheckAtMs, now)}`,
-        'retry',
+        trying(`${who} is limiting requests.`, wait(nextCheckAtMs, now)),
+        // The provider asked for fewer requests, so none is sent early.
+        undefined,
       );
     case 'not-responding':
       return says(
         'Not answering',
-        `${who} isn't answering. Accomplice will keep trying.`,
+        trying(`${who} isn't answering.`, 'Accomplice will keep trying.'),
         'retry',
       );
     case 'server-error':
       return says(
         'Reported an error',
-        `${who} reported an error. Accomplice will keep trying.`,
+        trying(`${who} reported an error.`, 'Accomplice will keep trying.'),
         'retry',
       );
     case 'provider-rejected':
       return says(
         'Rejected requests',
-        `${who} rejected requests. Accomplice will check again automatically.`,
+        trying(
+          `${who} rejected requests.`,
+          'Accomplice will check again automatically.',
+        ),
         'retry',
       );
     case 'storage-unavailable':

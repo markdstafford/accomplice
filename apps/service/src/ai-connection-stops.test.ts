@@ -318,6 +318,25 @@ test('Try now tests an API provider at once, but not before it allows', async ()
   expect(s.probes).toHaveLength(2);
 });
 
+test('Try now never tests a provider that limits requests, however short its delay', async () => {
+  const { s, id } = await one('api');
+  const { api } = s.answers;
+  s.answers.api = answer(429, undefined, { 'retry-after': '5' });
+  s.ask('summary', 'one');
+  await s.turn();
+  const { nextCheckAtMs } = s.connection(id);
+  s.answers.api = api;
+  await s.act(id, 'recheck');
+  await s.turn();
+  expect(s.probes).toHaveLength(0);
+  expect(s.connection(id)).toMatchObject({
+    reason: 'rate-limited',
+    nextCheckAtMs,
+  });
+  await s.turn(20_000);
+  expect(s.published).toEqual(['one']);
+});
+
 test('Try now sends nothing while AI is off', async () => {
   const { s, id } = await one('api');
   s.answers.api = answer(503);

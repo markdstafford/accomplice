@@ -348,7 +348,8 @@ export class EndpointHealth implements ConnectionHealth {
   }
   /**
    * The owner asked to try now, and the provider answers. Test it before
-   * sending real work. A delay the provider asked for still has to pass.
+   * sending real work. A delay the provider asked for still has to pass, and
+   * a provider that limits requests is left alone until its test is due.
    */
   rechecked(tx: DatabaseTransaction, connection: Connection) {
     const row = activeRuntime(tx.db, connection);
@@ -358,6 +359,7 @@ export class EndpointHealth implements ConnectionHealth {
     const { nextCheckAtMs, lastFailureMs, delayMs } = row;
     const now = this.now();
     if (
+      row.failureClass === 'rate-limited' ||
       nextCheckAtMs === null ||
       lastFailureMs === null ||
       nextCheckAtMs <= now ||

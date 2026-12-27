@@ -21,7 +21,8 @@ export function Typeahead({
   label: string;
   placeholder: string;
   value: string;
-  onChange: (value: string) => void;
+  /** `deleted` tells a deletion from new text that replaced the old. */
+  onChange: (value: string, deleted?: boolean) => void;
   options: readonly Pick<ChoiceOption, 'value' | 'label'>[];
   loading?: boolean;
   failed?: boolean;
@@ -91,7 +92,11 @@ export function Typeahead({
             if (!disabled) setOpen(true);
           }}
           onChange={(event) => {
-            onChange(event.currentTarget.value);
+            const { inputType } = event.nativeEvent as InputEvent;
+            onChange(
+              event.currentTarget.value,
+              inputType?.startsWith('delete'),
+            );
             setActive(undefined);
             setOpen(true);
           }}
@@ -246,15 +251,10 @@ export function SearchSelect({
         placeholder={value || placeholder}
         notice={query.trim() ? undefined : notice}
         disabled={disabled}
-        onChange={(next) => {
-          // Typing over the shown choice starts from just the new text.
-          setQuery(
-            searching
-              ? next
-              : next.startsWith(value)
-                ? next.slice(value.length)
-                : '',
-          );
+        onChange={(next, deleted) => {
+          // The first edit searches for just the new text, whether it was
+          // added to the shown choice or replaced it.
+          setQuery(searching ? next : deleted ? '' : next.replace(value, ''));
           setSearching(true);
           setLimit(pageSize);
         }}

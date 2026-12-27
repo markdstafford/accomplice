@@ -2604,6 +2604,59 @@ test('Settings specimen reserves field edges through save feedback and opens a s
       await choices.getByText('No matches.').waitFor();
       await page.keyboard.press('Escape');
       expect(await model.inputValue()).toBe('');
+      // Choose one, so that Tab selects its name. Typing then replaces it.
+      await choices.waitFor({ state: 'detached' });
+      await model.press('ArrowDown');
+      const chosen = 'Model 3 · Example subscription';
+      await choices.getByText(chosen, { exact: true }).click();
+      expect(await model.inputValue()).toBe(chosen);
+      const tabTo = async () => {
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Tab');
+        await expect
+          .poll(() =>
+            model.evaluate((node: HTMLInputElement) => [
+              node.value,
+              node === document.activeElement,
+              node.selectionStart,
+              node.selectionEnd,
+            ]),
+          )
+          .toEqual([chosen, true, 0, chosen.length]);
+      };
+      const cdp = await page.context().newCDPSession(page);
+      for (const [edit, left] of [
+        [() => page.keyboard.type('model 7'), 'model 7'],
+        // The same letter as the name it replaces starts with.
+        [() => page.keyboard.type(chosen[0]!), chosen[0]!],
+        [() => page.keyboard.press('Backspace'), ''],
+        [() => page.keyboard.insertText('pasted'), 'pasted'],
+        [
+          async () => {
+            for (const text of ['k', 'ka', 'か'])
+              await cdp.send('Input.imeSetComposition', {
+                text,
+                selectionStart: text.length,
+                selectionEnd: text.length,
+              });
+            await cdp.send('Input.insertText', { text: 'か' });
+          },
+          'か',
+        ],
+        [
+          async () => {
+            await page.keyboard.press('End');
+            await page.keyboard.type('new');
+          },
+          'new',
+        ],
+      ] as const) {
+        await tabTo();
+        await edit();
+        await expect.poll(() => model.inputValue()).toBe(left);
+      }
+      await page.keyboard.press('Escape');
+      await cdp.detach();
       const [entry, heading] = await settings
         .getByRole('list', { name: 'Example providers' })
         .evaluate((node) => {

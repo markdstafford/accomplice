@@ -9,6 +9,7 @@ import {
   BellOff,
   Check,
   Ellipsis,
+  Pencil,
   ExternalLink,
   ScanLine,
   Undo2,
@@ -36,6 +37,7 @@ export const viewIcons = {
   openInSource: ExternalLink,
   undo: Undo2,
   more: Ellipsis,
+  edit: Pencil,
 };
 
 export function ViewChips({

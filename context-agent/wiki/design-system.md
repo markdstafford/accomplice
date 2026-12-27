@@ -322,6 +322,7 @@ lab in every state listed.
 | Text field | Default, focus, filled, placeholder, disabled, invalid with error text, with help text. |
 | Secret field | As text field, monospace, masked, with a show button. Disabling remasks it. No autocomplete, spellcheck, or echo into state. |
 | Typeahead | Editable combobox. A single 2px inset focus outline replaces the resting border. Focus shows suggestions, typing requests results, arrows and Enter choose, Escape closes. More results keeps focus in the input. |
+| Search select | `SearchSelect`: a typeahead over a choice from a list too long for a menu. It shows the choice until a click or a keystroke, then searches every option by its words, 30 at a time. Leaving or Escape keeps the choice. |
 | Select, menu, context menu | Open, highlighted item, current item, disabled item, with key caps. Menu and typeahead highlights use the accent fill and on-accent ink. Menus can also show actions and separators. Context menu gestures do not replace the trigger’s primary action. |
 | Switch, checkbox, radio | Plain label with a bordered track or mark, no outer button box. Off, on, focus, disabled. A radio uses an accent dot when selected. |
 | Segmented control | One joined control with a 4px outer radius and thin dividers. Single-selection Radix Toggle Group exposes radio semantics. Arrows move focus; Space or Enter commits. Activating the current segment keeps it selected. Selection uses the tint, body text, and weight 500; focus adds a separate outline. |
@@ -329,7 +330,7 @@ lab in every state listed.
 | Settings page | Shell toolbar, section navigation, and a single scrollable column. Uses shared field edges for text, secrets, selects, checkboxes, and grouped choices. |
 | Field note | Fixed inline slot for pending, confirmed, and failed saves; optional Retry. The Saved note fades with the base motion token and does not animate under Reduce Motion. |
 | Checklist step | Open or collapsed, locally done, current sunken panel, or muted future step. Status text stays visible when collapsed. |
-| Detail list | A semantic list with no bullets or inset. The name is a ghost button with its fill 8px before the text edge; the name and detail lines share the text edge. |
+| Detail list | A semantic list with no bullets or inset. The name is a ghost button with its fill 8px before the text edge; the name and detail lines share the text edge. `DetailListItem` names open an editor. `DetailEntry` is for an item that is not opened: a plain name, actions opposite it, and `DetailLine`s below, each with an optional warning (`problem`) and one action. |
 | Data table | Real headers and subtle row dividers; read-only tables scroll in their own region. Field tables share the surrounding form edges. |
 | Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
 | Card, panel | Sunken, 6 or 8px radius, no border. |
@@ -338,7 +339,7 @@ lab in every state listed.
 | Toast | Overlay treatment; bottom center of the content area; one at a time. |
 | Badge (pill) | ok, warn, danger, accent, plain; with or without a dot. Plain uses a control outline and muted text without a fill. |
 | Tag, select value | See Rows. |
-| Banner | Warn and danger tints. |
+| Banner | Warn and danger tints. The text wraps; an optional `action` stays at the end. |
 | Key cap | See Keyboard. |
 | Undo marker | See Feedback. |
 | State pane | Empty, error. See States. |
@@ -438,10 +439,15 @@ is held back (service down), the centered error state takes the banner's place.
   under Coverage details, with affected periods and change kinds under each description. Finished steps collapse to a
   line with a green mark; the current step is open on a sunken panel; later steps are muted. Progress
   persists, which means the service has to remember a half-finished setup. The kind picker shows sources that are not available yet as "Coming later".
-- AI profiles and endpoints use detail lists. The name opens the editor; the lines below it are
-  read-only and align with the name.
-- Routing and usage are true data tables and keep a quiet row divider. Routing's editable field
-  column aligns with the Main model field above it, the AI editors and Usage filters; stack filters
+- AI is one page: a banner per stopped provider that enabled checks use, the Use AI switch, Model,
+  Except, Providers, Supporting models, Incomplete checks (only when there are any) and Usage, which
+  opens in place. Models are search selects on the shared field edges. Providers are `DetailEntry`
+  items with a menu; their editors open inside the entry. A banner and its entry show the same action
+  and the same progress.
+- First run still has the older AI tabs. There, profiles and endpoints use detail lists. The name
+  opens the editor; the lines below it are read-only and align with the name.
+- Routing (first run) and usage are true data tables and keep a quiet row divider. Routing's editable
+  field column aligns with the Main model field above it and the AI editors; stack filters
   above the Usage table. In a `fields` table, row names sit level with the text in their controls.
   Lines and buttons under a control go inside its `SettingsControl` or `SettingsField`, so they
   share its start edge and spacing.

@@ -2604,6 +2604,30 @@ test('Settings specimen reserves field edges through save feedback and opens a s
         expect(await edges()).toEqual(original);
       }
       await settings.getByRole('button', { name: 'AI', exact: true }).click();
+      const model = settings.getByRole('combobox', { name: 'Example model' });
+      await model.click();
+      await model.pressSequentially('zzz');
+      const choices = page.locator('.ac-ui-typeahead');
+      await choices.getByText('No matches.').waitFor();
+      await page.keyboard.press('Escape');
+      expect(await model.inputValue()).toBe('');
+      const [entry, heading] = await settings
+        .getByRole('list', { name: 'Example providers' })
+        .evaluate((node) => {
+          const left = (text: string) => {
+            const range = document.createRange();
+            range.selectNodeContents(
+              [...node.querySelectorAll('*')].find(
+                (element) =>
+                  !element.children.length &&
+                  element.textContent!.startsWith(text),
+              ) ?? node,
+            );
+            return range.getBoundingClientRect().left;
+          };
+          return [left('Models: '), left('Example subscription')];
+        });
+      expect(Math.abs(entry! - heading!)).toBeLessThanOrEqual(1);
       const profile = settings
         .getByRole('list', { name: 'Example profiles' })
         .getByRole('listitem');

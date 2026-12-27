@@ -1,5 +1,7 @@
 import * as Popover from '@radix-ui/react-popover';
+import { ChevronDown } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
+import { Icon } from './keys.tsx';
 import { useOverlayTarget } from './overlays.tsx';
 import type { ChoiceOption } from './choices.tsx';
 
@@ -11,6 +13,7 @@ export function Typeahead({
   options,
   loading = false,
   failed = false,
+  notice,
   disabled = false,
   onSelect,
   onMore,
@@ -22,6 +25,8 @@ export function Typeahead({
   options: readonly Pick<ChoiceOption, 'value' | 'label'>[];
   loading?: boolean;
   failed?: boolean;
+  /** Shown when nothing is listed, in place of the usual line. */
+  notice?: string | undefined;
   disabled?: boolean;
   onSelect: (id: string) => void;
   onMore?: (() => void) | undefined;
@@ -153,18 +158,118 @@ export function Typeahead({
             </div>
             {!choices.length && (
               <div role="status">
-                {failed
-                  ? 'Could not search. Change the search and try again.'
-                  : loading
-                    ? 'Searching…'
-                    : value.trim()
-                      ? 'No matches.'
-                      : 'Type to search.'}
+                {notice
+                  ? notice
+                  : failed
+                    ? 'Could not search. Change the search and try again.'
+                    : loading
+                      ? 'Searching…'
+                      : value.trim()
+                        ? 'No matches.'
+                        : 'Type to search.'}
               </div>
             )}
           </Popover.Content>
         </Popover.Portal>
       )}
     </Popover.Root>
+  );
+}
+
+const pageSize = 30;
+
+/**
+ * A choice picked from a list too long for a menu. It shows the choice until
+ * the first click or keystroke, then searches. Leaving keeps the choice.
+ */
+export function SearchSelect({
+  label,
+  placeholder,
+  value,
+  options,
+  first,
+  notice,
+  disabled = false,
+  onSelect,
+  onLeave,
+}: {
+  label: string;
+  placeholder: string;
+  /** What is chosen now, as the owner reads it. */
+  value: string;
+  /** `keywords` are searched too, but not shown. */
+  options: readonly (Pick<ChoiceOption, 'value' | 'label'> & {
+    keywords?: string;
+  })[];
+  /** An option that comes before the others. */
+  first?: Pick<ChoiceOption, 'value' | 'label'> | undefined;
+  notice?: string | undefined;
+  disabled?: boolean;
+  onSelect: (value: string) => void;
+  onLeave?: (() => void) | undefined;
+}) {
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(pageSize);
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = [...(first ? [first] : []), ...options].filter((option) => {
+    const text = [
+      option.label,
+      'keywords' in option ? option.keywords : '',
+    ].join(' ');
+    return words.every((word) => text.toLowerCase().includes(word));
+  });
+  function stop() {
+    setSearching(false);
+    setQuery('');
+    setLimit(pageSize);
+  }
+  return (
+    <div
+      className="ac-ui-search-select"
+      onClickCapture={(event) => {
+        if (!disabled && event.target instanceof HTMLInputElement)
+          setSearching(true);
+      }}
+      onKeyDownCapture={(event) => {
+        if (event.key === 'Escape') stop();
+        else if (!disabled && event.key.startsWith('Arrow')) setSearching(true);
+      }}
+      onBlur={() => {
+        stop();
+        onLeave?.();
+      }}
+    >
+      <Typeahead
+        label={label}
+        value={searching ? query : value}
+        placeholder={value || placeholder}
+        notice={query.trim() ? undefined : notice}
+        disabled={disabled}
+        onChange={(next) => {
+          // Typing over the shown choice starts from just the new text.
+          setQuery(
+            searching
+              ? next
+              : next.startsWith(value)
+                ? next.slice(value.length)
+                : '',
+          );
+          setSearching(true);
+          setLimit(pageSize);
+        }}
+        options={found
+          .slice(0, limit)
+          .map(({ value, label }) => ({ value, label }))}
+        onMore={
+          found.length > limit ? () => setLimit(limit + pageSize) : undefined
+        }
+        onSelect={(next) => {
+          stop();
+          onSelect(next);
+        }}
+      />
+      <Icon icon={ChevronDown} />
+    </div>
   );
 }

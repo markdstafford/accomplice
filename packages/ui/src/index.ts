@@ -51,6 +51,8 @@ export {
   Banner,
   Card,
   Chip,
+  DetailEntry,
+  DetailLine,
   DetailList,
   DetailListItem,
   ListOption,
@@ -161,7 +163,7 @@ export {
   viewIcons,
 } from './components/live-view.tsx';
 
-export { Typeahead } from './components/typeahead.tsx';
+export { SearchSelect, Typeahead } from './components/typeahead.tsx';
 export { AppearancePreview } from './components/appearance-preview.tsx';
 export { ConversationSample } from './components/conversation-sample.tsx';
 

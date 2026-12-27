@@ -325,6 +325,25 @@
 .ac-ui-detail-list > li + li {
   margin-block-start: var(--spacing-ui-2);
 }
+.ac-ui-detail-name {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-ui-1);
+  min-block-size: var(--ui-control-size);
+  font-weight: var(--font-weight-ui-medium);
+}
+.ac-ui-detail-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-ui-1) var(--spacing-ui-3);
+}
+.ac-ui-detail-line:has(> .ac-ui-icon-button) {
+  column-gap: var(--spacing-ui-1);
+}
+.ac-ui-detail-problem {
+  color: var(--color-warn-text);
+}
 .ac-ui-detail-list > li > .ac-ui-button {
   /* The fill begins one spacing step before the text and its detail lines. */
   margin-inline-start: calc(-1 * var(--spacing-ui-2));
@@ -575,6 +594,13 @@
   padding: var(--spacing-ui-2);
   font-size: inherit;
 }
+.ac-ui-banner-text {
+  flex: 1;
+  min-inline-size: 0;
+}
+.ac-ui-banner > :is(svg, button) {
+  flex: none;
+}
 .ac-ui-badge[data-tone='ok'] {
   background: var(--color-ok-tint);
   color: var(--color-ok-text);
@@ -803,6 +829,21 @@
 .ac-ui-input[role='combobox']:focus-visible {
   border-color: transparent;
   outline-offset: calc(-1 * var(--ui-focus-width));
+}
+.ac-ui-search-select {
+  position: relative;
+}
+.ac-ui-search-select > .ac-ui-input {
+  inline-size: 100%;
+  box-sizing: border-box;
+  padding-inline-end: var(--spacing-ui-6);
+  font-weight: var(--font-weight-ui-medium);
+}
+.ac-ui-search-select > svg {
+  position: absolute;
+  inset-block-start: calc((var(--ui-control-size) - var(--ui-glyph-size)) / 2);
+  inset-inline-end: var(--spacing-ui-2);
+  pointer-events: none;
 }
 .ac-ui-typeahead {
   inline-size: min(

@@ -95,6 +95,9 @@
 .ac-ui-settings-content dl:not([class]) dd {
   margin: 0;
 }
+.ac-ui-settings-content .ac-ui-banner {
+  margin-block-end: var(--spacing-ui-2);
+}
 .ac-ui-settings-actions {
   display: flex;
   align-items: center;
@@ -501,7 +504,7 @@
 .ac-ui-settings-input > [role='status'] > p {
   margin-block: var(--spacing-ui-1);
 }
-.ac-ui-settings-field:has([role='combobox']) > span {
+.ac-ui-settings-field:has([role='combobox'], .ac-ui-radios) > span {
   padding-block-start: var(--spacing-ui-1);
 }
 .ac-ui-settings-input > p[role='status'] {

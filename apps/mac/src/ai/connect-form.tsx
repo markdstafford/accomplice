@@ -75,6 +75,8 @@ export function ConnectForm({
   company,
   candidate,
   client,
+  busy,
+  setBusy,
   refresh,
   stay,
   done,
@@ -84,6 +86,9 @@ export function ConnectForm({
   /** A sign-in that has started but has no account yet. */
   candidate: Connection | undefined;
   client: RestClient;
+  /** Kept by the page, which may have to wait for it. */
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
   refresh: () => Promise<unknown>;
   /** Keep this form open once its sign-in is gone. */
   stay: () => void;
@@ -93,7 +98,6 @@ export function ConnectForm({
   const [way, setWay] = useState(
     company === 'Anthropic' ? 'Subscription' : 'API key',
   );
-  const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<{ key?: string; form?: string }>();
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');

@@ -34,6 +34,7 @@ import {
   billingLine,
   disconnectEffect,
   heldRequest,
+  isCandidate,
   isSubscription,
   providerNames,
   providerStop,
@@ -66,6 +67,8 @@ export function useProviders({
   const [editing, setEditing] = useState<Editing>();
   const [company, setCompany] = useState<Company>();
   const [busy, setBusy] = useState<readonly string[]>([]);
+  /** A form is asking the provider, or starting a sign-in. */
+  const [connecting, setConnecting] = useState(false);
   const [failures, setFailures] = useState<Partial<Record<string, string>>>({});
   const list = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLDivElement>(null);
@@ -140,6 +143,8 @@ export function useProviders({
       setCompany(next);
     },
     busy,
+    connecting,
+    setConnecting,
     failures,
     note,
     run,
@@ -626,9 +631,7 @@ export function ProviderList({ now, ...props }: ListProps & { now: number }) {
   const add = useRef<HTMLButtonElement>(null);
   const form = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState(false);
-  const candidate = connections.find(
-    (item) => item.state === 'setup' && isSubscription(item),
-  );
+  const candidate = connections.find(isCandidate);
   const listed = connections.filter((item) => item !== candidate);
   const names = providerNames(listed);
   const adding = company ?? (candidate && !providers.editing && 'Anthropic');
@@ -667,6 +670,8 @@ export function ProviderList({ now, ...props }: ListProps & { now: number }) {
                   company={adding}
                   candidate={adding === 'Anthropic' ? candidate : undefined}
                   client={client}
+                  busy={providers.connecting}
+                  setBusy={providers.setConnecting}
                   refresh={refresh}
                   stay={() => setCompany(adding)}
                   done={closed}

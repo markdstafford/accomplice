@@ -12,10 +12,17 @@ import type { Session } from '../live/use-live-view.js';
 import type { Connection } from './labels.js';
 import type { Catalog } from './providers.js';
 
-async function readSettings(client: RestClient, signal: AbortSignal) {
+async function readSettings(
+  client: RestClient,
+  counts: boolean,
+  signal: AbortSignal,
+) {
   const [configuration, connections, profiles, endpoints] = await Promise.all([
     client.getAiConfiguration({ signal }),
-    client.listAiConnections({ query: { detail: 'settings' }, signal }),
+    client.listAiConnections({
+      ...(counts && { query: { detail: 'settings' as const } }),
+      signal,
+    }),
     client.listAiProfiles({ signal }),
     client.listAiEndpoints({ signal }),
   ]);
@@ -64,21 +71,24 @@ export function useAi({
   session,
   healthy,
   cache,
+  counts = true,
 }: {
   session: Session | undefined;
   healthy: boolean;
   cache: QueryClient;
+  /** Also count the work that waits. */
+  counts?: boolean;
 }) {
   const client = session?.client;
   const enabled = healthy && !!client;
   const settings = useQuery(
     {
-      queryKey: ['ai', session?.id, 'page'],
+      queryKey: ['ai', session?.id, 'page', counts],
       enabled,
       queryFn: async ({ signal }) => {
         const data = await retryContentRead(
           signal,
-          (signal) => readSettings(client!, signal),
+          (signal) => readSettings(client!, counts, signal),
           2,
         );
         // The toolbar and the banner know at once what changed here.

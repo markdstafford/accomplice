@@ -294,12 +294,12 @@ Each story ends in a reviewable state. Keep the existing first-run screen until 
       - [x] The same unresolved incident stays dismissed through navigation, qualification changes, failed reads and relaunch. A confirmed recurrence or different subject/review appears independently.
       - [x] Browser tests cover list, narrow preview, triage, hover without focus theft, pinning, dismissal and Settings entry.
     - **Dependencies**: Task: Extend shared warning components.
-- [ ] **Story: Shorten the first-run AI step**
-  - [ ] **Task: Reuse setup controls and distinguish To do states**
+- [x] **Story: Shorten the first-run AI step**
+  - [x] **Task: Reuse setup controls and distinguish To do states**
     - **Description**: Use the final provider and model controls in first run and distinguish setup from Off in To do.
     - **Acceptance criteria**:
-      - [ ] Turn on AI appears on connection, is disabled until saved selection and advances only on success. Skip cancels a pending candidate without enabling AI.
-      - [ ] Browser tests prove navigation and unset/Off copy; unit tests preserve existing items and Slack import precedence.
+      - [x] Turn on AI appears on connection, is disabled until saved selection and advances only on success. Skip cancels a pending candidate without enabling AI.
+      - [x] Browser tests prove navigation and unset/Off copy; unit tests preserve existing items and Slack import precedence.
     - **Dependencies**: Task: Wire the toolbar and conversation banner.
 - [ ] **Story: Remove leftovers and verify the complete change**
   - [ ] **Task: Remove retired UI and finish verification**

@@ -1940,15 +1940,15 @@ test('an unfinished launch with no pending steps still offers Finish; revisiting
   expect(settingsPage()).toBeNull();
 });
 
-test('first run settles a failed saved-endpoint test and shows the result of a manual retry', async () => {
+test('first run turns on AI only once the service has, and nothing leaves the step meanwhile', async () => {
   const failed = deferred<boolean>();
   const succeeded = deferred<boolean>();
   const waitForSave = vi
     .fn<(key: string) => Promise<boolean>>()
     .mockReturnValueOnce(failed.promise)
     .mockReturnValueOnce(succeeded.promise);
-  const { native, fetch } = createSettingsFixture(
-    new URLSearchParams('firstRun=1&ai=unchecked'),
+  const { ai, native, fetch } = createSettingsFixture(
+    new URLSearchParams('firstRun=1&ai=off'),
     waitForSave,
   );
   root = createRoot(host);
@@ -1956,25 +1956,57 @@ test('first run settles a failed saved-endpoint test and shows the result of a m
   await tick();
   await act(async () => firstRunStep('Set up AI').click());
   await tick();
-  await click('Endpoints and credentials');
-  await click('Anthropic API key');
-  await click('Check configuration');
-  expect(waitForSave).toHaveBeenCalledExactlyOnceWith('test-endpoint');
-  expect(host.textContent).toContain('Saving AI settings…');
+  expect(host.textContent).toContain('Nothing is sent until you turn on AI.');
+  const held = async () => {
+    expect(button('Turn on AI').disabled).toBe(true);
+    expect(button('Skip').disabled).toBe(true);
+    await act(async () => firstRunStep('Manager').click());
+    expect(introHeading()).toBe('Get started › Set up AI');
+  };
+  await click('Turn on AI');
+  await held();
   await act(async () => failed.resolve(false));
-  expect(host.textContent).toContain(
-    'Could not save AI settings. Check the configuration and try again.',
-  );
-  expect(button('Continue')).toBeUndefined();
-  expect(button('Check configuration').disabled).toBe(false);
+  await tick();
+  expect(host.textContent).toContain('Settings changed.');
+  expect(introHeading()).toBe('Get started › Set up AI');
+  expect(ai.configure({}).enabled).toBe(false);
 
-  await click('Check configuration');
-  expect(waitForSave).toHaveBeenCalledTimes(2);
+  await click('Turn on AI');
+  await held();
   await act(async () => succeeded.resolve(true));
   await tick();
-  expect(host.textContent).toContain('Authentication: verified');
-  expect(host.textContent).not.toContain('Could not save AI settings.');
-  expect(button('Continue')).toBeDefined();
+  expect(waitForSave).toHaveBeenCalledTimes(2);
+  expect(ai.configure({}).enabled).toBe(true);
+  expect(firstRunStep('Set up AI').textContent).toContain('✓');
+  expect(introHeading()).not.toBe('Get started › Set up AI');
+
+  await act(async () => firstRunStep('Set up AI').click());
+  await tick();
+  expect(host.textContent).toContain('AI is on.');
+  expect(button('Turn on AI')).toBeUndefined();
+  await click('Continue');
+  await tick();
+  expect(waitForSave).toHaveBeenCalledTimes(2);
+  expect(introHeading()).not.toBe('Get started › Set up AI');
+});
+
+test('skipping AI ends a sign-in under way and keeps what was connected', async () => {
+  const { ai, native, fetch } = createSettingsFixture(
+    new URLSearchParams('firstRun=1&ai=waiting'),
+  );
+  ai.configure({ enabled: false });
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  await act(async () => firstRunStep('Set up AI').click());
+  await tick();
+  expect(ai.connections).toHaveLength(2);
+  await click('Skip');
+  await tick();
+  expect(introHeading()).not.toBe('Get started › Set up AI');
+  expect(ai.connections.map(({ state }) => state)).toEqual(['active']);
+  expect(ai.configure({})).toMatchObject({ enabled: false });
+  expect(ai.configure({}).mainProfileId).not.toBeNull();
 });
 
 async function showSources(service: Fixture) {
@@ -3397,16 +3429,12 @@ test('an empty To do says what it is waiting for and leads to All', async () => 
     const reply = await fixture.fetch(input, init);
     if (pathname === '/v1/views/local-todo/snapshot')
       return json({ ...(await reply.json()), items: [], count: 0 });
-    if (pathname === '/v1/ai/readiness') {
-      const { items } = (await reply.json()) as { items: object[] };
+    if (pathname === '/v1/ai/configuration' && !ready)
       return json({
-        items: items.map((item) => ({
-          ...item,
-          status: ready ? 'ready' : 'needs-setup',
-          reason: ready ? null : 'missing-credential',
-        })),
+        ...(await reply.json()),
+        enabled: false,
+        mainProfileId: null,
       });
-    }
     return reply;
   };
   root = createRoot(host);
@@ -3442,10 +3470,11 @@ test.each([
       const reply = await fixture.fetch(input, init);
       if (pathname === '/v1/views/local-todo/snapshot')
         return json({ ...(await reply.json()), items: [], count: 0 });
-      if (pathname === '/v1/ai/readiness') {
-        const { items } = (await reply.json()) as { items: object[] };
+      if (pathname === '/v1/ai/configuration') {
+        const configuration = (await reply.json()) as { checks: object[] };
         return json({
-          items: items.map((item) => ({
+          ...configuration,
+          checks: configuration.checks.map((item) => ({
             ...item,
             status: 'ready',
             reason: null,

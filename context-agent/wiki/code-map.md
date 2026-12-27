@@ -158,7 +158,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   the activity-actor path. Participants' `projector.ts` resolves user Managers and dormant VIP
   choices through the existing ledger.
 - `apps/mac/src/onboarding/first-run.tsx` owns setup navigation, with the existing Sources and
-  AI Settings modules mounted in place. `profile/{editors,profile-live}.ts(x)` owns shared
+  `ai-step.tsx` mounted in place. The AI step holds navigation while a choice or Turn on AI
+  is being saved, and Skip first ends a sign-in under way. `profile/{editors,profile-live}.ts(x)` owns shared
   manager, VIP, and channel editors and their access epoch. `topics/settings.tsx` is reused
   inside Profile and Topics you own. See [first-run wiring](onboarding-profile.md).
 
@@ -423,7 +424,7 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `localStorage`. A key names a provider, a held request or a source, and goes only when a good read
   shows that it works again or is gone. Such a stop is one problem however its reason changes.
   `content-state.tsx` `emptyState` picks an empty view's message from `importing`, `ai/readiness.ts`
-  (from `GET /v1/ai/readiness`, read only while To do is empty) and whether the view had items this session.
+  (from `GET /v1/ai/configuration`, read only while To do is empty) and whether the view had items this session.
   Unknown stays blank; a failed read keeps the last answer, or the ordinary message if there was none.
   The shell's own "coming later" notice goes through `useItemActions({ notice })` so one stack draws both. `App` owns the key-by-view
   preview share, the live engine and cache, and the Settings handoff.
@@ -937,18 +938,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `providers.ts` has the words without React: names, stop messages, waiting counts, areas and what a
   disconnect does. `provider-list.tsx` draws the entries, their inline editors and the action a banner
   shares with its entry; `connect-form.tsx` connects a company or an address; `model-field.tsx`
-  searches the models of every connection.
-- First run only: `setup.tsx` reads everything and saves every change; `routing.tsx` draws the main model, the switch and one row per check;
-  `subscriptions.tsx` the accounts and every sign-in state, all from the service's `signIn`, so
-  reopening shows the same state; `editors.tsx` the profile and endpoint forms; `connection-status.tsx` the health lines and the button that leads
-  to the fix. A form keeps the version it was opened
-  on, so a stale save is refused and keeps what was typed. `readiness.ts` decides when setup is done
-  and when a signed-out account or a rejected key needs the owner.
+  searches the models of every connection. `choices.tsx` saves the choices and draws the main model,
+  for Settings and first run alike. `readiness.ts` says from the configuration what an empty To do needs:
+  a main model, AI turned on, or a model that works.
   `settings/ai.test-support.ts` is the stateful fixture behind both the tests and the screenshots.
-  Profiles and Endpoints use the shared
-  `DetailList` / `DetailListItem` in `packages/ui/src/components/display.tsx` for markerless semantic
-  lists with aligned name buttons and details. Routing and Usage reuse the shared data table and field
-  layout. Queries share the app TanStack cache; password fields never feed React state or mutation
+  Usage uses the shared data table. Queries share the app TanStack cache; password fields never feed React state or mutation
   cache. The Mac imports only SDK/contract surfaces.
 - See [AI integration notes](ai.md) and [rate basis](../decisions/ai-rates.md).
 

@@ -112,6 +112,9 @@ export const profileConnection = (profile: Profile | undefined) => {
   const target = profile?.current.target;
   return target && 'connectionId' in target ? target.connectionId : undefined;
 };
+/** A sign-in that has started but has no account yet. */
+export const isCandidate = (connection: Connection) =>
+  connection.state === 'setup' && isSubscription(connection);
 export const activeConnections = (connections: readonly Connection[]) =>
   connections.filter(({ state }) => state === 'active');
 

@@ -727,18 +727,19 @@ settings to inspect the Settings fixture. It accepts `scheme`, `density`, and `f
 parameters.
 Without `holdSaves=1`, fixture saves settle automatically.
 
-`ai` picks an AI state and `show` opens Settings at a page and then a tab, for example
-`?ai=waiting&show=AI,Subscriptions`. The states are `connected` (two Claude accounts, one API key, a
-main model and exceptions), `empty`, `waiting`, `timed-out`, `failed`, `already-connected`, `confirm`,
-`signed-out`, `review`, `unchecked`, `stopped` and `off`. Add `firstRun=1&show=Set up AI` for setup.
-In the page's console, `finishSignIn('morgan@example.test · Example Team')` ends a waiting sign-in.
+`ai` picks an AI state and `show` opens Settings at a page, for example
+`?ai=waiting&show=AI`. The states are `connected` (two Claude accounts, one API key, a
+main model and exceptions), `empty`, `waiting`, `off` and the others in
+`aiScenarios` (`settings/ai.test-support.ts`). Add `emptyTodo=1` to empty To do. Add `firstRun=1&show=Set up AI` for setup.
+In the page's console, `finishSignIn('morgan@example.test · Example Team')` ends a waiting sign-in, and
+`stopProvider('Claude', 'sign-in-required')` stops a provider (`null` lets it work again).
 
 ## First run and Profile
 
 ```sh
 pnpm nx run @accomplice/service:test:integration -- src/onboarding.int.test.ts src/conversation-asks.int.test.ts
 pnpm nx run @accomplice/mac:test:unit -- src/app.test.tsx src/topics/settings.test.tsx
-pnpm nx run @accomplice/mac:test:integration -- src/settings/browser.int.test.ts -t 'first run and Profile|in-place AI validation'
+pnpm nx run @accomplice/mac:test:integration -- src/settings/browser.int.test.ts -t 'first run and Profile|AI setup|To do says'
 ```
 
 The emitted-writer tests use synthetic Slack records and an in-process fake provider.

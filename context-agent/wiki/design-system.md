@@ -452,11 +452,10 @@ keeps a preview out of the open-overlay shortcut gate.
   opens in place. Models are search selects on the shared field edges. Providers are `DetailEntry`
   items with a menu; their editors open inside the entry. A banner and its entry show the same action
   and the same progress.
-- First run still has the older AI tabs. There, profiles and endpoints use detail lists. The name
-  opens the editor; the lines below it are read-only and align with the name.
-- Routing (first run) and usage are true data tables and keep a quiet row divider. Routing's editable
-  field column aligns with the Main model field above it and the AI editors; stack filters
-  above the Usage table. In a `fields` table, row names sit level with the text in their controls.
+- First run's AI step shows the providers, then the main model once one is connected. Turn on AI is
+  the step's main button. It appears with the first provider and waits for a saved model.
+- Usage is a true data table with a quiet row divider. Stack filters above it. In a `fields` table,
+  row names sit level with the text in their controls.
   Lines and buttons under a control go inside its `SettingsControl` or `SettingsField`, so they
   share its start edge and spacing.
 - All controls in a section share the same outer edges at a given size and density, including the secret

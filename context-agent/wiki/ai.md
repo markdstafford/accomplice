@@ -53,8 +53,7 @@
   deferred transaction (`SQLITE_BUSY_SNAPSHOT`).
   See [commands](commands.md).
 - The Settings modal and confirmations use Radix Dialog. Settings › AI is
-  one page. First run keeps the older AI tabs (`setup.tsx`), an ARIA tablist with
-  roving keyboard focus, until it moves to the same pieces.
+  one page, and first run's AI step is made of its provider list and main model.
 - The AI GET reconciliation path uses the private slot's presence check, not
   its bytes. A locked/failing Keychain marks only that credential and its
   routes (`credential-unavailable`) until presence can be checked again. In
@@ -129,8 +128,8 @@
   a key the provider rejects is refused with `ai_key_rejected`, and one it can't check with
   `ai_provider_unanswered`. The old key, its status, binding and hint stay as they were, permits already
   given still send, and the staged slot is collected as unused. A refusal leaves no receipt, so the
-  same request checks the key again. The credential and endpoint edits that first run still uses save
-  what they are given.
+  same request checks the key again. The separate credential and endpoint routes save what they are
+  given. The app no longer calls them.
 - An `https` address needs a key: without one the connection never becomes active. Only literal
   loopback over `http` works without a key.
 - `recheck` is also Try now. For a paused API provider it asks for the test at once, unless the

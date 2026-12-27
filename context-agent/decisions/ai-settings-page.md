@@ -19,8 +19,13 @@ warning and count from the contract and keeps only drafts.
 - A choice the page made of the main model's own profile is still a choice. It stays when the main
   model changes.
 
-**Constraints:** First run still uses the older tabs (`setup.tsx` and the forms beside it). They go
-when first run is rebuilt from this page's pieces.
+- Outside Settings, the banner counts only stops that need the owner in a provider a check uses while
+  AI is on. The toolbar lists every stop. A dismissed stop is remembered by what it is about, not by its
+  reason, so a stop that only changes its wording stays dismissed.
+- First run uses this page's provider list and main model. It ends when the service has turned AI on.
+  Nothing leaves the step before that answer, so Skip can't race it.
+
+**Constraints:** Dismissals are kept on this Mac (`localStorage`), because no table was to be added.
 
 **Rejected:**
 - Save a refused key and mark it: the old key is gone, and every check that used it stops.

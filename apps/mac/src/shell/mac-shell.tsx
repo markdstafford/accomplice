@@ -216,7 +216,7 @@ export function MacShell({
       !settingsActive,
     queryFn: async ({ signal }) =>
       aiReadiness(
-        (await connection.session!.client.listAiReadiness({ signal })).items,
+        await connection.session!.client.getAiConfiguration({ signal }),
       ),
     refetchInterval: 30_000,
     retry: false,

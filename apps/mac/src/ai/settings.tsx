@@ -1,5 +1,4 @@
-import type { RouteInput } from '@accomplice/contract';
-import { InvalidReplyError, type RestClient } from '@accomplice/sdk';
+import type { RestClient } from '@accomplice/sdk';
 import {
   Banner,
   Button,
@@ -9,16 +8,22 @@ import {
   SettingsActions,
   SettingsHeading,
   Switch,
-  type FieldFeedback,
 } from '@accomplice/ui';
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { TimelineEnvironment } from '../live/conversation-timeline.js';
 import type { Session } from '../live/use-live-view.js';
 import { focusAvailable } from '../shell/focus.js';
+import {
+  MainModel,
+  mainProfileOf,
+  modelFields,
+  power,
+  useChoices,
+} from './choices.js';
 import { SimilarTextStatus } from './embedding-status.js';
 import { IncompleteChecks } from './incomplete-checks.js';
-import type { Connection, Profile } from './labels.js';
+import type { Profile } from './labels.js';
 import {
   choiceOf,
   ModelField,
@@ -29,8 +34,6 @@ import { ProviderList, RepairButton, useProviders } from './provider-list.js';
 import {
   activeConnections,
   areas,
-  profileConnection,
-  providerNames,
   providerStop,
   stepsOf,
   waitingChecks,
@@ -38,7 +41,7 @@ import {
   type Area,
 } from './providers.js';
 import { Usage } from './usage.js';
-import { couldNotSave, failureText, useAi, type AiData } from './use-ai.js';
+import { useAi, type AiData } from './use-ai.js';
 
 /** The local model that finds related messages. It works without a provider. */
 function SupportingModels({
@@ -98,101 +101,6 @@ function UsageSection(props: Parameters<typeof Usage>[0]) {
   );
 }
 
-type ConfigurationBody = Omit<
-  RouteInput<'updateAiConfiguration', 'body'>,
-  'expectedVersion'
->;
-const power = 'power';
-const main = 'main';
-
-/** Saves choices one at a time, and says beside each how it went. */
-function useChoices(
-  client: RestClient,
-  { configuration, profiles }: AiData,
-  refresh: () => Promise<unknown>,
-) {
-  const [notes, setNotes] = useState<Partial<Record<string, FieldFeedback>>>(
-    {},
-  );
-  const [messages, setMessages] = useState<Partial<Record<string, string>>>({});
-  const [saving, setSaving] = useState(false);
-  /** Made for a choice that could not be saved, so a retry uses it again. */
-  const made = useRef<Profile[]>([]);
-  async function profileFor({ connectionId, model }: ModelChoice) {
-    const suitable = (profile: Profile) =>
-      profile.kind === 'language' &&
-      profile.current.model === model &&
-      profileConnection(profile) === connectionId &&
-      !Object.keys(profile.current.settings).length;
-    const found = [...profiles, ...made.current].find(suitable);
-    if (found) return found.id;
-    const created = await client.createAiProfile({
-      body: {
-        kind: 'language',
-        name: model,
-        model,
-        settings: {},
-        target: { kind: 'remote', connectionId },
-      },
-    });
-    made.current.push(created);
-    return created.id;
-  }
-  async function save(
-    field: string,
-    body: () => ConfigurationBody | Promise<ConfigurationBody>,
-  ) {
-    const expectedVersion = configuration.version;
-    setSaving(true);
-    setNotes((last) => ({ ...last, [field]: { kind: 'pending' } }));
-    setMessages((last) => ({ ...last, [field]: undefined }));
-    try {
-      const saved = await client.updateAiConfiguration({
-        body: { ...(await body()), expectedVersion },
-      });
-      if (saved.version <= expectedVersion) throw new InvalidReplyError();
-      await refresh();
-      setNotes((last) => ({
-        ...last,
-        [field]: { kind: 'saved', at: Date.now() },
-      }));
-      return true;
-    } catch (error) {
-      const text = failureText(error);
-      setMessages((last) => ({
-        ...last,
-        [field]:
-          text !== couldNotSave
-            ? text
-            : // A model field says this in the space beside it.
-              field === power
-              ? 'Could not turn on AI. Check the model and its provider.'
-              : undefined,
-      }));
-      setNotes((last) => ({ ...last, [field]: { kind: 'failed' } }));
-      await refresh();
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  }
-  return {
-    notes,
-    messages,
-    saving,
-    failed: (field: string) => notes[field]?.kind === 'failed',
-    setEnabled: (enabled: boolean) => save(power, () => ({ enabled })),
-    chooseMain: (choice: ModelChoice) =>
-      save(main, async () => ({ mainProfileId: await profileFor(choice) })),
-    /** A whole area, so its checks never differ. */
-    chooseArea: ({ name, steps }: Area, choice: ModelChoice | 'main') =>
-      save(name, async () => {
-        const profileId = choice === 'main' ? null : await profileFor(choice);
-        return { checks: steps.map((step) => ({ ...step, profileId })) };
-      }),
-  };
-}
-
 function Page({
   client,
   data,
@@ -220,14 +128,9 @@ function Page({
   const now = Date.now();
   const active = activeConnections(connections);
   const connected = active.length > 0;
-  const names = providerNames(
-    connections.filter(
-      ({ state, endpointId }) => state === 'active' || endpointId !== null,
-    ),
-  );
-  const mainProfile = profiles.find(
-    ({ id }) => id === configuration.mainProfileId,
-  );
+  const fields = modelFields(data, providers, catalog);
+  const { names } = fields;
+  const mainProfile = mainProfileOf(data);
   const shown = areas
     .map((area) => {
       const steps = stepsOf(area, checks);
@@ -250,14 +153,6 @@ function Page({
   const rest = areas.filter(
     ({ name }) => !shown.some(({ area }) => area.name === name),
   );
-  function check(connection: Connection) {
-    return {
-      busy:
-        providers.busy.includes(connection.id) || !!connection.health?.checking,
-      run: () => providers.repair(connection, 'check'),
-    };
-  }
-  const shared = { connections: active, names, catalog, check };
   // A cleared field takes the focus with it.
   const focusExcept = () =>
     requestAnimationFrame(() => {
@@ -320,20 +215,7 @@ function Page({
       />
       {messages[power] && <p role="status">{messages[power]}</p>}
       <SettingsHeading title="Model" />
-      <ModelField
-        {...shared}
-        label="Use for everything"
-        profile={mainProfile}
-        placeholder={connected ? 'Choose a model' : 'Connect a provider first'}
-        steps={checks.filter(({ followsMain }) => followsMain)}
-        feedback={notes[main]}
-        message={messages[main]}
-        disabled={!connected || saving}
-        onChoose={(choice) => {
-          if (choice !== 'main' && !sameChoice(choiceOf(mainProfile), choice))
-            void choices.chooseMain(choice);
-        }}
-      />
+      <MainModel data={data} fields={fields} choices={choices} />
       {connected && (
         <p role="status">
           {enabled
@@ -346,7 +228,7 @@ function Page({
           {shown.length > 0 && <h3>Except</h3>}
           {shown.map(({ area, steps, own, differs, profile }) => (
             <ModelField
-              {...shared}
+              {...fields}
               key={area.name}
               label={area.name}
               profile={profile}

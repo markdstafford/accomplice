@@ -193,9 +193,6 @@ test.each([1280, 900, 680, 360])(
           await checkLayout('Set up AI');
           const skip = (await button(page, 'Skip').boundingBox())!;
           expect(skip.y + skip.height).toBeLessThanOrEqual(800);
-          expect(await page.getByRole('tab', { name: 'Usage' }).count()).toBe(
-            0,
-          );
           for (const step of ['Manager', 'VIPs', 'Topics you own']) {
             await keyboardClick(button(page, 'Skip'));
             await checkLayout(step);
@@ -225,7 +222,7 @@ test.each([1280, 900, 680, 360])(
   180_000,
 );
 
-test('in-place AI validation, suggestion selection and skip retain independent first-run state', async () => {
+test('AI setup, suggestion selection and skip retain independent first-run state', async () => {
   const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
   try {
     await open(page, 'light', 'regular', 'inter', { firstRun: '1' });
@@ -243,7 +240,7 @@ test('in-place AI validation, suggestion selection and skip retain independent f
     await button(page, 'Continue').click();
     await button(page, 'Skip').click();
     await intro(page, 'Set up AI').waitFor();
-    expect(await button(page, 'Continue').count()).toBe(0);
+    expect(await button(page, 'Turn on AI').count()).toBe(0);
     await firstRunNav(page)
       .getByRole('button', { name: 'Manager', exact: true })
       .click();
@@ -267,40 +264,12 @@ test('in-place AI validation, suggestion selection and skip retain independent f
     await firstRunNav(page)
       .getByRole('button', { name: 'Set up AI', exact: true })
       .click();
-    await tab(page, 'Endpoints and credentials').click();
-    await page
-      .getByLabel('Credential name', { exact: true })
-      .fill('Invented key');
-    await page.getByLabel('Provider key', { exact: true }).fill('invented');
-    await button(page, 'Save credential').click();
-    await page.getByText(/^Credential saved\./).waitFor();
-    await button(page, 'Add endpoint').click();
-    await page.getByLabel('Name', { exact: true }).fill('Anthropic');
-    await page
-      .getByLabel('Base address', { exact: true })
-      .fill('https://api.anthropic.com');
-    await choose(page, 'Credential', 'Invented key');
-    await button(page, 'Save endpoint').click();
-    await page.getByRole('list', { name: 'Endpoints' }).waitFor();
-    await button(page, 'Anthropic').click();
-    for (const succeed of [false, true]) {
-      await button(page, 'Check configuration').click();
-      await release(page, succeed);
-      if (succeed) {
-        await page.getByText('Authentication: verified').waitFor();
-      } else {
-        await page
-          .getByText(
-            'Could not save AI settings. Check the configuration and try again.',
-            { exact: true },
-          )
-          .waitFor();
-        expect(await button(page, 'Continue').count()).toBe(0);
-      }
-      await intro(page, 'Set up AI').waitFor();
-    }
-    await turnOnAi(page, 'Anthropic');
-    await button(page, 'Continue').click();
+    await pick(page, 'Connect a provider…', 'OpenRouter');
+    await page.getByLabel('API key', { exact: true }).fill('invented-91c0');
+    expect(await button(page, 'Turn on AI').count()).toBe(0);
+    await button(page, 'Connect').click();
+    await page.getByText('Pay as you go · Key ending 91c0').waitFor();
+    await turnOnAi(page);
     await intro(page, 'Manager').waitFor();
     expect(
       await page.getByRole('navigation', { name: 'Settings sections' }).count(),
@@ -314,29 +283,15 @@ test('in-place AI validation, suggestion selection and skip retain independent f
 }, 40_000);
 
 /** From a connected provider to AI on, as the owner does it in setup. */
-async function turnOnAi(page: Page, provider: string) {
-  await tab(page, 'Profiles').click();
-  await button(page, 'Add profile').click();
-  await page.getByLabel('Name', { exact: true }).fill('Fast');
-  await choose(page, 'Provider', provider);
-  await choose(page, 'Model', 'claude-haiku-5-5');
-  await button(page, 'Save profile').click();
-  await page
-    .getByRole('list', { name: 'Profiles' })
-    .getByText('Fast')
-    .waitFor();
-  await tab(page, 'Routing').click();
-  await choose(page, 'Main model', 'Fast · ' + provider);
+async function turnOnAi(page: Page) {
+  await page.getByText('Nothing is sent until you turn on AI.').waitFor();
+  expect(await button(page, 'Turn on AI').isDisabled()).toBe(true);
+  await field(page, 'Use for everything').click();
+  await page.getByRole('option', { name: /Haiku/ }).click();
   await release(page, true);
-  await page.getByText('AI is off. Your model choices are saved.').waitFor();
-  expect(await button(page, 'Continue').count()).toBe(0);
-  await button(page, 'Turn AI on').click();
-  await page
-    .getByRole('dialog')
-    .getByRole('button', { name: 'Turn AI on' })
-    .click();
+  await page.getByText('Saved', { exact: true }).waitFor();
+  await button(page, 'Turn on AI').click();
   await release(page, true);
-  await page.getByText('AI is on.', { exact: true }).waitFor();
 }
 async function release(page: Page, success: boolean) {
   await page.waitForFunction(() => 'finishSave' in window);
@@ -356,23 +311,15 @@ test('first run turns AI on with a Claude subscription', async () => {
     await firstRunNav(page)
       .getByRole('button', { name: 'Set up AI', exact: true })
       .click();
-    await tab(page, 'Subscriptions').click();
-    await button(page, 'Add subscription').click();
-    await button(page, 'Sign in').click();
-    await page
-      .getByText('Waiting for sign-in… You need a paid Claude plan.')
-      .waitFor();
-    const account = 'morgan@example.test · Example Team';
+    await startSignIn(page);
     await page.evaluate(
       (name) =>
         (
           window as unknown as { finishSignIn(account: string): void }
         ).finishSignIn(name),
-      account,
+      'morgan@example.test · Example Team',
     );
-    await page.getByRole('heading', { name: account }).waitFor();
-    await turnOnAi(page, account);
-    await button(page, 'Continue').click();
+    await turnOnAi(page);
     await firstRunNav(page)
       .getByRole('button', { name: 'Completed Set up AI', exact: true })
       .waitFor();
@@ -381,12 +328,70 @@ test('first run turns AI on with a Claude subscription', async () => {
   }
 }, 40_000);
 
+async function startSignIn(page: Page) {
+  await pick(page, 'Connect a provider…', 'Anthropic');
+  await button(page, 'Sign in…').click();
+  await page.getByText('Waiting for you to sign in.').waitFor();
+}
+
+test('To do says that AI is not set up after a skipped sign-in, and that it is off once a model is saved', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 860 },
+  });
+  page.setDefaultTimeout(5_000);
+  const finish = async () => {
+    await firstRunNav(page)
+      .getByRole('button', { name: /Topics you own/ })
+      .click();
+    await button(page, 'Finish').click();
+    await page.getByRole('strong').getByText('To do needs AI').waitFor();
+  };
+  const skipTo = async (step: string) => {
+    await firstRunNav(page).getByRole('button', { name: step }).click();
+    await button(page, 'Skip').click();
+  };
+  const ai = { firstRun: '1', emptyTodo: '1' };
+  try {
+    await open(page, 'dark', 'compact', 'inter', ai);
+    for (const step of ['Welcome', 'Choose a source']) await skipTo(step);
+    await firstRunNav(page).getByRole('button', { name: 'Set up AI' }).click();
+    await startSignIn(page);
+    expect(await button(page, 'Turn on AI').count()).toBe(0);
+    await button(page, 'Skip').click();
+    await intro(page, 'Manager').waitFor();
+    // The sign-in went with it.
+    await firstRunNav(page)
+      .getByRole('button', { name: /Set up AI/ })
+      .click();
+    await button(page, 'Connect a provider…').waitFor();
+    for (const step of ['Manager', 'VIPs']) await skipTo(step);
+    await finish();
+    await page
+      .getByText('AI isn’t set up yet. Set it up in Settings › AI.')
+      .waitFor();
+
+    await open(page, 'dark', 'compact', 'inter', { ...ai, ai: 'off' });
+    for (const step of [
+      'Welcome',
+      'Choose a source',
+      'Set up AI',
+      'Manager',
+      'VIPs',
+    ])
+      await skipTo(step);
+    await finish();
+    await page.getByText('AI is off. Turn it on in Settings › AI.').waitFor();
+    await button(page, 'Show all conversations').click();
+    await page.getByRole('option').first().waitFor();
+  } finally {
+    await page.close();
+  }
+});
+
 const section = (page: Page, label: string) =>
   page
     .getByRole('navigation', { name: 'Settings sections' })
     .getByRole('button', { name: label, exact: true });
-const tab = (page: Page, name: string) =>
-  page.getByRole('tab', { name, exact: true });
 const field = (page: Page, name: string) =>
   page.getByRole('combobox', { name, exact: true });
 const button = (page: Page, name: string) =>

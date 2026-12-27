@@ -160,9 +160,9 @@ test('a storage stop never hides a rejected key', async () => {
   s.dispatch.runtime.storageRecovered(id);
 });
 
-test('a new key that the provider accepts ends the stop while its test waits', async () => {
+/** An API provider that has just refused its key. */
+async function refusedKey() {
   const s = (service = aiService());
-  const secret = 'made-up-key-for-tests-4f2a';
   const { id } = await s.change<{ id: string }>(
     {
       kind: 'api',
@@ -175,7 +175,7 @@ test('a new key that the provider accepts ends the stop while its test waits', a
         allowInsecureLoopback: false,
       },
     },
-    secret,
+    'made-up-key-for-tests-4f2a',
   );
   await s.configure({ main: await s.profile(id, 'api-model'), enabled: true });
   s.jobs.start();
@@ -196,6 +196,11 @@ test('a new key that the provider accepts ends the stop while its test waits', a
       },
       'another-made-up-key-9b1c',
     );
+  return { s, id, api, replace };
+}
+
+test('a new key that the provider accepts ends the stop while its test waits', async () => {
+  const { s, id, api, replace } = await refusedKey();
   await replace();
   expect(s.connection(id)).toMatchObject({ reason: null, health: null });
   // Nothing real leaves before the test passes. This one is refused.
@@ -238,6 +243,53 @@ test('a new key that the provider accepts ends the stop while its test waits', a
   expect(s.probes).toHaveLength(2);
   expect(s.connection(id)).toMatchObject({ reason: null, health: null });
 });
+
+test.each([
+  [
+    'network',
+    async () => {
+      throw new TypeError('invented');
+    },
+    'not-responding',
+  ],
+  ['a server error', answer(500), 'server-error'],
+  ['a rate limit', answer(429), 'rate-limited'],
+  ['a refused request', answer(400), 'provider-rejected'],
+  ['an answer of no use', async () => Response.json({}), 'not-responding'],
+] as const)(
+  'a new key whose test meets %s says so until one passes',
+  async (_, meets, reason) => {
+    const { s, id, api, replace } = await refusedKey();
+    await replace();
+    s.answers.api = meets;
+    await s.turn(20_000);
+    expect(s.probes).toHaveLength(1);
+    expect(s.connection(id)).toMatchObject({
+      reason,
+      nextCheckAtMs: expect.any(Number),
+      health: retrying,
+    });
+    expect(s.published).toEqual([]);
+
+    // The provider refuses the new key after all.
+    s.answers.api = answer(401);
+    await s.turn(60_000);
+    expect(s.connection(id)).toMatchObject({
+      reason: 'key-rejected',
+      nextCheckAtMs: null,
+      health: owner,
+    });
+
+    await replace();
+    s.answers.api = meets;
+    await s.turn(20_000);
+    expect(s.connection(id).reason).toBe(reason);
+    s.answers.api = api;
+    await s.turn(300_000);
+    expect(s.connection(id)).toMatchObject({ reason: null, health: null });
+    expect(s.published).toEqual(['one']);
+  },
+);
 
 test('a key that is gone or was never verified waits for the owner', async () => {
   const { s, id } = await one('api');

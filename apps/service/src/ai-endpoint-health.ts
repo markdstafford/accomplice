@@ -92,6 +92,13 @@ const endpointFailure = (result: FailureDiagnostics) =>
   result.inferenceFailure !== 'timeout' &&
   result.failureClass !== 'configuration' &&
   result.failureClass !== 'request-rejected';
+/** Why a test failed, in the classes that a stopped provider reports. */
+const stopClass = (failure?: FailureDiagnostics) =>
+  !failure || failure.failureClass === 'configuration'
+    ? 'network'
+    : failure.failureClass === 'request-rejected'
+      ? 'provider-rejected'
+      : failure.failureClass;
 
 function newRow(admission: Admission, task: Task, revision: Revision): Runtime {
   const { endpoint, credential } = admission.target;
@@ -529,9 +536,16 @@ export class EndpointHealth implements ConnectionHealth {
       if (failure?.failureClass === 'unauthorized') {
         row.failureClass = 'unauthorized';
         row.nextCheckAtMs = null;
-      } else
+      } else {
+        // This was a new key's test, and it was not the key that failed.
+        if (row.failureClass === 'unauthorized') {
+          row.failureClass = stopClass(failure);
+          row.httpStatus = failure?.httpStatus ?? null;
+          row.providerErrorCode = failure?.providerErrorCode ?? null;
+        }
         row.nextCheckAtMs =
           now + Math.max(row.delayMs, failure?.retryAfterMs ?? 0);
+      }
       row.state = 'paused';
       writeRuntime(tx, row);
       this.schedule(tx, row);

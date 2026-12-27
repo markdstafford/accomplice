@@ -140,7 +140,8 @@
   an outage leaves a verified endpoint `valid`; otherwise looking would stop every check on it.
 - Connection `health` is a projection, not what decides a send. A `key-rejected` row whose test is due
   or under way (a new key was accepted) is not reported, though sends stay held until the test
-  passes. `checking` means a test or trial call is in flight; the trial stage alone is not one.
+  passes. When that test fails for another reason, the row takes the new failure's class, so held
+  sends always show why. `checking` means a test or trial call is in flight; the trial stage alone is not one.
 - `keyEnding` is the last four characters of a key of at least 12, taken in the HTTP process when
   the key is saved and kept in the binding's evidence. It is never read from the Keychain.
 - Discovery checks remain configuration evidence. Successful models-list reads never clear

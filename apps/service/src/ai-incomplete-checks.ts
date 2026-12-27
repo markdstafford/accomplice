@@ -121,7 +121,7 @@ const provenEvidence = sql`
 // Only consider the attached carrier by primary key. No history or
 // terminal payload read is needed to disambiguate a vanished obligation.
 const exhausted = sql`coalesce(${retryExecutionExhausted}, 0)`;
-/** A saved check that is still to be asked, and whose work still exists. */
+/** A saved check that is still to be asked, and whose work has not given up. */
 const waitingCheck = sql`(
   ((j.state IN ('pending', 'running', 'blocked') AND j.last_trigger_seq = r.trigger)
     OR ${retryCanRebind} OR ${retryCoalesced}) AND r.state IN ('waiting', 'released'))`;
@@ -148,7 +148,7 @@ export function countWaiting(db: ReadDatabase) {
       ON c.viewer = r.viewer AND c.address = r.address
     WHERE r.recipe IS NOT NULL
       AND r.viewer = ${binding.viewer} AND r.source = ${binding.sourceId}
-      AND ${waitingCheck} AND NOT ${exhausted}
+      AND ${waitingCheck}
       AND CASE WHEN r.address IS NULL THEN ${provenEvidence}
         ELSE c.address IS NOT NULL AND ${visibleConversation(sql`r.source`)} END
     UNION ALL

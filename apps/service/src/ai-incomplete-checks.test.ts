@@ -464,6 +464,17 @@ test('waiting work is counted once per check and once per conversation', () => {
         ownerProof: proof(hidden.key),
       });
       save('superseded', { address, trigger: 999 });
+      // Its job gave up, so it is a stop and not work that waits.
+      for (const name of ['given-up', 'given-up-pair']) {
+        save(
+          name,
+          name === 'given-up'
+            ? { address, reason: 'attempts-used-up' }
+            : { recipe: 'grouping-pair', ownerProof: proof(visible.key) },
+        );
+        tx.db.run(sql`UPDATE jobs SET state = 'dead',
+          last_error = 'handler-failed', blocked_reason = NULL WHERE id = ${id}`);
+      }
     });
     const count = () => {
       const { checks, conversations } = db.read(countWaiting);

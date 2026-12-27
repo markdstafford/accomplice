@@ -47,23 +47,43 @@ const operations: Partial<Record<Edit['kind'], string>> = {
   api: 'createAiConnection',
 };
 
+/** What a provider sees of one request besides its check. */
+type Call = { extra: number; signal?: AbortSignal };
+type Outside = {
+  now: number;
+  folders: string[];
+  connectionOf: [string, string][];
+  shown: [string, SessionObservation][];
+  api: string;
+};
+
 /**
  * The service's AI writer, sender and settings in one process, over fake
  * accounts and a fake API provider. Time is faked, so start it with
- * `vi.useFakeTimers` in force.
+ * `vi.useFakeTimers` in force. `outside` is what a new process finds as the
+ * last one left it: the time, the accounts and the providers.
  */
 export function aiService({
   adapters: wrap = (adapters) => adapters,
   path = ':memory:',
-}: { adapters?: (adapters: Adapters) => Adapters; path?: string } = {}) {
+  outside,
+  random = Math.random,
+}: {
+  adapters?: (adapters: Adapters) => Adapters;
+  path?: string;
+  outside?: Outside;
+  /** Spreads the retries of the job engine. */
+  random?: () => number;
+} = {}) {
   vi.useFakeTimers({
     toFake: ['Date', 'setTimeout', 'clearTimeout', 'setImmediate'],
   });
-  vi.setSystemTime(100_000_000);
+  vi.setSystemTime(outside?.now ?? 100_000_000);
   const db = new ApplicationDatabase(path, Date.now);
   db.migrate();
   const jobs = new Jobs(db, {
     syntheticInternalTypes: [type],
+    random,
     clock: {
       now: Date.now,
       timer(delay, fn) {
@@ -76,15 +96,19 @@ export function aiService({
   const sent: { to: string; check: string }[] = [];
   /** The private sign-in that each Claude prompt used. */
   const sentAs: string[] = [];
+  /** The account that its session was opened with. */
+  const sentFrom: string[] = [];
   const probes: string[] = [];
   /** Private sign-ins that exist, and what the owner does in the browser. */
-  const folders = new Set<string>();
+  const folders = new Set(outside?.folders);
   const browsers = new Map<string, (signedIn: boolean) => void>();
   const signOut = { works: true, asked: [] as string[] };
-  const connectionOf = new Map<string, string>();
+  const connectionOf = new Map(outside?.connectionOf);
   const published: string[] = [];
+  /** The last length each published check was asked at. */
+  const answered = new Map<string, number>();
   /** What each private sign-in shows. */
-  const shown = new Map<string, SessionObservation>();
+  const shown = new Map(outside?.shown);
   const looks: string[] = [];
   /** Stands in for a full disk while a look is being saved. */
   const disk = { full: false };
@@ -92,8 +116,9 @@ export function aiService({
     claude(
       to: string,
       check: string,
+      call: Call,
     ): ClaudeCompletion | Promise<ClaudeCompletion>;
-    api(check: string): Response | Promise<Response>;
+    api(check: string, call: Call): Response | Promise<Response>;
     /** The provider's list, for whoever holds this key. */
     models(key: string | null): Response;
   } = {
@@ -111,6 +136,10 @@ export function aiService({
       }),
   };
   const checkOf = (prompt: string) => /Synthetic (\S+)/.exec(prompt)?.[1] ?? '';
+  const callOf = (prompt: string, signal?: AbortSignal | null): Call => ({
+    extra: /Synthetic \S+ (x*)/.exec(prompt)?.[1]?.length ?? 0,
+    ...(signal && { signal }),
+  });
   const signedOut = {
     kind: 'incompatible',
     reason: 'sign-in-required',
@@ -134,12 +163,21 @@ export function aiService({
         value: {
           account: seen.value,
           close() {},
-          async submit({ prompt }) {
+          async submit({ prompt }, signal) {
             const check = checkOf(prompt);
             const to = connectionOf.get(login)!;
             sent.push({ to, check });
             sentAs.push(login);
-            return answers.claude(to, check);
+            sentFrom.push(seen.value.label);
+            // Like the real one, it stops waiting once nobody wants the answer.
+            const stopped = Promise.withResolvers<ClaudeCompletion>();
+            signal.addEventListener('abort', () =>
+              stopped.resolve({ kind: 'ambiguous' }),
+            );
+            return Promise.race([
+              answers.claude(to, check, callOf(prompt, signal)),
+              stopped.promise,
+            ]);
           },
         },
       };
@@ -169,7 +207,7 @@ export function aiService({
       },
     },
   };
-  let api = '';
+  let api = outside?.api ?? '';
   /** Keys as the owner sent them, by the slot each was staged in. */
   const keys = new Map<string, string>();
   const secrets = new SecretMetadata(db);
@@ -183,10 +221,10 @@ export function aiService({
     const body = String(init?.body);
     if (body.includes('Return exactly {\\"ok\\":true}')) {
       probes.push(api);
-      return answers.api('probe');
+      return answers.api('probe', callOf('', init?.signal));
     }
     sent.push({ to: api, check: checkOf(body) });
-    return answers.api(checkOf(body));
+    return answers.api(checkOf(body), callOf(body, init?.signal));
   };
   const adapters = wrap({
     api: apiAdapter({ readAi }, fetch),
@@ -281,16 +319,18 @@ export function aiService({
       );
       if (result.kind === 'result')
         ctx.commitIfCurrent(guards, (tx) =>
-          db.afterCommit(tx, () => published.push(payload.check)),
+          db.afterCommit(tx, () => {
+            published.push(payload.check);
+            answered.set(payload.check, payload.extra);
+          }),
         );
       else if (result.kind === 'blocked' || result.kind === 'deferred')
         return result;
     },
   });
   const access = Buffer.alloc(32, 9);
-  let edits = 0;
   async function edit(value: Edit, secret?: string) {
-    const id = 'edit-' + ++edits;
+    const id = randomUUID();
     return http.mutate(
       actionIdentity(
         id,
@@ -357,13 +397,22 @@ export function aiService({
       http = openHttp();
       http.start();
     },
+    outside: (): Outside => ({
+      now: Date.now(),
+      folders: [...folders],
+      connectionOf: [...connectionOf],
+      shown: [...shown],
+      api,
+    }),
     reports,
     permits,
     dispatch,
     sent,
     sentAs,
+    sentFrom,
     probes,
     published,
+    answered,
     looks,
     folders,
     browsers,

@@ -305,10 +305,10 @@ test.each(
     const { s, a, key } = await three({ adapters: barrier.hold });
     const { api } = s.answers;
     let fail: (() => Response) | undefined = failures[name];
-    s.answers.api = async (check) => {
+    s.answers.api = async (check, call) => {
       const response = fail;
       fail = undefined;
-      if (!response) return api(check);
+      if (!response) return api(check, call);
       // The answer comes once the provider is as busy as this test needs.
       await busy;
       return response();

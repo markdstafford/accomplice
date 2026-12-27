@@ -2793,6 +2793,124 @@
         },
         "x-availability": "released",
         "x-action": "none"
+      },
+      "post": {
+        "operationId": "createAiConnection",
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Operation reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiConnection_201"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiConnection_400_error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiConnection_401_error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiConnection_403_error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiConnection_404_error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiConnection_409_error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiConnection_413_error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiConnection_500_error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiConnection_503_error"
+                }
+              }
+            }
+          }
+        },
+        "x-availability": "released",
+        "x-action": "receipt",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/createAiConnection_body"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/ai/connections/{id}/actions": {
@@ -18740,7 +18858,8 @@
                 "enum": [
                   "idempotency_key_reused",
                   "idempotency_in_progress",
-                  "ai_edit_conflict"
+                  "ai_edit_conflict",
+                  "ai_account_connected"
                 ]
               },
               "message": {
@@ -19034,7 +19153,8 @@
                 "enum": [
                   "idempotency_key_reused",
                   "idempotency_in_progress",
-                  "ai_edit_conflict"
+                  "ai_edit_conflict",
+                  "ai_account_connected"
                 ]
               },
               "message": {
@@ -19720,7 +19840,8 @@
                 "enum": [
                   "idempotency_key_reused",
                   "idempotency_in_progress",
-                  "ai_edit_conflict"
+                  "ai_edit_conflict",
+                  "ai_account_connected"
                 ]
               },
               "message": {
@@ -20085,7 +20206,8 @@
                 "enum": [
                   "idempotency_key_reused",
                   "idempotency_in_progress",
-                  "ai_edit_conflict"
+                  "ai_edit_conflict",
+                  "ai_account_connected"
                 ]
               },
               "message": {
@@ -20499,7 +20621,8 @@
                 "enum": [
                   "idempotency_key_reused",
                   "idempotency_in_progress",
-                  "ai_edit_conflict"
+                  "ai_edit_conflict",
+                  "ai_account_connected"
                 ]
               },
               "message": {
@@ -20595,6 +20718,76 @@
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
+                },
+                "account": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reason": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "sign-in-required",
+                        "account-changed",
+                        "account-unverified",
+                        "allowance-reached",
+                        "not-responding",
+                        "version-unsupported",
+                        "isolation-unverified",
+                        "key-rejected",
+                        "review-required",
+                        "storage-unavailable"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "nextCheckAtMs": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "review": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "call": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                        },
+                        "ready": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "call",
+                        "ready"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -20604,7 +20797,11 @@
                 "endpointId",
                 "state",
                 "billing",
-                "version"
+                "version",
+                "account",
+                "reason",
+                "nextCheckAtMs",
+                "review"
               ],
               "additionalProperties": false
             }
@@ -20772,6 +20969,372 @@
           "error"
         ]
       },
+      "createAiConnection_201": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "endpointId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "setup",
+              "active",
+              "disconnected"
+            ]
+          },
+          "billing": {
+            "type": "string",
+            "enum": [
+              "pay-as-you-go",
+              "subscription",
+              "unknown"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sign-in-required",
+                  "account-changed",
+                  "account-unverified",
+                  "allowance-reached",
+                  "not-responding",
+                  "version-unsupported",
+                  "isolation-unverified",
+                  "key-rejected",
+                  "review-required",
+                  "storage-unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextCheckAtMs": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "call": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                  },
+                  "ready": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "call",
+                  "ready"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "label",
+          "endpointId",
+          "state",
+          "billing",
+          "version",
+          "account",
+          "reason",
+          "nextCheckAtMs",
+          "review"
+        ],
+        "additionalProperties": false
+      },
+      "createAiConnection_403_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "forbidden"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "createAiConnection_401_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "unauthorized"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "createAiConnection_503_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "starting",
+                  "storage_unavailable"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "createAiConnection_400_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "invalid_request",
+                  "invalid_config"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "createAiConnection_413_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "payload_too_large"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "createAiConnection_500_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "internal_error"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "createAiConnection_409_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "idempotency_key_reused",
+                  "idempotency_in_progress",
+                  "ai_edit_conflict",
+                  "ai_account_connected"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "createAiConnection_404_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "not_found"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "createAiConnection_body": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "claude-subscription"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false
+      },
       "changeAiConnection_200": {
         "type": "object",
         "properties": {
@@ -20820,6 +21383,76 @@
             "type": "integer",
             "exclusiveMinimum": 0,
             "maximum": 9007199254740991
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sign-in-required",
+                  "account-changed",
+                  "account-unverified",
+                  "allowance-reached",
+                  "not-responding",
+                  "version-unsupported",
+                  "isolation-unverified",
+                  "key-rejected",
+                  "review-required",
+                  "storage-unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextCheckAtMs": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "call": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                  },
+                  "ready": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "call",
+                  "ready"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -20829,7 +21462,11 @@
           "endpointId",
           "state",
           "billing",
-          "version"
+          "version",
+          "account",
+          "reason",
+          "nextCheckAtMs",
+          "review"
         ],
         "additionalProperties": false
       },
@@ -21002,7 +21639,8 @@
                 "enum": [
                   "idempotency_key_reused",
                   "idempotency_in_progress",
-                  "ai_edit_conflict"
+                  "ai_edit_conflict",
+                  "ai_account_connected"
                 ]
               },
               "message": {
@@ -21092,6 +21730,54 @@
             "required": [
               "action",
               "expectedVersion"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "recheck"
+              },
+              "expectedVersion": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "action",
+              "expectedVersion"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "review-hold"
+              },
+              "expectedVersion": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "call": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+              },
+              "acknowledge": {
+                "type": "boolean",
+                "const": true
+              }
+            },
+            "required": [
+              "action",
+              "expectedVersion",
+              "call",
+              "acknowledge"
             ],
             "additionalProperties": false
           }
@@ -21863,7 +22549,8 @@
                 "enum": [
                   "idempotency_key_reused",
                   "idempotency_in_progress",
-                  "ai_edit_conflict"
+                  "ai_edit_conflict",
+                  "ai_account_connected"
                 ]
               },
               "message": {
@@ -23146,7 +23833,8 @@
                 "enum": [
                   "idempotency_key_reused",
                   "idempotency_in_progress",
-                  "ai_edit_conflict"
+                  "ai_edit_conflict",
+                  "ai_account_connected"
                 ]
               },
               "message": {
@@ -23838,7 +24526,8 @@
                 "enum": [
                   "idempotency_key_reused",
                   "idempotency_in_progress",
-                  "ai_edit_conflict"
+                  "ai_edit_conflict",
+                  "ai_account_connected"
                 ]
               },
               "message": {

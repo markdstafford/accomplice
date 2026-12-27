@@ -2,7 +2,7 @@ import {
   ApplicationDatabase,
   type DatabaseTransaction,
 } from '@accomplice/store';
-import { saveSubscription, subscription } from '@accomplice/ai';
+import { chooseModel } from './ai-setup.test-support.js';
 import { pruneAiState } from './ai-recover-dead.js';
 import { aiIncompleteChecks } from '@accomplice/contract';
 import { sql } from 'drizzle-orm';
@@ -131,7 +131,6 @@ test('seek applies access before stopped ordering, limit and lookahead', () => {
         reason: 'connection',
         condition: 'dated',
         retryAtMs: 1500,
-        team: false,
       },
     ]);
     const second = aiIncompleteChecks.parse(read(first.next!).body);
@@ -151,11 +150,13 @@ test('seek applies access before stopped ordering, limit and lookahead', () => {
   }
 });
 
-test('owner review and local storage replace dates for conversation and ownerless checks', () => {
+test('AI off, missing setup and local storage replace dates for conversation and ownerless checks', () => {
   const db = new ApplicationDatabase(':memory:');
   try {
     db.migrate();
     referenceFixture(db);
+    const setup = chooseModel(db);
+    const destination = setup.connection('scripted').id;
     db.transaction((tx) => {
       const message = addMessage(tx, 1, 'Synthetic visible text');
       const materialRef = 'source-message:' + message.key;
@@ -169,7 +170,7 @@ test('owner review and local storage replace dates for conversation and ownerles
         revision: 'revision',
         viewer,
         source: sourceId,
-        destination: 'subscription:claude-team',
+        destination,
         binding: '2',
         generation: 1,
         sentAt: 1,
@@ -189,6 +190,7 @@ test('owner review and local storage replace dates for conversation and ownerles
             basis: 'summary',
             task: 'conversation-summary',
             checkKind: 'summary',
+            recipe: 'summary',
             address,
             jobId: 1,
             trigger: 1,
@@ -200,6 +202,7 @@ test('owner review and local storage replace dates for conversation and ownerles
             basis: 'grouping',
             task: 'grouping-judge',
             checkKind: 'grouping',
+            recipe: 'grouping-pair',
             ownerProof: [{ materialRef, observedVersion: 1, accessEpoch: 0 }],
             jobId: 2,
             trigger: 2,
@@ -207,14 +210,6 @@ test('owner review and local storage replace dates for conversation and ownerles
           },
         ])
         .run();
-      const state = subscription(tx.db);
-      state.pause = {
-        reason: 'ambiguous',
-        at: 2,
-        generation: 2,
-        independentReview: true,
-      };
-      saveSubscription(tx.db, state);
     });
     const read = (storage: string[] = []) =>
       db.read((snapshot) =>
@@ -229,26 +224,26 @@ test('owner review and local storage replace dates for conversation and ownerles
           ).body,
         ),
       );
-    const review = {
-      condition: 'team-review',
-      reason: 'team-review',
+    const dated = { condition: 'dated', reason: 'timeout', retryAtMs: 1000 };
+    expect(read()).toMatchObject({ items: [dated], other: [dated] });
+    setup.configure({ enabled: false });
+    const off = { condition: 'off', reason: 'timeout', retryAtMs: null };
+    expect(read()).toMatchObject({ items: [off], other: [off] });
+    setup.configure({ main: null });
+    const missing = {
+      condition: 'setup',
+      reason: 'needs-setup',
       retryAtMs: null,
     };
-    expect(read()).toMatchObject({ items: [review], other: [review] });
-    db.transaction((tx) => {
-      const state = subscription(tx.db);
-      state.pause = null;
-      saveSubscription(tx.db, state);
-    });
-    const permission = { ...review, reason: 'team-permission' };
-    expect(read()).toMatchObject({ items: [permission], other: [permission] });
+    expect(read()).toMatchObject({ items: [missing], other: [missing] });
+    setup.configure({ main: 'scripted', enabled: true });
     db.transaction((tx) => {
       tx.db.run(
         sql`UPDATE ai_check_retry SET state = 'sending', reason = NULL`,
       );
     });
     const saving = { condition: 'storage', reason: 'storage', retryAtMs: null };
-    expect(read(['subscription:claude-team'])).toMatchObject({
+    expect(read([destination])).toMatchObject({
       items: [saving],
       other: [saving],
     });

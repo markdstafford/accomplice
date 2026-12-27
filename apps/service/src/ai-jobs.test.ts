@@ -3,7 +3,8 @@ import { ApplicationDatabase } from '@accomplice/store';
 import { expect, test, vi } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { broker } from './ai-broker.js';
-import { installGroupingRoute } from './grouping.test-support.js';
+import { chooseModel } from './ai-setup.test-support.js';
+import { unblockCheck } from './ai-writer.js';
 import { generatedReferenceFixture } from './sources/generated-references.test-support.js';
 import { AiDispatchWriter, AiJobs, type CallRequest } from './ai-jobs.js';
 
@@ -13,7 +14,7 @@ test('final AI admission parks a claimed job if the source closes after inspecti
     database.migrate();
     const jobs = new Jobs(database);
     vi.spyOn(jobs, 'ownsAttempt').mockReturnValue(true);
-    const writer = new AiDispatchWriter(database, jobs);
+    const writer = new AiDispatchWriter(database, jobs, unblockCheck(jobs));
     const request: CallRequest = {
       id: 'test-call',
       job: {
@@ -45,6 +46,7 @@ test('final AI admission parks a claimed job if the source closes after inspecti
         const result = writer.begin({
           request,
           observed: {
+            binding: 1,
             endpointVersion: 1,
             credentialVersion: 1,
             keyPresent: true,
@@ -85,13 +87,8 @@ test.each([
     }[] = [];
     let address: string;
     const f = generatedReferenceFixture((db, jobs) => {
-      db.transaction((tx) => {
-        installGroupingRoute(tx);
-        tx.db.run(
-          sql`UPDATE ai_routes SET profile_id = 'fast' WHERE task = 'conversation-summary'`,
-        );
-      });
-      const dispatch = new AiDispatchWriter(db, jobs);
+      chooseModel(db);
+      const dispatch = new AiDispatchWriter(db, jobs, unblockCheck(jobs));
       const ai = new AiJobs(
         db,
         jobs,
@@ -129,7 +126,7 @@ test.each([
       return async (job, task, prompt, schema, guards, payload) => {
         const result = await ai.generateStructured(
           job,
-          task,
+          task === 'conversation-summary' ? 'summary' : 'properties',
           prompt,
           schema,
           guards,
@@ -145,6 +142,7 @@ test.each([
             model: route.model,
             profileId: route.profileId,
             profileRevision: route.revisionNumber,
+            identity: route.identity,
           },
         };
       };

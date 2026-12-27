@@ -1,22 +1,26 @@
 import { ApplicationDatabase } from '@accomplice/store';
-import { resolveTask } from '@accomplice/ai';
+import { resolveCheck } from '@accomplice/ai';
 import { expect, test, vi } from 'vitest';
 import { broker, type DispatchDatabase } from './ai-broker.js';
 import { StorageUnavailable } from './database-client.js';
-import { installGroupingRoute } from './grouping.test-support.js';
+import { chooseModel } from './ai-setup.test-support.js';
 
 test('temporary credential failure reports scoped readiness before dispatch or usage', async () => {
   const db = new ApplicationDatabase(':memory:');
   try {
     db.migrate();
-    db.transaction((tx) => installGroupingRoute(tx));
-    const selected = db.read((reader) => resolveTask(reader, 'attention'));
-    if (selected.status !== 'ready') throw new Error('Fixture route not ready');
+    chooseModel(db);
+    const selected = db.read(
+      (reader) => resolveCheck(reader, 'unstructured-rules').selected,
+    );
+    if (!selected?.endpoint) throw new Error('Fixture model not ready');
+    const { endpoint } = selected;
     const aiInspect = vi.fn<DispatchDatabase['aiInspect']>().mockResolvedValue({
       status: 'inspect',
       value: {
         revision: selected.revision,
-        endpointVersion: 1,
+        endpoint,
+        binding: 1,
         credential: {
           id: 'fixture-key',
           version: 1,
@@ -64,6 +68,7 @@ test('temporary credential failure reports scoped readiness before dispatch or u
       expect.objectContaining({
         observed: {
           keyPresent: true,
+          binding: 1,
           endpointVersion: 1,
           credentialVersion: 1,
         },

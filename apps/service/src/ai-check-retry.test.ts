@@ -10,11 +10,12 @@ import {
 } from '@accomplice/jobs';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
-import type { Task, Recipe } from '@accomplice/ai';
+import { checkSteps, resolveCheck, type Recipe } from '@accomplice/ai';
 import { ApplicationDatabase } from '@accomplice/store';
 import { expect, test } from 'vitest';
 import { AiCheckRetries } from './ai-check-retry.js';
 import { callBasis } from './ai-runtime.js';
+import { chooseModel } from './ai-setup.test-support.js';
 import { aiCheckRetry } from './schema/ai-check-retry.js';
 import type { CallRequest } from './ai-jobs.js';
 import { pruneAiState } from './ai-recover-dead.js';
@@ -124,21 +125,20 @@ class Clock implements WorkerClock {
   }
 }
 
-const carrierCases: Array<[Task, Recipe | undefined, string, number]> = [
-  ['attention', 'ask-reply', 'attention.asks.check:fixture', 4],
-  ['attention', 'ask-generation', 'attention.asks.generate:fixture', 4],
-  ['attention', 'unstructured-rules', 'attention.unstructured:fixture', 4],
-  ['grouping-judge', 'grouping-pair', 'grouping:fixture', 4],
-  ['embedding', undefined, 'embed:fixture:unit:fixture', 5],
-  ['topic-assignment', undefined, 'topics.assign:fixture', 5],
-  ['conversation-properties', undefined, 'generated:details', 3],
-  ['conversation-summary', 'summary', 'generated:summary', 3],
-  ['outcome-evidence', undefined, 'lifecycle:fixture', 4],
+const carrierCases: Array<[Recipe, string, number]> = [
+  ['ask-reply', 'attention.asks.check:fixture', 4],
+  ['ask-generation', 'attention.asks.generate:fixture', 4],
+  ['unstructured-rules', 'attention.unstructured:fixture', 4],
+  ['grouping-pair', 'grouping:fixture', 4],
+  ['topic-assignment', 'topics.assign:fixture', 5],
+  ['properties', 'generated:details', 3],
+  ['summary', 'generated:summary', 3],
+  ['outcome-evidence', 'lifecycle:fixture', 4],
 ];
 
 test.each(carrierCases)(
-  '%s / %s resumes one same-key carrier after %s exhausts its lease attempts',
-  async (task, recipe, key, maxAttempts) => {
+  '%s resumes one same-key carrier after %s exhausts its lease attempts',
+  async (recipe, key, maxAttempts) => {
     const directory = mkdtempSync(join(tmpdir(), 'accomplice-retry-carrier-'));
     const clock = new Clock();
     const db = new ApplicationDatabase(
@@ -147,6 +147,11 @@ test.each(carrierCases)(
     );
     try {
       db.migrate();
+      chooseModel(db);
+      const { task } = checkSteps[recipe];
+      const { revision, connection } = db.read(
+        (read) => resolveCheck(read, recipe).selected!,
+      );
       const jobs = new Jobs(db, {
         clock,
         random: () => 0,
@@ -182,32 +187,29 @@ test.each(carrierCases)(
         retry: { kind: 'safe', maxAttempts, baseDelayMs: 1 },
         onLeaseExpired: 'reclaim',
         async handler(ctx) {
-          const inference =
-            task === 'embedding'
-              ? { kind: 'embedding' as const, inputs: ['Synthetic'] }
-              : {
-                  kind: 'language' as const,
-                  prompt: 'Synthetic',
-                  jsonSchema: {},
-                };
-          const basis = callBasis(ctx.job, task, 'fixture-revision', inference);
+          const inference = {
+            kind: 'language' as const,
+            prompt: 'Synthetic',
+            jsonSchema: {},
+          };
+          const basis = callBasis(ctx.job, task, revision.id, inference);
           const wait = ctx.read((read) => retries.block(read, basis));
           if (wait) return blocked(wait);
           const request: CallRequest = {
             id: ctx.job.attemptId,
             job: ctx.job,
             task,
-            revisionId: 'fixture-revision',
+            revisionId: revision.id,
             basis,
             inference,
-            ...(recipe && { recipe }),
+            recipe,
           };
           db.transaction((tx) => {
             const row = retries.start(
               tx,
               request,
-              'fixture-endpoint',
-              'fixture-binding',
+              connection.id,
+              String(connection.activeBinding),
               1,
             )!;
             sends.push({ id: ctx.job.id, phase: row.phase, at: clock.now() });

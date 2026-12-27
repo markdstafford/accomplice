@@ -51,6 +51,21 @@ export type AdapterRequest = Pick<
   CallRequest,
   'inference' | 'recipe' | 'task' | 'probe'
 >;
+/** The private sign-ins that one kind of account has on this Mac. */
+export interface PrivateLogins {
+  /**
+   * Let the owner sign in with a browser. Returns whether that worked, once
+   * nothing that it started still runs.
+   */
+  signIn(
+    login: string,
+    expiresAt: number,
+    signal: AbortSignal,
+  ): Promise<boolean>;
+  list(): Promise<string[]>;
+  /** Sign out and remove everything saved. If false or it fails, try again. */
+  forget(login: string, signal: AbortSignal): Promise<boolean>;
+}
 /** How one kind of connection prepares and sends. */
 export interface Adapter {
   prepare(
@@ -60,6 +75,7 @@ export interface Adapter {
   ): Promise<Ready | NotReady>;
   /** Look at a signed-in account. This sends no prompt. */
   inspect?(login: string, signal: AbortSignal): Promise<SessionObservation>;
+  logins?: PrivateLogins;
 }
 /** Adapters by connection kind. Nothing else depends on the kind. */
 export type Adapters = Readonly<Record<string, Adapter>>;
@@ -257,6 +273,7 @@ export function claudeAdapter(
     ...(review && { review }),
   });
   return {
+    ...(runtime.logins && { logins: runtime.logins }),
     inspect: (login, signal) =>
       runtime.inspect(login, signal).catch(() => ({ kind: 'unavailable' })),
     async prepare({ connection, revision }, { inference, recipe }, signal) {

@@ -14,6 +14,7 @@ import {
 } from '@accomplice/ai';
 import { claudeAdapter } from './ai-adapters.js';
 import { broker } from './ai-broker.js';
+import { ClaudeFolders } from './claude-folders.js';
 import { SendPermits } from './ai-send-permits.js';
 import {
   installedClaude,
@@ -591,6 +592,7 @@ test.each([
     });
     try {
       const otherRuntime = installedClaude(directory, directory);
+      await new ClaudeFolders(directory).create('usual');
       const append = vi.fn(claudeDiagnosticAppender(() => fd));
       expect(
         await otherRuntime.inspect('usual', new AbortController().signal),
@@ -653,3 +655,44 @@ test.each([
     }
   },
 );
+
+test('a folder stays until the last session that uses it has ended', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'claude-ipc-'));
+  const { fork: realFork } =
+    await vi.importActual<typeof import('node:child_process')>(
+      'node:child_process',
+    );
+  vi.mocked(fork).mockImplementation((_, __, options) =>
+    realFork(
+      new URL('./claude-private-worker.test-support.mjs', import.meta.url),
+      ['quota', JSON.stringify(account)],
+      options,
+    ),
+  );
+  try {
+    const folders = new ClaudeFolders(directory);
+    await folders.create('usual');
+    const { prepare, logins } = installedClaude(directory, directory);
+    const { signal } = new AbortController();
+    const session = await prepare(
+      'usual',
+      { identity: account.identity, model, limit: 4096 },
+      signal,
+    );
+    if (session.kind !== 'matching') throw new Error('Expected a session');
+    let settled = false;
+    const forgotten = logins.forget('usual', signal).finally(() => {
+      settled = true;
+    });
+    // This directory has no Claude Code, so the sign-out itself has to fail.
+    const failed = expect(forgotten).rejects.toMatchObject({ code: 'ENOENT' });
+    await nextImmediate();
+    expect(settled).toBe(false);
+    session.value.close();
+    await failed;
+    expect(await folders.config('usual')).toBeDefined();
+  } finally {
+    vi.mocked(fork).mockReset();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -9,8 +9,13 @@ import {
 } from '@accomplice/ai';
 import { claudeAnswerCutoff } from './claude-deadline.js';
 import { type ClaudeRejectionDiagnostic } from './claude-diagnostics.js';
+import type { PrivateLogins } from './ai-adapters.js';
+import { ClaudeFolders, UnsafeFolder } from './claude-folders.js';
 import {
   checkedClaudeSession,
+  claudeLaunch,
+  installedBoundary,
+  signOutOf,
   type ClaudeBoundary,
   type ClaudeCommand,
   type ClaudePrepared,
@@ -68,36 +73,87 @@ export interface ClaudeRuntime {
     expected: ExpectedSession,
     signal: AbortSignal,
   ): Promise<ClaudeSession>;
+  /** Makes and ends sign-ins. Only the running service needs this. */
+  logins?: PrivateLogins;
 }
 
 const unavailable = { kind: 'unavailable' } as const;
 
-/** Every sign-in uses the one this Mac's Claude Code already has. */
+const signedOut = { kind: 'incompatible', reason: 'sign-in-required' } as const;
+
+/** Each sign-in has a folder of its own under `dataDirectory`. */
 export function installedClaude(
   home: string,
-  tempParent: string,
+  dataDirectory: string,
   boundary?: ClaudeBoundary,
-): ClaudeRuntime {
+): ClaudeRuntime & { logins: PrivateLogins } {
+  const folders = new ClaudeFolders(dataDirectory);
+  /** Sessions that still use a folder. It stays until they have ended. */
+  const sessions = new Map<string, Set<Promise<void>>>();
   async function open(
+    login: string,
     signal: AbortSignal,
     expected?: ExpectedSession,
   ): Promise<ClaudeSession> {
-    if (boundary)
-      return checkedClaudeSession(home, tempParent, signal, expected, boundary);
-    const cwd = await mkdtemp(join(tempParent, 'accomplice-claude-control-'));
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const using = sessions.get(login) ?? new Set();
+    sessions.set(login, using.add(promise));
+    const ended = () => {
+      resolve();
+      using.delete(promise);
+    };
+    try {
+      return await start(ended, login, signal, expected);
+    } catch (error) {
+      ended();
+      throw error;
+    }
+  }
+  async function start(
+    ended: () => void,
+    login: string,
+    signal: AbortSignal,
+    expected?: ExpectedSession,
+  ): Promise<ClaudeSession> {
+    const config = await folders.config(login).catch((error: unknown) => {
+      if (!(error instanceof UnsafeFolder)) throw error;
+    });
+    if (!config || boundary) {
+      ended();
+      return config && boundary
+        ? checkedClaudeSession(
+            home,
+            config,
+            dataDirectory,
+            signal,
+            expected,
+            boundary,
+          )
+        : signedOut;
+    }
+    const cwd = await mkdtemp(
+      join(dataDirectory, 'accomplice-claude-control-'),
+    );
     const child = fork(
       fileURLToPath(new URL('./claude-inspect.js', import.meta.url)),
       ['--private-claude-worker'],
       {
         cwd,
-        env: { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: cwd },
+        env: {
+          HOME: home,
+          PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+          TMPDIR: cwd,
+          CLAUDE_CONFIG_DIR: config,
+        },
         execArgv: [],
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       },
     );
     let closed = false;
-    const cleanup = () =>
+    const cleanup = () => {
+      ended();
       void rm(cwd, { recursive: true, force: true }).catch(() => {});
+    };
     child.on('error', () => {
       close();
       cleanup();
@@ -180,13 +236,73 @@ export function installedClaude(
     }
   }
   return {
-    async inspect(_login, signal) {
-      const found = await open(signal);
+    async inspect(login, signal) {
+      const found = await open(login, signal);
       if (found.kind === 'model-unavailable') return unavailable;
       if (found.kind !== 'matching') return found;
       found.value.close();
       return { kind: 'matching', value: found.value.account };
     },
-    prepare: (_login, expected, signal) => open(signal, expected),
+    prepare: (login, expected, signal) => open(login, signal, expected),
+    logins: {
+      async signIn(login, expiresAt, signal) {
+        const config = await folders.create(login);
+        if (signal.aborted) return false;
+        const cwd = folders.path(login);
+        const running = await folders.handle(login);
+        const child = fork(
+          fileURLToPath(new URL('./claude-login.js', import.meta.url)),
+          ['--private-claude-login', String(expiresAt)],
+          {
+            cwd,
+            env: {
+              HOME: home,
+              PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+              CLAUDE_CONFIG_DIR: config,
+            },
+            execArgv: [],
+            stdio: ['ignore', 'ignore', 'ignore', 'ipc', running.fd],
+          },
+        );
+        let signedIn = false;
+        child.on('message', (message: { signedIn: boolean }) => {
+          ({ signedIn } = message);
+        });
+        let kill: ReturnType<typeof setTimeout> | undefined;
+        const end = () => {
+          if (child.connected) child.disconnect();
+          kill = setTimeout(() => child.kill('SIGKILL'), 3000);
+        };
+        const ended = new Promise<void>((resolve) => {
+          child.once('exit', () => resolve());
+          child.once('error', () => resolve());
+        });
+        await running.close();
+        if (signal.aborted) end();
+        else signal.addEventListener('abort', end, { once: true });
+        await ended;
+        signal.removeEventListener('abort', end);
+        clearTimeout(kill);
+        return signedIn && !signal.aborted;
+      },
+      list: () => folders.list(),
+      async forget(login, signal) {
+        await Promise.all(sessions.get(login) ?? []);
+        if (signal.aborted || (await folders.running(login))) return false;
+        const config = await folders.config(login);
+        if (config) {
+          const launch = claudeLaunch(
+            home,
+            config,
+            folders.path(login),
+            AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+          );
+          if (!(await signOutOf(launch, boundary ?? installedBoundary)))
+            return false;
+        }
+        await folders.remove(login);
+        return true;
+      },
+    },
   };
 }

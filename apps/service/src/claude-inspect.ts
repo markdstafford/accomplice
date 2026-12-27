@@ -29,12 +29,16 @@ import type {
   ExpectedSession,
 } from './claude-runtime.js';
 
+/**
+ * The plans that Claude Code names for an account. All are paid. It names none
+ * for a free account, and shows a key that it would use as a fallback.
+ */
+const paidPlans = ['pro', 'max', 'team', 'enterprise'] as const;
 const cliAccount = z.object({
   loggedIn: z.literal(true),
   apiProvider: z.literal('firstParty'),
-  subscriptionType: z
-    .string()
-    .refine((value) => value.toLowerCase() === 'team'),
+  subscriptionType: z.string().toLowerCase().pipe(z.enum(paidPlans)),
+  apiKeySource: z.literal('none').nullish(),
   authMethod: z.enum(['claude.ai', 'oauth', 'claudeAi']),
   email: z.email().max(256),
   orgId: z.string().min(1).max(256),
@@ -42,14 +46,16 @@ const cliAccount = z.object({
 });
 const sdkAccount = z.object({
   apiProvider: z.literal('firstParty'),
-  subscriptionType: z
-    .string()
-    .refine((value) => ['team', 'claude team'].includes(value.toLowerCase()))
-    .nullish(),
+  subscriptionType: z.string().max(64).nullish(),
   email: z.email().max(256),
   organization: z.string().trim().min(1).max(256),
   apiKeySource: z.literal('none').nullish(),
 });
+/** The session may leave the plan out, or add a size such as `Max 20x`. */
+const samePlan = (plan: string, label: string | null | undefined) =>
+  label == null ||
+  new RegExp(`^(claude )?${plan}( \\d+x)?$`).test(label.toLowerCase());
+const sameEmail = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 // The pinned Team CLI supplies this guard even in safe mode. The control
 // response attests its source. The turn's init event only promises name/path.
 const guardSource = z.literal('cc-plugin-sec-default@builtin');
@@ -60,7 +66,7 @@ const guard = z.strictObject({
 });
 const emptyList = z.array(z.unknown()).max(0);
 const pluginStatus = z.object({
-  plugins: z.tuple([guard.extend({ source: guardSource })]),
+  plugins: z.array(guard.extend({ source: guardSource })).max(1),
   commands: emptyList,
   mcpServers: emptyList,
   error_count: z.literal(0),
@@ -136,7 +142,7 @@ type Session = AsyncIterable<unknown> & {
   setModel(model: string): Promise<void>;
   close(): void;
 };
-type Launch = {
+export type Launch = {
   executable: string;
   cwd: string;
   env: Record<string, string>;
@@ -153,6 +159,8 @@ export interface ClaudeBoundary {
   sdk(): Promise<{ version: string; query: Query }>;
   spawn(launch: Launch, args: readonly string[]): unknown;
   isolated?(home: string): Promise<boolean>;
+  /** End the sign-in that this folder holds. */
+  signOut(launch: Launch): Promise<void>;
 }
 
 const runFile = promisify(execFile);
@@ -197,8 +205,20 @@ export const installedBoundary: ClaudeBoundary = {
       executable,
       ['--setting-sources', '', 'auth', 'status', '--json'],
       { cwd, env, signal, maxBuffer: 16_384 },
-    );
+    ).catch((error: { code?: unknown; stdout?: string }) => {
+      // This is how it exits when no one is signed in.
+      if (error.code !== 1 || !error.stdout) throw error;
+      return { stdout: error.stdout };
+    });
     return JSON.parse(stdout) as unknown;
+  },
+  async signOut({ executable, cwd, env, signal }) {
+    await runFile(executable, ['auth', 'logout'], {
+      cwd,
+      env,
+      signal,
+      maxBuffer: 16_384,
+    });
   },
   async sdk() {
     const entry = createRequire(import.meta.url).resolve(
@@ -291,9 +311,68 @@ export function initRejectionCodes(
   return claudeInitCheckCodes.filter((code) => codes.has(code));
 }
 
+/** What every Claude process gets. It never sees the usual sign-in. */
+export function claudeLaunch(
+  home: string,
+  config: string,
+  cwd: string,
+  signal: AbortSignal,
+  settings: Record<string, string> = {},
+): Launch {
+  const { username } = userInfo();
+  if (!username?.trim()) throw new Error('No username');
+  // Without a folder, Claude Code would use this Mac's usual sign-in.
+  if (!config) throw new Error('No private folder');
+  return {
+    executable: join(
+      home,
+      '.local',
+      'share',
+      'claude',
+      'versions',
+      claudeRuntime.code,
+    ),
+    cwd,
+    env: {
+      HOME: home,
+      USER: username,
+      PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+      TMPDIR: cwd,
+      CLAUDE_CONFIG_DIR: config,
+      DISABLE_TELEMETRY: '1',
+      DISABLE_AUTOUPDATER: '1',
+      ...settings,
+    },
+    signal,
+  };
+}
+/** Why this Mac's Claude Code must not run, or undefined. */
+export async function checkInstallation(
+  launch: Launch,
+  boundary: ClaudeBoundary,
+): Promise<PauseReason | undefined> {
+  const { signal, env } = launch;
+  if (
+    boundary.isolated &&
+    !(await wait(() => boundary.isolated!(env.HOME!), signal))
+  )
+    return 'isolation-unverified';
+  if ((await wait(() => boundary.version(launch), signal)) !== versionOutput)
+    return 'version-unsupported';
+}
+/** Sign this folder out, and prove it. */
+export async function signOutOf(launch: Launch, boundary: ClaudeBoundary) {
+  if (await checkInstallation(launch, boundary)) return false;
+  await wait(() => boundary.signOut(launch), launch.signal);
+  return signedOut(await wait(() => boundary.account(launch), launch.signal));
+}
+const signedOut = (status: unknown) =>
+  z.object({ loggedIn: z.literal(false) }).safeParse(status).success;
+
 async function terminal(
   session: Session,
   model: string,
+  guards: number,
   signal: AbortSignal,
   handed: () => boolean,
 ): Promise<ClaudeCompletion> {
@@ -337,7 +416,8 @@ async function terminal(
               .array(z.unknown())
               .refine(
                 (items) =>
-                  items.length === 1 && guard.safeParse(items[0]).success,
+                  items.length === guards &&
+                  items.every((item) => guard.safeParse(item).success),
               ),
             plugin_errors: emptyList.optional(),
             skills: emptyList.optional(),
@@ -489,6 +569,7 @@ async function terminal(
 
 export async function checkedClaudeSession(
   home: string,
+  config: string,
   tempParent: string,
   signal: AbortSignal,
   expected?: ExpectedSession,
@@ -522,22 +603,8 @@ export async function checkedClaudeSession(
     void rm(cwd, { recursive: true, force: true }).catch(() => {});
   };
   try {
-    const username = userInfo().username;
-    if (!username?.trim()) return unavailable;
-    const executable = join(
-      home,
-      '.local',
-      'share',
-      'claude',
-      'versions',
-      claudeRuntime.code,
-    );
     const limit = expected?.limit ?? 4096;
-    const env = {
-      HOME: home,
-      USER: username,
-      PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
-      TMPDIR: cwd,
+    const launch = claudeLaunch(home, config, cwd, stop, {
       CLAUDE_AGENT_SDK_CLIENT_APP: 'Accomplice',
       CLAUDE_AGENT_SDK_VERSION: claudeRuntime.sdk,
       CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
@@ -546,20 +613,12 @@ export async function checkedClaudeSession(
       CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       DISABLE_COMPACT: '1',
-      DISABLE_TELEMETRY: '1',
-      DISABLE_AUTOUPDATER: '1',
-    };
-    const launch = { executable, cwd, env, signal: stop };
-    if (
-      boundary.isolated &&
-      !(await wait(() => boundary.isolated!(home), stop))
-    )
-      return incompatible('isolation-unverified');
-    if ((await wait(() => boundary.version(launch), stop)) !== versionOutput)
-      return incompatible('version-unsupported');
+    });
+    const { executable, env } = launch;
+    const unusable = await checkInstallation(launch, boundary);
+    if (unusable) return incompatible(unusable);
     const status = await wait(() => boundary.account(launch), stop);
-    if (z.object({ loggedIn: z.literal(false) }).safeParse(status).success)
-      return incompatible('sign-in-required');
+    if (signedOut(status)) return incompatible('sign-in-required');
     const signedIn = cliAccount.safeParse(status);
     if (!signedIn.success) return incompatible('account-unverified');
     const cli = signedIn.data;
@@ -642,13 +701,14 @@ export async function checkedClaudeSession(
     );
     if (
       !reported.success ||
-      reported.data.email !== cli.email ||
-      reported.data.organization !== cli.orgName
+      !sameEmail(reported.data.email, cli.email) ||
+      reported.data.organization !== cli.orgName ||
+      !samePlan(cli.subscriptionType, reported.data.subscriptionType)
     )
       return incompatible('account-unverified');
     const found = {
       identity: createHash('sha256')
-        .update(JSON.stringify([cli.email, cli.orgId]))
+        .update(JSON.stringify([cli.email.toLowerCase(), cli.orgId]))
         .digest('hex'),
       label: (cli.email + ' · ' + cli.orgName).slice(0, 256),
       // Aliases such as `default` can name a model that is also listed itself.
@@ -674,8 +734,12 @@ export async function checkedClaudeSession(
     );
     if (z.object({ held: z.literal(true) }).safeParse(plugins).success)
       return unavailable;
+    const listed = pluginStatus.safeParse(plugins);
+    const guards = listed.data?.plugins.length ?? 0;
     if (
-      !pluginStatus.safeParse(plugins).success ||
+      !listed.success ||
+      // Team always has the guard. Other plans may have it or no plugin.
+      (cli.subscriptionType === 'team' && guards !== 1) ||
       !emptyList.safeParse(await wait(() => checked.mcpServerStatus(), stop))
         .success ||
       !emptyList.safeParse(await wait(() => checked.supportedCommands(), stop))
@@ -715,7 +779,8 @@ export async function checkedClaudeSession(
         try {
           prompt.resolve({ text: input.prompt, expiry: answerBy });
           return await wait(
-            () => terminal(checked, expected.model, done, () => handedOff),
+            () =>
+              terminal(checked, expected.model, guards, done, () => handedOff),
             done,
           );
         } catch {
@@ -808,8 +873,9 @@ export function serveClaudeWorker(
 
 if (process.argv[2] === '--private-claude-worker' && process.send) {
   const home = process.env.HOME!;
+  const config = process.env.CLAUDE_CONFIG_DIR!;
   const temp = process.cwd();
   serveClaudeWorker((signal, expected) =>
-    checkedClaudeSession(home, temp, signal, expected),
+    checkedClaudeSession(home, config, temp, signal, expected),
   );
 }

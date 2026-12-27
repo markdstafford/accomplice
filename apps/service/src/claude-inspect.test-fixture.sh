@@ -14,7 +14,12 @@ esac
 IFS= read -r expected_user < "$fixture_dir/expected-user" || exit 63
 [ -n "$expected_user" ] && [ "${USER-}" = "$expected_user" ] || exit 64
 [ "$PATH" = /usr/bin:/bin:/usr/sbin:/sbin ] || exit 65
-[ -z "${LOGNAME+x}${ANTHROPIC_API_KEY+x}${ANTHROPIC_AUTH_TOKEN+x}${CLAUDE_CODE_USE_BEDROCK+x}${CLAUDE_CONFIG_DIR+x}${ANTHROPIC_BASE_URL+x}${HTTPS_PROXY+x}${HTTP_PROXY+x}${ALL_PROXY+x}" ] || exit 65
+[ -z "${LOGNAME+x}${ANTHROPIC_API_KEY+x}${ANTHROPIC_AUTH_TOKEN+x}${CLAUDE_CODE_USE_BEDROCK+x}${ANTHROPIC_BASE_URL+x}${HTTPS_PROXY+x}${HTTP_PROXY+x}${ALL_PROXY+x}" ] || exit 65
+
+case "${CLAUDE_CONFIG_DIR-}" in
+  */claude-sign-ins/usual/config) [ -d "$CLAUDE_CONFIG_DIR" ] || exit 67 ;;
+  *) exit 67 ;;
+esac
 
 printf '%s\n' "$USER" > "$fixture_dir/$mode-user" || exit 66
 if [ "$mode" = auth ]; then

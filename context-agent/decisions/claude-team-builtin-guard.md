@@ -10,4 +10,5 @@ superseded_by: null
 - Safe mode and disabled slash commands removed skills. Explicit invocation settings removed the other three built-ins. The owner approved the guard-only exception.
 - The control reply supplies the source. The SDK initialization event guarantees only name and path. A conflicting source must reject.
 **Constraints:** Keep the fixed CLI and SDK, named-seat authentication, no user settings changes, no tools or external plugins, and the existing post-handoff hold. Reject missing evidence, reload errors and unrecognized extensions.
+**Other plans (#234):** Pro, Max and Enterprise may show the same guard or an explicitly empty list, and initialization must show the same number. Missing evidence still rejects.
 **Rejected:** Discover an allowlist from installed extensions — that would silently admit future changes. Bare mode — it drops named-seat authentication.

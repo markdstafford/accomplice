@@ -51,10 +51,22 @@ const sdkAccount = z.object({
   organization: z.string().trim().min(1).max(256),
   apiKeySource: z.literal('none').nullish(),
 });
-/** The session may leave the plan out, or add a size such as `Max 20x`. */
-const samePlan = (plan: string, label: string | null | undefined) =>
-  label == null ||
-  new RegExp(`^(claude )?${plan}( \\d+x)?$`).test(label.toLowerCase());
+/**
+ * The sign-in status proves the plan. The session's label is for display and
+ * can be any text the server sends, such as `Claude Team Premium`. Only a
+ * built-in label for something else contradicts the status.
+ */
+function contradictsPlan(plan: string, label: string | null | undefined) {
+  const named = label
+    ?.trim()
+    .toLowerCase()
+    .replace(/^claude /, '');
+  return (
+    named !== undefined &&
+    named !== plan &&
+    ['api', 'free', ...paidPlans].includes(named)
+  );
+}
 const sameEmail = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 // The pinned Team CLI supplies this guard even in safe mode. The control
 // response attests its source. The turn's init event only promises name/path.
@@ -703,7 +715,7 @@ export async function checkedClaudeSession(
       !reported.success ||
       !sameEmail(reported.data.email, cli.email) ||
       reported.data.organization !== cli.orgName ||
-      !samePlan(cli.subscriptionType, reported.data.subscriptionType)
+      contradictsPlan(cli.subscriptionType, reported.data.subscriptionType)
     )
       return incompatible('account-unverified');
     const found = {

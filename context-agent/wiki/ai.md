@@ -12,7 +12,15 @@
   revision uses deferred foreign keys within one writer transaction. A revision names a connection,
   never a key or a Keychain slot.
 - A connection's model list is saved per binding. A provider that answers 404, 405 or 501 for its
-  list has none, and the owner may type model names.
+  list has none, and the owner may type model names. `GET /ai/models` pages the saved lists. Reading
+  one more than a day old asks the provider again in the background; a failure keeps the saved list
+  and waits 15 minutes. `recheck` reads the account or key and its list at once, so there is no
+  separate refresh action.
+- `replace-key` changes one connection. A key that another provider shares stays as it is, and the
+  connection gets a new saved key. When its list cannot be read afterwards its checks are `unchecked`
+  until the owner tests the endpoint.
+- An action that does not fit the connection is 422 `ai_action_unsupported`; an old copy is 409. A
+  started sign-in answers 202, and the connections list shows how it goes.
 - Writer actions inspect and normalize before probes, then fence the snapshot
   and commit the edit, readiness/unblocks, space changes and receipt together.
   The first background local-model poll can repeat startup recovery's result;
@@ -146,10 +154,12 @@
   folders of the same data directory and never sign in or out.
 - Read from the pinned program: `auth status --json` exits 1 when signed out and still prints JSON.
   It names a plan only as `pro`, `max`, `team` or `enterprise`, gives null for a free account, and
-  adds `apiKeySource` when a key could be used. The SDK's label is `Claude` and a display name such as
-  `Max 20x`. Check these again on an upgrade.
-- Those four plans are accepted. Another plan name, a key, or a label for a different plan is
-  `account-unverified`.
+  adds `apiKeySource` when a key could be used. The SDK's label is `Claude` and a display name the
+  server chooses, such as `Team Premium` or `Max 20x`; without one it is `Claude Pro`, `Claude Max`,
+  `Claude Team`, `Claude Enterprise`, or `Claude API` for no subscription. Check these again on an
+  upgrade.
+- `auth status` proves the plan, and those four are accepted. The label is only for display: it is
+  `account-unverified` when it is `Claude API`, a free plan, or the built-in name of a different plan.
 - `claude-inspect.ts` owns the isolated child. It compares the first-party CLI sign-in against the
   SDK session's named account and organization, requires the exact selected model to be acknowledged,
   checks MCP status, and yields one prompt on that same session. It also verifies terminal session,

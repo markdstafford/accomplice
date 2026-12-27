@@ -67,6 +67,7 @@ import type {
   SourceDatabase,
 } from './database-protocol.js';
 
+import type { ModelList } from '@accomplice/ai';
 import type { ConnectionObservation } from './ai-broker.js';
 import type { SetupRequest } from './onboarding.js';
 
@@ -298,6 +299,9 @@ export class DatabaseWorker
   }
   async aiFinishSignIn(result: FinishedSignIn) {
     await this.#call({ op: 'ai_finish_sign_in', result });
+  }
+  async aiSaveModelList(list: ModelList) {
+    await this.#call({ op: 'ai_save_model_list', list });
   }
   async aiObserveConnection(seen: ConnectionObservation) {
     await this.#call({ op: 'ai_observe_connection', seen });

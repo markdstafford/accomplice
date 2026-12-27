@@ -29,6 +29,7 @@ import type {
   CallObservation,
   CallResult,
 } from './ai-jobs.js';
+import type { ModelList } from '@accomplice/ai';
 import type { ConnectionObservation } from './ai-broker.js';
 import type {
   AiCommit,
@@ -128,6 +129,7 @@ export interface AiDatabase {
   aiCommit(commit: AiCommit): Promise<ContractReply>;
   aiObserveCredential(observation: BindingObservation): Promise<void>;
   aiFinishSignIn(result: FinishedSignIn): Promise<void>;
+  aiSaveModelList(list: ModelList): Promise<void>;
   aiObserveConnection(seen: ConnectionObservation): Promise<void>;
 }
 
@@ -270,6 +272,7 @@ export type Operation =
   | { op: 'ai_commit'; commit: AiCommit }
   | { op: 'ai_observe_credential'; observation: BindingObservation }
   | { op: 'ai_finish_sign_in'; result: FinishedSignIn }
+  | { op: 'ai_save_model_list'; list: ModelList }
   | { op: 'ai_observe_connection'; seen: ConnectionObservation }
   | { op: 'slack_state'; now: number }
   | { op: 'source_lookup'; action: ActionIdentity }

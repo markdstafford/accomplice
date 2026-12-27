@@ -96,6 +96,8 @@ const aiIncompleteStatus = z.strictObject({
     'dated',
     'diagnostic',
     'provider',
+    /** The owner has to review an earlier send on the connection. */
+    'review',
     'stopped',
     'storage',
     'setup',
@@ -352,6 +354,8 @@ export const aiConnection = z.strictObject({
   state: z.enum(['setup', 'active', 'disconnected']),
   billing: z.enum(['pay-as-you-go', 'subscription', 'unknown']),
   version,
+  /** Without a list, the owner types the names of its models. */
+  capabilities: z.strictObject({ listsModels: z.boolean() }),
   /** The signed-in account. An API provider has none. */
   account: name.nullable(),
   /** Why no check can use it now, and when it is looked at again. */
@@ -377,10 +381,50 @@ export const aiConnection = z.strictObject({
     })
     .nullable(),
 });
-export const createConnectionBody = z.strictObject({
-  kind: z.literal('claude-subscription'),
-  name: name.optional(),
+export const createConnectionBody = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('claude-subscription'),
+    name: name.optional(),
+  }),
+  /** An address with a new key, a saved one, or none. */
+  destination
+    .extend({
+      kind: z.literal('api'),
+      name,
+      credentialId: id.nullable().optional(),
+      allowInsecureLoopback: z.boolean().optional(),
+      secret: secret.optional(),
+    })
+    .refine((body) => !body.secret || !body.credentialId),
+]);
+export const aiModelsQuery = z.strictObject({
+  connection: id.optional(),
+  after: z
+    .string()
+    .max(1024)
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .optional(),
+  limit: positiveQuery.refine((value) => Number(value) <= 100).optional(),
 });
+export const aiModels = z.strictObject({
+  items: z
+    .array(
+      z.strictObject({
+        connectionId: id,
+        id: name,
+        type: aiKind,
+        /** Reported by the provider, or typed by the owner. */
+        source: z.enum(['listed', 'typed']),
+      }),
+    )
+    .max(100),
+  next: z.string().nullable(),
+  /** When each list was read. Null means there is none for the current key. */
+  lists: z.array(
+    z.strictObject({ connectionId: id, checkedAtMs: time.nullable() }),
+  ),
+});
+export type AiModel = z.infer<typeof aiModels>['items'][number];
 export const connectionActionBody = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('edit-typed-models'),
@@ -390,6 +434,12 @@ export const connectionActionBody = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('disconnect'),
     expectedVersion: version,
+  }),
+  /** Only this connection changes, even when others use the same saved key. */
+  z.strictObject({
+    action: z.literal('replace-key'),
+    expectedVersion: version,
+    secret,
   }),
   /** Open a browser to sign in. Poll the connection to follow it. */
   z.strictObject({

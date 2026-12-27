@@ -120,7 +120,8 @@ export class ConfigError extends Error {
       | 'invalid_config'
       | 'not_found'
       | 'ai_edit_conflict'
-      | 'ai_account_connected',
+      | 'ai_account_connected'
+      | 'ai_action_unsupported',
   ) {
     super(code);
   }

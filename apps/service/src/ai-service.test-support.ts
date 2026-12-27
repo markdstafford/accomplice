@@ -3,6 +3,7 @@ import {
   claudeKind,
   connectionById,
   connectionsInUse,
+  snapshot,
   loginOf,
   recoverAi,
   type Edit,
@@ -18,6 +19,8 @@ import { expect, vi } from 'vitest';
 import { z } from 'zod';
 import { actionIdentity } from './actions.js';
 import { apiAdapter, claudeAdapter, type Adapters } from './ai-adapters.js';
+import type { ContractReply } from '@accomplice/contract';
+import type { ActionIdentity } from '@accomplice/store';
 import { AiHttp } from './ai-http.js';
 import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
 import { SendPermits } from './ai-send-permits.js';
@@ -41,6 +44,7 @@ const operations: Partial<Record<Edit['kind'], string>> = {
   endpoint: 'createAiEndpoint',
   profile: 'createAiProfile',
   configuration: 'updateAiConfiguration',
+  api: 'createAiConnection',
 };
 
 /**
@@ -89,7 +93,14 @@ export function aiService({
       check: string,
     ): ClaudeCompletion | Promise<ClaudeCompletion>;
     api(check: string): Response | Promise<Response>;
+    /** The provider's list, for whoever holds this key. */
+    models(key: string | null): Response;
   } = {
+    models: () =>
+      Response.json({
+        object: 'list',
+        data: [{ id: 'api-model' }, { id: 'other-model' }],
+      }),
     claude: () => complete,
     api: () =>
       Response.json({
@@ -158,12 +169,16 @@ export function aiService({
     },
   };
   let api = '';
+  /** Keys as the owner sent them, by the slot each was staged in. */
+  const keys = new Map<string, string>();
+  const secrets = new SecretMetadata(db);
+  const readAi = async (name: string) => {
+    const found = secrets.locate(name);
+    return found.kind === 'slot' ? (keys.get(found.key) ?? null) : null;
+  };
   const fetch = async (input: unknown, init?: RequestInit) => {
     if (String(input).endsWith('/models'))
-      return Response.json({
-        object: 'list',
-        data: [{ id: 'api-model' }, { id: 'other-model' }],
-      });
+      return answers.models(new Headers(init?.headers).get('authorization'));
     const body = String(init?.body);
     if (body.includes('Return exactly {\\"ok\\":true}')) {
       probes.push(api);
@@ -173,7 +188,7 @@ export function aiService({
     return answers.api(checkOf(body));
   };
   const adapters = wrap({
-    api: apiAdapter({ readAi: async () => null }, fetch),
+    api: apiAdapter({ readAi }, fetch),
     [claudeKind]: claudeAdapter(runtime),
   });
   const permits = new SendPermits();
@@ -188,7 +203,7 @@ export function aiService({
   const reports: [string, string | undefined][] = [];
   const writer = new AiWriter(
     db,
-    new SecretMetadata(db),
+    secrets,
     jobs,
     () => ({}),
     undefined,
@@ -205,14 +220,28 @@ export function aiService({
           if (disk.full) throw new Error('synthetic full disk');
           writer.finishSignIn(result);
         },
+        aiSaveModelList: async (list) => writer.saveModelList(list),
         aiObserveConnection: async (seen) => {
           if (disk.full) throw new Error('synthetic full disk');
           writer.observeConnection(seen);
         },
       },
       {
-        readAi: async () => null,
-        aiPresence: async () => 'absent',
+        readAi,
+        aiPresence: async (name: string) =>
+          (await readAi(name)) === null ? 'absent' : 'present',
+        // The slot takes effect only once the edit that names it is saved.
+        async stageAi(
+          action: ActionIdentity,
+          value: string,
+          commit: (slot: string) => Promise<ContractReply>,
+        ) {
+          const prepared = secrets.prepare(action, true);
+          if (prepared.state !== 'new') throw new Error('Expected a new key');
+          const slot = prepared.slot!;
+          keys.set(slot, value);
+          return commit(slot);
+        },
       } as unknown as ManagedSecrets,
       db,
       adapters,
@@ -259,7 +288,7 @@ export function aiService({
   });
   const access = Buffer.alloc(32, 9);
   let edits = 0;
-  async function edit(value: Edit) {
+  async function edit(value: Edit, secret?: string) {
     const id = 'edit-' + ++edits;
     return http.mutate(
       actionIdentity(
@@ -270,15 +299,17 @@ export function aiService({
       ),
       value,
       access,
+      secret,
     );
   }
-  async function change<T>(value: Edit) {
-    const reply = await edit(value);
+  async function change<T>(value: Edit, secret?: string) {
+    const reply = await edit(value, secret);
     if (reply.status >= 300) throw new Error(JSON.stringify(reply.body));
     return reply.body as T;
   }
   type Saved = {
     id: string;
+    label: string;
     endpointId: string | null;
     version: number;
     state: string;
@@ -398,6 +429,10 @@ export function aiService({
       kind: 'confirm-account' | 'cancel-sign-in',
       attempt = connection(id).signIn!.attempt,
     ) => edit({ kind, id, attempt, expectedVersion: connection(id).version }),
+    endpoint: (id: string) =>
+      db
+        .read((r) => snapshot(r))
+        .endpoints.find((e) => e.id === connection(id).endpointId)!,
     async addKey() {
       await change({ kind: 'endpoint', id: 'api', value: address });
       return (api = connections().find((c) => c.endpointId === 'api')!.id);

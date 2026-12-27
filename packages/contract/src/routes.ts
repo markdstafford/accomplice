@@ -83,6 +83,7 @@ export const errors = {
   ],
   ai_edit_conflict: [409, 'AI configuration changed; reload and try again'],
   ai_account_connected: [409, 'This account is already connected.'],
+  ai_action_unsupported: [422, 'This provider does not support that action'],
   payload_too_large: [413, 'Payload too large'],
   unknown_namespace: [404, 'Unknown configuration namespace'],
   storage_unavailable: [503, 'Storage unavailable'],
@@ -159,6 +160,7 @@ const aiEditErrors = [
   'invalid_config',
   'ai_edit_conflict',
   'ai_account_connected',
+  'ai_action_unsupported',
 ] as const;
 
 const noContent = { schema: z.undefined(), mediaType: '' };
@@ -400,7 +402,16 @@ export const routes = {
     params: ai.aiIdParams,
     body: ai.connectionActionBody,
     errors: aiEditErrors,
-    responses: { 200: json(ai.aiConnection) },
+    // 202 when something still has to happen. Poll the list to follow it.
+    responses: { 200: json(ai.aiConnection), 202: json(ai.aiConnection) },
+  }),
+  listAiModels: endpoint({
+    operationId: 'listAiModels',
+    method: 'GET',
+    path: '/v1/ai/models',
+    query: ai.aiModelsQuery,
+    errors: ['invalid_request'],
+    responses: { 200: json(ai.aiModels) },
   }),
   getAiConfiguration: endpoint({
     operationId: 'getAiConfiguration',

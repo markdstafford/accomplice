@@ -66,6 +66,7 @@ type Saved = {
   retryAtMs: number | null;
   diagnosticPending: 0 | 1;
   providerPaused: 0 | 1;
+  review: 0 | 1;
   saving: 0 | 1;
   setup: 'setup' | 'off' | null;
 };
@@ -136,6 +137,9 @@ export function readIncompleteChecks(
     WHERE c.id = r.destination AND (c.pause IS NOT NULL
       OR coalesce(json_extract(c.availability, '$.stage'), 'ready') <> 'ready'
       OR coalesce(e.state, 'ready') <> 'ready'))`;
+  const review = sql`(NOT ${stopped} AND EXISTS(SELECT 1 FROM ai_connections c
+    WHERE c.id = r.destination
+      AND json_extract(c.pause, '$.reason') = 'review-required'))`;
   const diagnosticPending = sql`EXISTS(SELECT 1 FROM ai_timeout_diagnostics d
     WHERE d.id = r.diagnostic AND d.state <> 'completed')`;
   const reason = sql`CASE
@@ -153,6 +157,7 @@ export function readIncompleteChecks(
         r.address AS address, r.logical_key AS logicalKey, r.basis AS basis,
         r.check_kind AS checkKind, ${reason} AS reason, r.due_at AS retryAtMs,
         ${diagnosticPending} AS diagnosticPending, ${providerPaused} AS providerPaused,
+        ${review} AS review,
         ${saving} AS saving, ${setup} AS setup
       FROM ai_check_retry r
       JOIN conversation_projected_rows c ON c.viewer = r.viewer AND c.address = r.address
@@ -184,6 +189,7 @@ export function readIncompleteChecks(
     reason: AiIncompleteCheck['reason'];
     gate:
       | 'stopped'
+      | 'review'
       | 'provider'
       | 'diagnostic'
       | 'eligible'
@@ -197,6 +203,7 @@ export function readIncompleteChecks(
         ${reason} AS reason,
         CASE WHEN ${stopped} THEN 'stopped'
           WHEN ${saving} THEN 'storage'
+          WHEN ${review} THEN 'review'
           WHEN ${setup} IS NOT NULL THEN ${setup}
           WHEN ${providerPaused} THEN 'provider'
           WHEN ${diagnosticPending} THEN 'diagnostic' ELSE 'eligible' END AS gate,
@@ -239,15 +246,17 @@ export function readIncompleteChecks(
             ? 'stopped'
             : row.saving
               ? 'storage'
-              : row.setup
-                ? row.setup
-                : row.providerPaused
-                  ? 'provider'
-                  : row.diagnosticPending
-                    ? 'diagnostic'
-                    : row.retryAtMs !== null && row.retryAtMs > now
-                      ? 'dated'
-                      : 'soon';
+              : row.review
+                ? 'review'
+                : row.setup
+                  ? row.setup
+                  : row.providerPaused
+                    ? 'provider'
+                    : row.diagnosticPending
+                      ? 'diagnostic'
+                      : row.retryAtMs !== null && row.retryAtMs > now
+                        ? 'dated'
+                        : 'soon';
         return {
           id: row.basis,
           conversation: { id, label: readCheckTitle(db, id) || 'Conversation' },

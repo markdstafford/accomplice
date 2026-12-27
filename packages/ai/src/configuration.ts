@@ -27,6 +27,7 @@ import {
   disconnect,
   languageSettingsRow,
   loginOf,
+  readModels,
   saveCatalog,
   saveChoices,
   saveTypedModels,
@@ -43,6 +44,7 @@ import {
 import {
   abandonSignIns,
   cancelSignIn,
+  clearEndedSignIn,
   confirmSignIn,
   startSignIn,
 } from './sign-ins.js';
@@ -105,6 +107,22 @@ export type Edit =
       value: EndpointInput;
       expectedVersion?: number;
     }
+  /** A provider in one step, with a new key when `stage` is set. */
+  | {
+      kind: 'api';
+      id: string;
+      value: EndpointInput;
+      credentialId: string;
+      stage: boolean;
+    }
+  | {
+      kind: 'replace-key';
+      id: string;
+      expectedVersion: number;
+      /** Names the new key if another provider still uses the old one. */
+      credentialId: string;
+      stage: true;
+    }
   | { kind: 'test'; id: string }
   | {
       kind: 'profile';
@@ -142,6 +160,8 @@ export type Edit =
       /** Profile for each named step. Null follows the main model. */
       checks?: Partial<Record<Recipe, string | null>>;
     };
+/** This edit saves a new key, which the owner sent with it. */
+export const stagesKey = (edit: Edit) => 'stage' in edit && edit.stage;
 export type ConnectionCheck = Check & {
   auth: 'unverified' | 'verified' | 'not-applicable' | 'rejected';
 };
@@ -154,7 +174,7 @@ export type CheckResult = {
   models: ListedModel[] | 'unlisted' | null;
 };
 
-/** Health changes on its own and must not get in the way of an owner's edit. */
+/** Health and model lists change on their own, and must not refuse an edit. */
 function editable(connection: Connection) {
   return omit(
     connection,
@@ -164,6 +184,8 @@ function editable(connection: Connection) {
     'nextCheckAtMs',
     'trialCall',
     'signIn',
+    'catalogVersion',
+    'catalogCheckedAtMs',
   );
 }
 /** Everything an edit can depend on. An edit commits only if it is unchanged. */
@@ -304,6 +326,7 @@ export function safeConnection(
     state,
     billing,
     version,
+    capabilities: { listsModels: row.listsModels },
     account: evidence && 'identity' in evidence ? evidence.label : null,
     reason: health?.reason ?? null,
     nextCheckAtMs: health?.nextCheckAtMs ?? null,
@@ -442,6 +465,12 @@ export type Read =
         | 'spaces';
     }
   | {
+      kind: 'models';
+      connection?: string;
+      after?: string;
+      limit?: number;
+    }
+  | {
       kind: 'history';
       id: string;
       beforeRevision?: number;
@@ -505,6 +534,8 @@ export function readConfiguration(
           safeConnection(db, row, storageSince),
         ),
       };
+    case 'models':
+      return readModels(db, read);
     case 'credentials':
       return {
         items: db
@@ -625,35 +656,40 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
           : required(find(current.credentials, raw.id));
       if (previous) agree(previous.version, raw.expectedVersion);
       if (!previous && !raw.stage) throw new ConfigError('invalid_config');
-      credential = {
-        id: raw.id,
-        name: raw.name,
-        secretRef: previous?.secretRef ?? 'ai:' + raw.id,
-        version: (previous?.version ?? 0) + 1,
-        keyVersion: (previous?.keyVersion ?? 0) + (raw.stage ? 1 : 0),
-        keyPresent: raw.stage || !!previous?.keyPresent,
-        status: raw.stage ? 'unchecked' : previous!.status,
-        lastValidatedAtMs: raw.stage ? null : previous!.lastValidatedAtMs,
-      };
+      credential = raw.stage
+        ? withNewKey(raw.id, raw.name, previous)
+        : {
+            ...required(previous),
+            name: raw.name,
+            version: previous!.version + 1,
+          };
       if (raw.stage)
         listed.push(
           ...current.endpoints.filter((e) => e.credentialId === raw.id),
         );
       break;
     }
+    case 'api':
     case 'endpoint': {
       const previous =
-        raw.expectedVersion === undefined
+        raw.kind === 'api' || raw.expectedVersion === undefined
           ? undefined
           : required(find(current.endpoints, raw.id));
-      if (previous) agree(previous.version, raw.expectedVersion);
+      if (previous && raw.kind === 'endpoint')
+        agree(previous.version, raw.expectedVersion);
       else if (current.connections.length >= connectionLimit)
         throw new ConfigError('invalid_config');
-      const input = endpointInput.parse(raw.value);
+      if (raw.kind === 'api' && raw.stage)
+        credential = withNewKey(raw.credentialId, raw.value.name);
+      const input = endpointInput.parse({
+        ...raw.value,
+        ...(credential && { credentialId: credential.id }),
+      });
       const destination = normalizeEndpoint(input);
       edit = { ...raw, value: { name: input.name, ...destination } };
       if (
         destination.credentialId !== null &&
+        !credential &&
         !find(current.credentials, destination.credentialId)
       )
         throw new ConfigError('invalid_config');
@@ -674,6 +710,38 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
           )
             validateSettings(endpoint, languageSettings.parse(settings));
       listed.push(endpoint);
+      break;
+    }
+    case 'replace-key': {
+      const connection = required(find(current.connections, raw.id));
+      agree(connection.version, raw.expectedVersion);
+      const provider = find(current.endpoints, connection.endpointId ?? '');
+      if (!provider || provider.allowInsecureLoopback)
+        throw new ConfigError('ai_action_unsupported');
+      const shared = current.endpoints.some(
+        ({ id, credentialId }) =>
+          id !== provider.id && credentialId === provider.credentialId,
+      );
+      const previous = shared
+        ? undefined
+        : find(current.credentials, provider.credentialId ?? '');
+      credential = withNewKey(
+        previous?.id ?? raw.credentialId,
+        previous?.name ?? connection.label,
+        previous,
+      );
+      if (previous) listed.push(provider);
+      else {
+        endpoint = {
+          ...provider,
+          credentialId: credential.id,
+          version: provider.version + 1,
+          status: 'unchecked',
+          reason: null,
+          lastValidatedAtMs: null,
+        };
+        listed.push(endpoint);
+      }
       break;
     }
     case 'test':
@@ -706,7 +774,8 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
       };
       if (
         provider &&
-        (connection.catalogCheckedAtMs === null || provider.status !== 'valid')
+        (provider.status !== 'valid' ||
+          connectionById(db, connection.id)?.catalogCheckedAtMs === null)
       )
         listed.push(provider);
       break;
@@ -736,7 +805,7 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
       else {
         const login = loginOf(db, required(connectionById(db, id)));
         // Only signing in can add an account.
-        if (!login) throw new ConfigError('invalid_config');
+        if (!login) throw new ConfigError('ai_action_unsupported');
         session = { kind, login };
       }
       break;
@@ -763,6 +832,22 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
             : find(current.credentials, item.credentialId);
       return { endpoint: item, ...(key && { credential: key }) };
     }),
+  };
+}
+function withNewKey(
+  id: string,
+  name: string,
+  previous?: Credential,
+): Credential {
+  return {
+    id,
+    name,
+    secretRef: previous?.secretRef ?? 'ai:' + id,
+    version: (previous?.version ?? 0) + 1,
+    keyVersion: (previous?.keyVersion ?? 0) + 1,
+    keyPresent: true,
+    status: 'unchecked',
+    lastValidatedAtMs: null,
   };
 }
 export type EditPlan = ReturnType<typeof planEdit>;
@@ -959,8 +1044,11 @@ export function applyEdit(
   if (edit.kind === 'confirm-account')
     confirmSignIn(db, edit.id, edit.attempt, now);
   if (edit.kind === 'cancel-sign-in') cancelSignIn(db, edit.id, edit.attempt);
-  if (edit.kind === 'recheck' && plan.session)
+  if (edit.kind === 'recheck' && plan.session) {
     observeSession(db, edit.id, required(observed), now);
+    // How the last sign-in ended no longer matters once the account works.
+    if (observed?.kind === 'matching') clearEndedSignIn(db, edit.id);
+  }
   if (edit.kind === 'review-hold') endReview(db, edit.id, edit.call);
   for (const request of plan.checks) saveCheck(db, request, results, now);
   if (edit.kind === 'profile')
@@ -983,7 +1071,10 @@ export function applyEdit(
     case 'cancel-sign-in':
     case 'recheck':
     case 'review-hold':
+    case 'replace-key':
       return safeConnection(db, required(connectionById(db, edit.id)));
+    case 'api':
+      return safeConnection(db, required(connectionForEndpoint(db, edit.id)));
     case 'configuration':
       return readConfiguration(db, { kind: 'configuration' });
     case 'test': {
@@ -1033,6 +1124,25 @@ function saveCheck(
   if (models === 'unlisted') saveUnlisted(db, row, now);
   else saveCatalog(db, row.id, row.activeBinding, models, now);
 }
+/** Replace a model list that was read without an edit. A late one is dropped. */
+export function saveModelList(
+  tx: AiTransaction,
+  { id, binding, models }: ModelList,
+  now: number,
+  unblock: Unblock,
+) {
+  const connection = connectionById(tx.db, id);
+  if (connection?.activeBinding !== binding) return;
+  const before = readinessState(tx.db);
+  if (models === 'unlisted') saveUnlisted(tx.db, connection, now);
+  else saveCatalog(tx.db, id, binding, models, now);
+  notifyReadiness(tx, before, unblock);
+}
+export type ModelList = {
+  id: string;
+  binding: number;
+  models: ListedModel[] | 'unlisted';
+};
 /** One key can serve several providers, so it is judged on all of them. */
 function saveKeyStatus(
   db: AiWriter,

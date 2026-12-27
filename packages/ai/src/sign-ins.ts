@@ -59,7 +59,7 @@ export function startSignIn(
 ) {
   const connection = connectionById(db, id);
   if (connection?.state !== state || connection.endpointId !== null)
-    throw new ConfigError('invalid_config');
+    throw new ConfigError('ai_action_unsupported');
   if (undecided(connection)) throw new ConfigError('ai_edit_conflict');
   const expiresAt = now + signInLimitMs;
   save(db, id, { attempt, state: 'waiting', expiresAt });
@@ -73,6 +73,10 @@ function attemptOn(db: AiReader, id: string, attempt: string) {
 export function cancelSignIn(db: AiWriter, id: string, attempt: string) {
   attemptOn(db, id, attempt);
   save(db, id, null);
+}
+export function clearEndedSignIn(db: AiWriter, id: string) {
+  const connection = connectionById(db, id);
+  if (connection?.signIn && !undecided(connection)) save(db, id, null);
 }
 
 /** Another connection already uses this account. */

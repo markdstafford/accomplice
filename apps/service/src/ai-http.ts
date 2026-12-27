@@ -17,6 +17,8 @@ import {
   checkSteps,
   snapshot,
   type AiFetch,
+  type Credential,
+  type Endpoint,
   type Edit,
   type Recipe,
   type SessionObservation,
@@ -55,6 +57,8 @@ export class AiHttp {
     string,
     { due: number; delay: number; at: number }
   >();
+  /** When each old model list was last read again. */
+  readonly #listed = new Map<string, number>();
   readonly #stop = new AbortController();
   readonly #signIns: SignIns;
 
@@ -200,7 +204,73 @@ export class AiHttp {
     if (unavailable) this.#recheckLater();
     else if (!this.#timer) this.#delay = 1_000;
   }
+  /** Read old model lists again. A failure leaves the saved list in place. */
+  #refreshModels() {
+    if (this.#closed) return;
+    const now = Date.now();
+    const old = this.reader.readCommitted((db) =>
+      connectionsInUse(db)
+        .filter(
+          ({ catalogCheckedAtMs }) =>
+            catalogCheckedAtMs !== null && now - catalogCheckedAtMs >= listAge,
+        )
+        .map((connection) => {
+          const { endpoints, credentials } = snapshot(db);
+          const endpoint = endpoints.find(
+            (e) => e.id === connection.endpointId,
+          );
+          return {
+            ...connection,
+            login: loginOf(db, connection),
+            endpoint,
+            credential: credentials.find(
+              (c) => c.id === endpoint?.credentialId,
+            ),
+          };
+        }),
+    );
+    for (const connection of old) {
+      const { id, activeBinding: binding } = connection;
+      if (binding === null || (this.#listed.get(id) ?? 0) > now - listRetry)
+        continue;
+      this.#listed.set(id, now);
+      void this.#refreshList(connection, binding).catch(() => {});
+    }
+  }
+  async #refreshList(
+    connection: {
+      id: string;
+      kind: string;
+      generation: number;
+      login: string | undefined;
+      endpoint: Endpoint | undefined;
+      credential: Credential | undefined;
+    },
+    binding: number,
+  ) {
+    const { id, kind, login, endpoint, credential } = connection;
+    if (endpoint) {
+      const key = credential
+        ? await this.secrets.readAi(credential.secretRef)
+        : null;
+      const { models } = await checkProvider(
+        { endpoint, ...(credential && { credential }) },
+        key,
+        this.fetchPort,
+      );
+      if (models && !this.#closed)
+        await this.db.aiSaveModelList({ id, binding, models });
+    } else if (login) {
+      const seen = await this.adapters[kind]?.inspect?.(
+        login,
+        this.#stop.signal,
+      );
+      if (seen && seen.kind !== 'unavailable')
+        await this.observe(connection, seen);
+    }
+  }
   async read(query: AiRead) {
+    if (query.kind === 'models') this.#refreshModels();
     if (
       query.kind === 'configuration' ||
       query.kind === 'embeddings-status' ||
@@ -272,7 +342,8 @@ export class AiHttp {
     if (
       secret &&
       (validBearer('Bearer ' + secret, access) ||
-        (edit.kind === 'credential' && edit.name.includes(secret)))
+        ('name' in edit && edit.name.includes(secret)) ||
+        (edit.kind === 'api' && edit.value.name.includes(secret)))
     )
       return errorReply('invalid_config');
     const request = {
@@ -324,6 +395,10 @@ export class AiHttp {
   }
 }
 
+/** A saved model list is read again after a day, when someone looks at it. */
+const listAge = 86_400_000;
+const listRetry = 900_000;
+
 /** An unknown pair names no step, and the edit is refused. */
 const recipeOf = (choice: { check: string; step: string }): Recipe | '' =>
   recipes.find(
@@ -353,6 +428,14 @@ function connectionEdit(
     case 'confirm-account':
     case 'cancel-sign-in':
       return { kind: body.action, id, expectedVersion, attempt: body.attempt };
+    case 'replace-key':
+      return {
+        kind: body.action,
+        id,
+        expectedVersion,
+        credentialId: randomUUID(),
+        stage: true,
+      };
     case 'recheck':
     case 'disconnect':
       return { kind: body.action, id, expectedVersion };
@@ -406,14 +489,49 @@ export function aiHandlers(
         'changeAiConnection',
         input,
         connectionEdit(input.params.id, input.body),
+        input.body.action === 'replace-key' ? input.body.secret : undefined,
       ),
-    createAiConnection: (input: Input<'createAiConnection'>) =>
-      mutate('createAiConnection', input, {
-        kind: 'subscription',
-        id: randomUUID(),
-        provider: input.body.kind,
-        label: input.body.name ?? 'Claude',
-      }),
+    listAiModels: async ({ query }: Input<'listAiModels'>) => {
+      const reply = await get().read({
+        kind: 'models',
+        ...(query.connection && { connection: query.connection }),
+        ...(query.after && { after: query.after }),
+        ...(query.limit && { limit: Number(query.limit) }),
+      });
+      // Only a bad cursor is refused.
+      return reply.status === 400 ? errorReply('invalid_request') : reply;
+    },
+    createAiConnection: (input: Input<'createAiConnection'>) => {
+      const { body } = input;
+      if (body.kind !== 'api')
+        return mutate('createAiConnection', input, {
+          kind: 'subscription',
+          id: randomUUID(),
+          provider: body.kind,
+          label: body.name ?? 'Claude',
+        });
+      const { name, protocol, baseAddress, allowInsecureLoopback } = body;
+      return mutate(
+        'createAiConnection',
+        input,
+        {
+          kind: 'api',
+          id: randomUUID(),
+          credentialId: randomUUID(),
+          stage: body.secret !== undefined,
+          value: {
+            name,
+            protocol,
+            baseAddress,
+            credentialId: body.credentialId ?? null,
+            ...(allowInsecureLoopback !== undefined && {
+              allowInsecureLoopback,
+            }),
+          },
+        },
+        body.secret,
+      );
+    },
     listAiCredentials: () => get().read({ kind: 'credentials' }),
     listAiEndpoints: () => get().read({ kind: 'endpoints' }),
     listAiProfiles: () => get().read({ kind: 'profiles' }),

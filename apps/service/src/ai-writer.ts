@@ -12,6 +12,8 @@ import {
   readinessState,
   readUsage,
   recoverAi,
+  saveModelList,
+  stagesKey,
   observeCredentialPresence,
   type CredentialPresence,
   type CheckResult,
@@ -19,6 +21,7 @@ import {
   type EditPlan,
   type Read,
   type ReadinessKey,
+  type ModelList,
   type SessionObservation,
   type SignInResult,
   type UsageQuery,
@@ -126,6 +129,12 @@ export class AiWriter {
       this.readinessChanged?.(tx);
     });
   }
+  saveModelList(list: ModelList) {
+    this.database.transaction((tx) => {
+      saveModelList(tx, list, Date.now(), this.unblock(tx));
+      this.readinessChanged?.(tx);
+    });
+  }
   observeCredential({ id, version, presence }: BindingObservation) {
     this.database.transaction((tx) => {
       observeCredentialPresence(
@@ -212,7 +221,7 @@ export class AiWriter {
     observed,
   }: AiCommit): ContractReply {
     const { action, edit, nonce, at } = request;
-    const staged = edit.kind === 'credential' && edit.stage;
+    const staged = stagesKey(edit);
     if (staged !== (slot !== null)) throw new Error('Invalid AI activation');
     try {
       return (
@@ -246,7 +255,9 @@ export class AiWriter {
               'createAiProfile',
               'createAiConnection',
             ].includes(action.route);
-            return { status: created ? 201 : 200, body };
+            const accepted =
+              edit.kind === 'start-sign-in' || edit.kind === 'sign-in-again';
+            return { status: created ? 201 : accepted ? 202 : 200, body };
           },
           (reply) => validateReply(routes[action.route as OperationId], reply),
           staged

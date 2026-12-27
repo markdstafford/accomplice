@@ -226,6 +226,14 @@ test('AI off, missing setup and local storage replace dates for conversation and
       );
     const dated = { condition: 'dated', reason: 'timeout', retryAtMs: 1000 };
     expect(read()).toMatchObject({ items: [dated], other: [dated] });
+    const pause = (value: string | null) =>
+      db.transaction((tx) =>
+        tx.db.run(sql`UPDATE ai_connections SET pause = ${value}`),
+      );
+    pause('{"reason":"review-required","call":"one"}');
+    const review = { ...dated, condition: 'review', retryAtMs: null };
+    expect(read()).toMatchObject({ items: [review], other: [review] });
+    pause(null);
     setup.configure({ enabled: false });
     const off = { condition: 'off', reason: 'timeout', retryAtMs: null };
     expect(read()).toMatchObject({ items: [off], other: [off] });

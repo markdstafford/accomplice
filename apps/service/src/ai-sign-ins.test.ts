@@ -32,7 +32,7 @@ test('a first sign-in connects without another question', async () => {
   const s = (service = aiService());
   const id = await s.add('first');
   // Checking a connection cannot sign in to it.
-  expect(await s.act(id, 'recheck')).toMatchObject({ status: 400 });
+  expect(await s.act(id, 'recheck')).toMatchObject({ status: 422 });
   const attempt = await s.open(id);
   expect(s.connection(id)).toMatchObject({
     state: 'setup',
@@ -344,7 +344,7 @@ test('an API provider has no sign-in, and a first sign-in is not repeated', asyn
     await start(key, 'sign-in-again'),
     await start(id, 'start-sign-in'),
   ])
-    expect(reply).toMatchObject({ status: 400 });
+    expect(reply).toMatchObject({ status: 422 });
   expect(s.db.read((r) => connectionById(r, id))!.signIn).toBeNull();
   expect(s.browsers.size).toBe(0);
 });

@@ -1765,6 +1765,10 @@ async function start({
             ai.finishSignIn(operation.result);
             value = true;
             break;
+          case 'ai_save_model_list':
+            ai.saveModelList(operation.list);
+            value = true;
+            break;
           case 'ai_observe_connection':
             ai.observeConnection(operation.seen);
             value = true;

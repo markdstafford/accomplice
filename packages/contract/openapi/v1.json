@@ -2105,6 +2105,16 @@
               }
             }
           },
+          "422": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiCredential_422_error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Error reply",
             "content": {
@@ -2230,6 +2240,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/updateAiCredential_413_error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/updateAiCredential_422_error"
                 }
               }
             }
@@ -2432,6 +2452,16 @@
               }
             }
           },
+          "422": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiEndpoint_422_error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Error reply",
             "content": {
@@ -2561,6 +2591,16 @@
               }
             }
           },
+          "422": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/updateAiEndpoint_422_error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Error reply",
             "content": {
@@ -2686,6 +2726,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/testAiEndpoint_413_error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testAiEndpoint_422_error"
                 }
               }
             }
@@ -2878,6 +2928,16 @@
               }
             }
           },
+          "422": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiConnection_422_error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Error reply",
             "content": {
@@ -2947,6 +3007,16 @@
               }
             }
           },
+          "202": {
+            "description": "Operation reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/changeAiConnection_202"
+                }
+              }
+            }
+          },
           "400": {
             "description": "Error reply",
             "content": {
@@ -3007,6 +3077,16 @@
               }
             }
           },
+          "422": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/changeAiConnection_422_error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Error reply",
             "content": {
@@ -3040,6 +3120,115 @@
             }
           }
         }
+      }
+    },
+    "/v1/ai/models": {
+      "get": {
+        "operationId": "listAiModels",
+        "parameters": [
+          {
+            "name": "connection",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,14}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/listAiModels_200"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/listAiModels_400_error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/listAiModels_401_error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/listAiModels_403_error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/listAiModels_413_error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/listAiModels_500_error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/listAiModels_503_error"
+                }
+              }
+            }
+          }
+        },
+        "x-availability": "released",
+        "x-action": "none"
       }
     },
     "/v1/ai/configuration": {
@@ -3201,6 +3390,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/updateAiConfiguration_413_error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/updateAiConfiguration_422_error"
                 }
               }
             }
@@ -3403,6 +3602,16 @@
               }
             }
           },
+          "422": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/createAiProfile_422_error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Error reply",
             "content": {
@@ -3528,6 +3737,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/updateAiProfile_413_error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/updateAiProfile_422_error"
                 }
               }
             }
@@ -18902,6 +19121,32 @@
           "error"
         ]
       },
+      "createAiCredential_422_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "ai_action_unsupported"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
       "createAiCredential_body": {
         "type": "object",
         "properties": {
@@ -19181,6 +19426,32 @@
                 "type": "string",
                 "enum": [
                   "not_found"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "updateAiCredential_422_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "ai_action_unsupported"
                 ]
               },
               "message": {
@@ -19884,6 +20155,32 @@
           "error"
         ]
       },
+      "createAiEndpoint_422_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "ai_action_unsupported"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
       "createAiEndpoint_body": {
         "type": "object",
         "properties": {
@@ -20234,6 +20531,32 @@
                 "type": "string",
                 "enum": [
                   "not_found"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "updateAiEndpoint_422_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "ai_action_unsupported"
                 ]
               },
               "message": {
@@ -20665,6 +20988,32 @@
           "error"
         ]
       },
+      "testAiEndpoint_422_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "ai_action_unsupported"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
       "listAiConnections_200": {
         "type": "object",
         "properties": {
@@ -20718,6 +21067,18 @@
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
+                },
+                "capabilities": {
+                  "type": "object",
+                  "properties": {
+                    "listsModels": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "listsModels"
+                  ],
+                  "additionalProperties": false
                 },
                 "account": {
                   "anyOf": [
@@ -20878,6 +21239,7 @@
                 "state",
                 "billing",
                 "version",
+                "capabilities",
                 "account",
                 "reason",
                 "nextCheckAtMs",
@@ -21099,6 +21461,18 @@
             "exclusiveMinimum": 0,
             "maximum": 9007199254740991
           },
+          "capabilities": {
+            "type": "object",
+            "properties": {
+              "listsModels": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "listsModels"
+            ],
+            "additionalProperties": false
+          },
           "account": {
             "anyOf": [
               {
@@ -21258,6 +21632,7 @@
           "state",
           "billing",
           "version",
+          "capabilities",
           "account",
           "reason",
           "nextCheckAtMs",
@@ -21479,23 +21854,106 @@
           "error"
         ]
       },
-      "createAiConnection_body": {
+      "createAiConnection_422_error": {
         "type": "object",
         "properties": {
-          "kind": {
-            "type": "string",
-            "const": "claude-subscription"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "ai_action_unsupported"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
           }
         },
         "required": [
-          "kind"
-        ],
-        "additionalProperties": false
+          "error"
+        ]
+      },
+      "createAiConnection_body": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "claude-subscription"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "protocol": {
+                "type": "string",
+                "enum": [
+                  "anthropic-messages",
+                  "openai-compatible"
+                ]
+              },
+              "baseAddress": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "credentialId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "allowInsecureLoopback": {
+                "type": "boolean"
+              },
+              "kind": {
+                "type": "string",
+                "const": "api"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "secret": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192,
+                "pattern": "^[\\x21-\\x7e]+$"
+              }
+            },
+            "required": [
+              "protocol",
+              "baseAddress",
+              "kind",
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        ]
       },
       "changeAiConnection_200": {
         "type": "object",
@@ -21545,6 +22003,18 @@
             "type": "integer",
             "exclusiveMinimum": 0,
             "maximum": 9007199254740991
+          },
+          "capabilities": {
+            "type": "object",
+            "properties": {
+              "listsModels": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "listsModels"
+            ],
+            "additionalProperties": false
           },
           "account": {
             "anyOf": [
@@ -21705,6 +22175,236 @@
           "state",
           "billing",
           "version",
+          "capabilities",
+          "account",
+          "reason",
+          "nextCheckAtMs",
+          "review",
+          "signIn"
+        ],
+        "additionalProperties": false
+      },
+      "changeAiConnection_202": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "endpointId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "setup",
+              "active",
+              "disconnected"
+            ]
+          },
+          "billing": {
+            "type": "string",
+            "enum": [
+              "pay-as-you-go",
+              "subscription",
+              "unknown"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "capabilities": {
+            "type": "object",
+            "properties": {
+              "listsModels": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "listsModels"
+            ],
+            "additionalProperties": false
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sign-in-required",
+                  "account-changed",
+                  "account-unverified",
+                  "allowance-reached",
+                  "not-responding",
+                  "version-unsupported",
+                  "isolation-unverified",
+                  "key-rejected",
+                  "review-required",
+                  "storage-unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextCheckAtMs": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "call": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                  },
+                  "ready": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "call",
+                  "ready"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "signIn": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "attempt": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "waiting",
+                      "confirm",
+                      "timed-out",
+                      "failed",
+                      "already-connected"
+                    ]
+                  },
+                  "expiresAtMs": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "account": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "sign-in-required",
+                          "account-changed",
+                          "account-unverified",
+                          "allowance-reached",
+                          "not-responding",
+                          "version-unsupported",
+                          "isolation-unverified",
+                          "key-rejected",
+                          "review-required",
+                          "storage-unavailable"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "attempt",
+                  "state",
+                  "expiresAtMs",
+                  "account",
+                  "reason"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "label",
+          "endpointId",
+          "state",
+          "billing",
+          "version",
+          "capabilities",
           "account",
           "reason",
           "nextCheckAtMs",
@@ -21926,6 +22626,32 @@
           "error"
         ]
       },
+      "changeAiConnection_422_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "ai_action_unsupported"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
       "changeAiConnection_body": {
         "oneOf": [
           {
@@ -21973,6 +22699,32 @@
             "required": [
               "action",
               "expectedVersion"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "replace-key"
+              },
+              "expectedVersion": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "secret": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192,
+                "pattern": "^[\\x21-\\x7e]+$"
+              }
+            },
+            "required": [
+              "action",
+              "expectedVersion",
+              "secret"
             ],
             "additionalProperties": false
           },
@@ -22073,6 +22825,252 @@
             ],
             "additionalProperties": false
           }
+        ]
+      },
+      "listAiModels_200": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "connectionId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "language",
+                    "embedding"
+                  ]
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "listed",
+                    "typed"
+                  ]
+                }
+              },
+              "required": [
+                "connectionId",
+                "id",
+                "type",
+                "source"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "connectionId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                },
+                "checkedAtMs": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "connectionId",
+                "checkedAtMs"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "items",
+          "next",
+          "lists"
+        ],
+        "additionalProperties": false
+      },
+      "listAiModels_403_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "forbidden"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "listAiModels_401_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "unauthorized"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "listAiModels_503_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "starting",
+                  "storage_unavailable"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "listAiModels_400_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "invalid_request"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "listAiModels_413_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "payload_too_large"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "listAiModels_500_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "internal_error"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
         ]
       },
       "getAiConfiguration_200": {
@@ -22869,6 +23867,32 @@
                 "type": "string",
                 "enum": [
                   "not_found"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "updateAiConfiguration_422_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "ai_action_unsupported"
                 ]
               },
               "message": {
@@ -24169,6 +25193,32 @@
           "error"
         ]
       },
+      "createAiProfile_422_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "ai_action_unsupported"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
       "createAiProfile_body": {
         "type": "object",
         "properties": {
@@ -24862,6 +25912,32 @@
           "error"
         ]
       },
+      "updateAiProfile_422_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "ai_action_unsupported"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
       "updateAiProfile_body": {
         "type": "object",
         "properties": {
@@ -25511,6 +26587,7 @@
                     "dated",
                     "diagnostic",
                     "provider",
+                    "review",
                     "stopped",
                     "storage",
                     "setup",
@@ -25623,6 +26700,7 @@
                     "dated",
                     "diagnostic",
                     "provider",
+                    "review",
                     "stopped",
                     "storage",
                     "setup",

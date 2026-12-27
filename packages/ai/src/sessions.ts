@@ -176,8 +176,13 @@ export function saveModels(
     catalogCheckedAtMs !== null &&
     saved.length === new Set(models).size &&
     models.every((model) => saved.includes(model))
-  )
+  ) {
+    db.update(aiConnections)
+      .set({ catalogCheckedAtMs: now })
+      .where(eq(aiConnections.id, id))
+      .run();
     return;
+  }
   saveCatalog(
     db,
     id,

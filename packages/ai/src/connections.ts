@@ -1,4 +1,5 @@
-import { and, eq, max, ne } from 'drizzle-orm';
+import { and, eq, inArray, max, ne, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import type {
   AiReader,
   AiWriter,
@@ -99,6 +100,78 @@ export const connectionModels = (db: AiReader, connectionId: string) =>
     .where(eq(aiConnectionModels.connectionId, connectionId))
     .orderBy(aiConnectionModels.type, aiConnectionModels.modelId)
     .all();
+
+/** A page of saved models, and when each connection's list was read. */
+export function readModels(
+  db: AiReader,
+  {
+    connection,
+    after,
+    limit = 100,
+  }: {
+    connection?: string | undefined;
+    after?: string | undefined;
+    limit?: number | undefined;
+  },
+) {
+  const connections = connectionsInUse(db).filter(
+    ({ id, state }) =>
+      state === 'active' && (connection === undefined || id === connection),
+  );
+  const key = [
+    aiConnectionModels.connectionId,
+    aiConnectionModels.type,
+    aiConnectionModels.modelId,
+  ] as const;
+  const [c, t, m] = key;
+  const place = after === undefined ? undefined : modelPlace(after);
+  const rows = db
+    .select()
+    .from(aiConnectionModels)
+    .where(
+      and(
+        inArray(
+          c,
+          connections.map(({ id }) => id),
+        ),
+        place &&
+          sql`(${c}, ${t}, ${m}) > (${place[0]}, ${place[1]}, ${place[2]})`,
+      ),
+    )
+    .orderBy(...key)
+    .limit(limit + 1)
+    .all();
+  const items = rows.slice(0, limit);
+  const last = rows.length > limit ? items.at(-1) : undefined;
+  return {
+    items: items.map(({ connectionId, modelId, type, source }) => ({
+      connectionId,
+      id: modelId,
+      type,
+      source,
+    })),
+    next:
+      last === undefined
+        ? null
+        : Buffer.from(
+            JSON.stringify([last.connectionId, last.type, last.modelId]),
+          ).toString('base64url'),
+    lists: connections.map(({ id, catalogCheckedAtMs }) => ({
+      connectionId: id,
+      checkedAtMs: catalogCheckedAtMs,
+    })),
+  };
+}
+const placeInModels = z.tuple([z.string(), z.string(), z.string()]);
+function modelPlace(cursor: string) {
+  try {
+    return placeInModels.parse(
+      JSON.parse(Buffer.from(cursor, 'base64url').toString()),
+    );
+  } catch {
+    throw new ConfigError('invalid_config');
+  }
+}
 
 export function createConnection(
   db: AiWriter,
@@ -270,7 +343,10 @@ export function saveTypedModels(
   if (
     !connection ||
     connection.activeBinding === null ||
-    connection.listsModels ||
+    connection.listsModels
+  )
+    throw new ConfigError('ai_action_unsupported');
+  if (
     ids.length > typedModelLimit ||
     ids.some((id) => !id || Buffer.byteLength(id) > typedModelBytes)
   )

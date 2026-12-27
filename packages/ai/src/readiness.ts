@@ -1,52 +1,27 @@
-import { isPendingModel } from './defaults.js';
-import {
-  sameDestination,
-  reasons,
-  type Reason,
-  type Target,
-  type Settings,
-} from './config.js';
-import type { aiCredentials, aiEndpoints, aiTargetChecks } from './schema.js';
-import type { Task } from './tasks.js';
+import { reasons, type Reason, type Target, type Settings } from './config.js';
+import type { aiTargetChecks } from './schema.js';
 
 export const readinessReasons = [...reasons, 'credential-unavailable'] as const;
+/** `off` means setup is complete and the owner has AI switched off. */
+export const readinessStatuses = [
+  'ready',
+  'needs-setup',
+  'off',
+  'invalid',
+  'pending-download',
+] as const;
 export type Readiness = {
-  status: 'needs-setup' | 'invalid' | 'pending-download' | 'ready';
+  status: (typeof readinessStatuses)[number];
   reason: (typeof readinessReasons)[number] | null;
 };
-export const blockedRoute = (task: Task) => 'needs-setup:route:' + task;
 type TargetCheck = typeof aiTargetChecks.$inferSelect;
-type Endpoint = typeof aiEndpoints.$inferSelect;
-type Credential = typeof aiCredentials.$inferSelect;
-export function deriveReadiness(
-  target: Target,
-  model: string,
+/** Readiness of the embedding model on this Mac. */
+export function localReadiness(
   check: TargetCheck | undefined,
-  endpoint?: Endpoint,
-  credential?: Credential,
   validatorVersion = localValidators['node-llama-cpp'].version,
 ): Readiness {
-  if (target.kind === 'subscription')
+  if (check?.validatorVersion !== validatorVersion)
     return { status: 'needs-setup', reason: 'unchecked' };
-  if (target.kind === 'remote') {
-    if (!target.allowInsecureLoopback && !credential?.keyPresent)
-      return credential?.status === 'invalid'
-        ? { status: 'invalid', reason: 'credential-unavailable' }
-        : { status: 'needs-setup', reason: 'missing-credential' };
-    if (isPendingModel(model))
-      return { status: 'needs-setup', reason: 'choose-model' };
-    if (
-      !endpoint ||
-      !sameDestination(endpoint, target) ||
-      check?.endpointVersion !== endpoint.version ||
-      check.credentialVersion !== (credential?.version ?? null)
-    )
-      return { status: 'needs-setup', reason: 'unchecked' };
-    if (endpoint.status === 'invalid')
-      return { status: 'invalid', reason: endpoint.reason ?? 'unreachable' };
-  } else if (check?.validatorVersion !== validatorVersion) {
-    return { status: 'needs-setup', reason: 'unchecked' };
-  }
   if (check.status === 'missing')
     return {
       status: 'needs-setup',

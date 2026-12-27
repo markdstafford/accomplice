@@ -1,3 +1,4 @@
+import type { VectorFixture } from '../vector-fixture.js';
 import type { ConversationReservation } from '../conversation-reservation.js';
 import type { ClaudeRuntime } from '../claude-runtime.js';
 import { createClient } from '@accomplice/sdk';
@@ -72,12 +73,15 @@ const { PublicationPermit } = (await import(
 const { AiHttp } = (await import(
   /* @vite-ignore */ dist('ai-http.js')
 )) as typeof import('../ai-http.js');
-const { ClaudeHandoff } = (await import(
-  /* @vite-ignore */ dist('claude-runtime.js')
-)) as typeof import('../claude-runtime.js');
 const { broker } = (await import(
   /* @vite-ignore */ dist('ai-broker.js')
 )) as typeof import('../ai-broker.js');
+const { apiAdapter, claudeAdapter } = (await import(
+  /* @vite-ignore */ dist('ai-adapters.js')
+)) as typeof import('../ai-adapters.js');
+const { SendPermits } = (await import(
+  /* @vite-ignore */ dist('ai-send-permits.js')
+)) as typeof import('../ai-send-permits.js');
 const { TopicsHttp } = (await import(
   /* @vite-ignore */ dist('topics-http.js')
 )) as typeof import('../topics-http.js');
@@ -236,7 +240,8 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     afterCoveredOffer,
     groupingFetch,
     generatedProvider,
-    teamRuntime,
+    claudeRuntime,
+    vectors,
     reconciliationFixtureStart,
     logLevel,
   }: {
@@ -262,7 +267,8 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     ) => Promise<void>;
     groupingFetch?: AiFetch;
     generatedProvider?: typeof fetch;
-    teamRuntime?: ClaudeRuntime;
+    claudeRuntime?: ClaudeRuntime;
+    vectors?: VectorFixture;
     reconciliationFixtureStart?: number;
     logLevel?: 'debug';
     afterRead?: (...args: Parameters<SlackReadTransport>) => Promise<void>;
@@ -300,6 +306,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
                 : true,
             }
           : {}),
+        ...(vectors && { vectorFixture: vectors }),
         ...(history ? { slackHistoryTestSpeed: 1000 } : {}),
         ...(live
           ? {
@@ -338,14 +345,14 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       () => events.push('cleanup-failed'),
     );
     const provider = groupingFetch ?? generatedProvider;
-    const claude = teamRuntime && {
-      handoff: new ClaudeHandoff(),
-      runtime: teamRuntime,
+    const permits = new SendPermits();
+    const adapters = {
+      api: apiAdapter(secrets, provider),
+      ...(claudeRuntime && {
+        'claude-subscription': claudeAdapter(claudeRuntime),
+      }),
     };
-    if (provider || claude)
-      database.attachBroker(
-        broker(database, secrets, provider, undefined, claude),
-      );
+    if (provider) database.attachBroker(broker(database, adapters, permits));
     const wire = fakeSocketMode();
     const coordinator = live
       ? new SlackLiveCoordinator(
@@ -378,11 +385,6 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
           },
         },
       );
-    const teamAi =
-      claude &&
-      reader &&
-      new AiHttp(database, secrets, reader, generatedProvider, permit, claude);
-    if (teamAi) await teamAi.recoverSubscription(bearer);
     const covered =
       permit &&
       new CoveredHttp(
@@ -411,11 +413,18 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
         },
       );
     const app = buildApp({
-      ...(teamAi
-        ? { ai: teamAi }
-        : generatedProvider && reader
-          ? { ai: new AiHttp(database, secrets, reader, generatedProvider) }
-          : {}),
+      ...(generatedProvider && reader
+        ? {
+            ai: new AiHttp(
+              database,
+              secrets,
+              reader,
+              adapters,
+              permits,
+              generatedProvider,
+            ),
+          }
+        : {}),
       ...(reader && permit
         ? {
             topics: new TopicsHttp(covered!, bearer),

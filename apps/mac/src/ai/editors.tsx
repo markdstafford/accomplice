@@ -1,8 +1,8 @@
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import {
   createProfileBody,
+  type AiModel,
   type RouteOutput,
-  type AiSubscriptionState,
 } from '@accomplice/contract';
 import {
   ApiError,
@@ -18,23 +18,115 @@ import {
   SecretField,
   TextField,
 } from '@accomplice/ui';
-import { labelModel, reasonLabels } from './labels.js';
+import {
+  connectionOf,
+  providerName,
+  reasonLabels,
+  type Connection,
+  type Credential,
+  type Endpoint,
+  type Profile,
+} from './labels.js';
 
-export type Profile = RouteOutput<'createAiProfile'>;
-type Endpoint = RouteOutput<'createAiEndpoint'>;
-type Credential = RouteOutput<'createAiCredential'>;
-export type Change = (confirmation?: string) => Promise<unknown>;
+export type Change = () => Promise<unknown>;
 export type EditProps = {
   client: RestClient;
   disabled: boolean;
   change: (run: Change) => Promise<void>;
   primary?: boolean;
 };
+
+/**
+ * The version a form was opened on. Settings are read again every second, so
+ * without this an edit made from old values would replace newer ones. After
+ * a refused or finished save the next one is made from what is shown now.
+ */
+function useBase<T>(current: T) {
+  const [base, setBase] = useState<T | undefined>(current);
+  return [base ?? current, () => setBase(undefined)] as const;
+}
+
+/** Every model of one provider, read a page at a time. */
+async function readModels(
+  client: RestClient,
+  connection: string,
+  signal?: AbortSignal,
+) {
+  const items: AiModel[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const page = await client.listAiModels({
+      query: { connection, limit: '100', ...(after && { after }) },
+      ...(signal && { signal }),
+    });
+    items.push(...page.items);
+    if (page.next === null)
+      return { items, read: page.lists[0]?.checkedAtMs != null };
+    after = page.next;
+  }
+}
+
+function ModelField({
+  connection,
+  value,
+  onValueChange,
+  models,
+  retry,
+  disabled,
+}: {
+  connection: Connection | undefined;
+  value: string;
+  onValueChange: (model: string) => void;
+  models: {
+    data: Awaited<ReturnType<typeof readModels>> | undefined;
+    isError: boolean;
+  };
+  retry: () => void;
+  disabled: boolean;
+}) {
+  if (connection && !connection.capabilities.listsModels)
+    return (
+      <TextField
+        label="Model"
+        placeholder="Enter model name"
+        required
+        value={value}
+        onChange={(event) => onValueChange(event.target.value)}
+      />
+    );
+  const { data, isError } = models;
+  const ids = (data?.items ?? [])
+    .filter(({ type }) => type === 'language')
+    .map(({ id }) => id);
+  // A saved model stays visible when the provider no longer lists it.
+  if (value && !ids.includes(value)) ids.unshift(value);
+  const loading = !!connection && !data && !isError;
+  const missing = !!connection && (isError || data?.read === false);
+  return (
+    <>
+      <ChoiceField
+        label="Model"
+        placeholder={loading ? 'Loading models…' : 'Choose a model'}
+        value={value}
+        disabled={disabled || !ids.length}
+        options={ids.map((id) => ({ value: id, label: id }))}
+        onValueChange={(id) => id && onValueChange(id)}
+      />
+      {missing && (
+        <>
+          <p role="status">Models are unavailable</p>
+          <Button disabled={disabled} onClick={retry}>
+            Retry
+          </Button>
+        </>
+      )}
+    </>
+  );
+}
+
 export function ProfileEditor({
   profile,
-  endpoints,
-  binding,
-  extended,
+  connections,
   disabled,
   primary,
   change,
@@ -43,39 +135,43 @@ export function ProfileEditor({
   sessionId,
 }: EditProps & {
   profile?: Profile | undefined;
-  endpoints: Endpoint[];
-  binding?: AiSubscriptionState['binding'] | undefined;
-  extended?: boolean;
+  connections: Connection[];
   cache: QueryClient;
   sessionId: number;
 }) {
   const rev = profile?.current;
-  const [thinking, setThinking] = useState(
-    () =>
-      (rev &&
-        'thinking' in rev.settings &&
-        rev.settings.thinking === 'adaptive') ||
-      false,
+  const saved = rev && !('dimension' in rev.settings) ? rev.settings : {};
+  const [base, rebase] = useBase(rev?.id);
+  const [name, setName] = useState(rev?.name ?? '');
+  const [provider, setProvider] = useState(
+    rev && 'connectionId' in rev.target ? rev.target.connectionId : '',
   );
-  const [kind, setKind] = useState<'language' | 'embedding'>(
-    profile?.kind ?? 'language',
-  );
-  const [target, setTarget] = useState<'local' | 'remote' | 'subscription'>(
-    rev?.target.kind ?? 'remote',
-  );
-  const subscription = kind === 'language' && target === 'subscription';
+  const [model, setModel] = useState(rev?.model ?? '');
+  const [limit, setLimit] = useState(String(saved.maxOutputTokens ?? ''));
+  const [effort, setEffort] = useState<string>(saved.effort ?? 'default');
+  const [thinking, setThinking] = useState(saved.thinking === 'adaptive');
   const [error, setError] = useState('');
   const [history, setHistory] = useState(false);
   const [before, setBefore] = useState<number>();
+  const connection = connections.find(({ id }) => id === provider);
+  const subscription = connection?.endpointId === null;
+  const models = useQuery(
+    {
+      queryKey: ['ai', sessionId, 'models', provider],
+      enabled: !disabled && !!connection,
+      retry: false,
+      refetchInterval: 5000,
+      queryFn: ({ signal }) => readModels(client, provider, signal),
+    },
+    cache,
+  );
   const historyQuery = useQuery(
     {
       queryKey: ['ai', sessionId, 'revisions', profile?.id, before],
       enabled: history && !!profile,
       retry: false,
       queryFn: ({ signal }) =>
-        (extended
-          ? client.listAiExtendedProfileRevisions
-          : client.listAiProfileRevisions)({
+        client.listAiProfileRevisions({
           params: { id: profile!.id },
           query: {
             limit: '10',
@@ -88,68 +184,47 @@ export function ProfileEditor({
   );
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const value = (key: string) => String(fields.get(key) ?? '');
     const parsed = createProfileBody.safeParse({
-      name: value('name'),
-      model: subscription ? binding?.model : value('model'),
-      kind,
-      target: subscription
-        ? {
-            kind: 'subscription',
-            connectionId: 'claude-team',
-            bindingRevision: binding?.revision,
-          }
-        : target === 'local' && kind === 'embedding'
-          ? {
-              kind: 'local',
-              runtime: 'node-llama-cpp',
-              fileName: value('file'),
-              checksum: value('checksum'),
-            }
-          : {
-              kind: 'remote',
-              endpointId: value('endpoint'),
-              ...(kind === 'embedding' &&
-                value('pin') && { pinnedModelVersion: value('pin') }),
-            },
-      settings:
-        kind === 'language'
-          ? {
-              ...(value('max') && { maxOutputTokens: Number(value('max')) }),
-              ...(value('effort') &&
-                value('effort') !== 'default' && { effort: value('effort') }),
-              ...(value('thinking') && { thinking: 'adaptive' }),
-            }
-          : {
-              dimension: Number(value('dimension')),
-              unitRecipeId: value('unit'),
-              topicRecipeId: value('topic'),
-            },
+      name,
+      model,
+      kind: 'language',
+      target: { kind: 'remote', connectionId: provider },
+      settings: subscription
+        ? {}
+        : {
+            ...(limit && { maxOutputTokens: Number(limit) }),
+            ...(effort !== 'default' && { effort }),
+            ...(thinking && { thinking: 'adaptive' }),
+          },
     });
-    if (!parsed.success) {
+    if (!parsed.success || !connection) {
       setError('Check the model, target, and settings.');
       return;
     }
     setError('');
     const body = parsed.data;
-    void change((embeddingConfirmation) =>
-      profile
+    void change(async () => {
+      if (!connection.capabilities.listsModels) {
+        const { items } = await readModels(client, connection.id);
+        const typed = items.map(({ id }) => id);
+        if (!typed.includes(body.model))
+          await client.changeAiConnection({
+            params: { id: connection.id },
+            body: {
+              action: 'edit-typed-models',
+              expectedVersion: connection.version,
+              models: [...typed, body.model],
+            },
+          });
+      }
+      return profile
         ? client.updateAiProfile({
             params: { id: profile.id },
-            body: {
-              ...body,
-              expectedRevisionId: profile.current.id,
-              ...(embeddingConfirmation && { embeddingConfirmation }),
-            },
+            body: { ...body, expectedRevisionId: base! },
           })
-        : client.createAiProfile({ body }),
-    );
+        : client.createAiProfile({ body });
+    }).then(rebase);
   }
-  const initialLanguage =
-    rev && !('dimension' in rev.settings) ? rev.settings : undefined;
-  const initialEmbedding =
-    rev && 'dimension' in rev.settings ? rev.settings : undefined;
   return (
     <>
       <form onSubmit={submit} aria-label="Profile editor">
@@ -157,120 +232,62 @@ export function ProfileEditor({
           <legend>{profile ? 'Edit profile' : 'New profile'}</legend>
           <TextField
             label="Name"
-            name="name"
             required
-            defaultValue={rev?.name}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
           />
           <ChoiceField
-            label="Kind"
-            value={kind}
-            disabled={disabled || !!profile}
-            options={[
-              { value: 'language', label: 'Language' },
-              { value: 'embedding', label: 'Embedding' },
-            ]}
-            onValueChange={(value) => {
-              setKind(value as typeof kind);
-              setTarget('remote');
+            label="Provider"
+            placeholder="Select provider"
+            value={provider}
+            disabled={disabled}
+            options={connections
+              .filter(({ state }) => state === 'active')
+              .map((item) => ({ value: item.id, label: providerName(item)! }))}
+            onValueChange={(id) => {
+              if (!id || id === provider) return;
+              setProvider(id);
+              setModel('');
             }}
+          />
+          <ModelField
+            key={provider}
+            connection={connection}
+            value={model}
+            onValueChange={setModel}
+            models={models}
+            disabled={disabled}
+            retry={() =>
+              void change(() =>
+                client.changeAiConnection({
+                  params: { id: provider },
+                  body: {
+                    action: 'recheck',
+                    expectedVersion: connection!.version,
+                  },
+                }),
+              )
+            }
           />
           {subscription ? (
             <p>
-              Exact model: {binding?.model ?? rev?.model}. Select the checked
-              seat in Claude Team settings.
+              This subscription model's limits are not verified. Long checks may
+              wait for a model that accepts more input.
             </p>
           ) : (
-            <TextField
-              label="Model"
-              name="model"
-              required
-              placeholder="Choose a model"
-              defaultValue={
-                rev && labelModel(rev.model) !== 'Choose a model'
-                  ? rev.model
-                  : ''
-              }
-            />
-          )}
-          {(kind === 'embedding' || !!binding || target === 'subscription') && (
-            <ChoiceField
-              label="Target"
-              value={target}
-              disabled={disabled}
-              options={[
-                { value: 'remote', label: 'Endpoint' },
-                ...(kind === 'embedding'
-                  ? [{ value: 'local', label: 'Local runtime' }]
-                  : [{ value: 'subscription', label: 'Claude Team' }]),
-              ]}
-              onValueChange={(value) => setTarget(value as typeof target)}
-            />
-          )}
-          {subscription ? null : kind === 'language' || target === 'remote' ? (
-            <>
-              <ChoiceField
-                label="Endpoint"
-                name="endpoint"
-                placeholder="Select endpoint"
-                required
-                disabled={disabled}
-                defaultValue={
-                  rev?.target.kind === 'remote' ? rev.target.endpointId : ''
-                }
-                options={endpoints
-                  .filter(
-                    (e) =>
-                      kind === 'language' || e.protocol === 'openai-compatible',
-                  )
-                  .map((e) => ({ value: e.id, label: e.name }))}
-              />
-              {kind === 'embedding' && (
-                <TextField
-                  label="Pinned model version"
-                  name="pin"
-                  defaultValue={
-                    rev?.target.kind === 'remote'
-                      ? rev.target.pinnedModelVersion
-                      : ''
-                  }
-                />
-              )}
-            </>
-          ) : (
-            <>
-              <p>Runtime: node-llama-cpp</p>
-              <TextField
-                label="Model filename"
-                name="file"
-                required
-                defaultValue={
-                  rev?.target.kind === 'local' ? rev.target.fileName : ''
-                }
-              />
-              <TextField
-                label="Checksum"
-                name="checksum"
-                required
-                defaultValue={
-                  rev?.target.kind === 'local' ? rev.target.checksum : ''
-                }
-              />
-            </>
-          )}
-          {kind === 'language' ? (
             <>
               <TextField
                 label="Output limit"
-                name="max"
                 type="number"
                 min={1}
-                defaultValue={initialLanguage?.maxOutputTokens}
+                value={limit}
+                onChange={(event) => setLimit(event.target.value)}
               />
               <ChoiceField
                 label="Effort"
-                name="effort"
                 disabled={disabled}
-                defaultValue={initialLanguage?.effort ?? 'default'}
+                value={effort}
+                onValueChange={(value) => value && setEffort(value)}
                 options={[
                   { value: 'default', label: 'Provider default' },
                   ...['low', 'medium', 'high', 'xhigh', 'max'].map((value) => ({
@@ -281,33 +298,9 @@ export function ProfileEditor({
               />
               <CheckField
                 label="Adaptive thinking"
-                name="thinking"
                 checked={thinking}
                 onCheckedChange={setThinking}
                 disabled={disabled}
-              />
-            </>
-          ) : (
-            <>
-              <TextField
-                label="Dimension"
-                name="dimension"
-                required
-                type="number"
-                min={1}
-                defaultValue={initialEmbedding?.dimension}
-              />
-              <TextField
-                label="Unit recipe"
-                name="unit"
-                required
-                defaultValue={initialEmbedding?.unitRecipeId}
-              />
-              <TextField
-                label="Topic recipe"
-                name="topic"
-                required
-                defaultValue={initialEmbedding?.topicRecipeId}
               />
             </>
           )}
@@ -340,14 +333,8 @@ export function ProfileEditor({
             {historyQuery.data?.items.map((revision) => (
               <li key={revision.id}>
                 Revision {revision.revisionNumber}: {revision.name} ·{' '}
-                {labelModel(revision.model)}
-                <div>
-                  {revision.target.kind === 'remote'
-                    ? revision.target.baseAddress
-                    : revision.target.kind === 'local'
-                      ? revision.target.fileName
-                      : 'Claude Team'}
-                </div>
+                {revision.model}
+                <div>{providerName(connectionOf(revision, connections))}</div>
                 <div>
                   {Object.entries(revision.settings)
                     .map(([key, value]) => key + ': ' + value)
@@ -381,6 +368,7 @@ export function EndpointEditor({
   endpoint?: Endpoint | undefined;
   credentials: Credential[];
 }) {
+  const [base, rebase] = useBase(endpoint?.version);
   const [protocol, setProtocol] = useState<Endpoint['protocol']>(
     endpoint?.protocol ?? 'anthropic-messages',
   );
@@ -415,18 +403,17 @@ export function EndpointEditor({
       allowInsecureLoopback: http && acknowledged,
     };
     setTest(undefined);
-    void change((embeddingConfirmation) =>
+    void change(() =>
       endpoint
         ? client.updateAiEndpoint({
             params: { id: endpoint.id },
             body: {
               ...body,
-              expectedVersion: endpoint.version,
-              ...(embeddingConfirmation && { embeddingConfirmation }),
+              expectedVersion: base!,
             },
           })
         : client.createAiEndpoint({ body }),
-    );
+    ).then(rebase);
   }
   return (
     <>

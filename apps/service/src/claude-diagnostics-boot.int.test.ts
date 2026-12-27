@@ -8,10 +8,12 @@ import { createClient } from '@accomplice/sdk';
 import { expect, onTestFailed, test } from 'vitest';
 import type { ConversationFixture } from './database-protocol.js';
 import {
-  configureTeam,
-  postTeamMessage,
-  seedTeamSource,
-} from './claude-team.test-support.js';
+  connectionById,
+  postMessage,
+  seedSource,
+  setUpSummary,
+} from './claude-service.test-support.js';
+import { configureAi } from './ai-setup.test-support.js';
 import { freePort } from './network.test-support.js';
 import { waitFor } from './wait-for.test-support.js';
 
@@ -36,7 +38,7 @@ test('emitted boot logs an injected checked-runtime rejection to its own private
   ];
   await mkdir(home, { mode: 0o700 });
   await mkdir(data, { mode: 0o700 });
-  seedTeamSource(filename, { offline: true });
+  seedSource(filename, { offline: true });
 
   const child = fork(
     new URL('./claude-diagnostics-boot.test-support.mjs', import.meta.url),
@@ -133,12 +135,12 @@ test('emitted boot logs an injected checked-runtime rejection to its own private
         fetch(input, { ...init, signal: AbortSignal.timeout(6000) }),
     });
     const server = { client, conversation };
-    const { ready, scope } = await configureTeam(server);
-    await postTeamMessage(server, 1, 'CPLAN', 'invented-prompt-secret');
-    await client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: ready.version },
-    });
-    // Enabling Team seeds the summary asynchronously. Wait for the real job
+    const { connection } = await setUpSummary(client, (id) =>
+      request({ cutOff: id }),
+    );
+    await postMessage(server, 1, 'CPLAN', 'invented-prompt-secret');
+    await configureAi(client, { enabled: true });
+    // Turning AI on seeds the summary asynchronously. Wait for the real job
     // before advancing its clock past the normal generated-work debounce.
     const { due } = await waitFor(
       () =>
@@ -157,7 +159,7 @@ test('emitted boot logs an injected checked-runtime rejection to its own private
     const settled = await waitFor(
       () =>
         read(`
-          SELECT c.status, c.handoff, u.outcome, u.provider_error_code,
+          SELECT c.status, c.handoff, u.outcome, u.failure_class,
             r.state AS retry, r.reason AS blocker
           FROM ai_subscription_calls c JOIN ai_usage u ON u.id = c.id
           JOIN ai_check_retry r ON r.input = c.input
@@ -170,22 +172,21 @@ test('emitted boot logs an injected checked-runtime rejection to its own private
       },
     );
     expect(settled).toEqual({
-      status: 'settled',
-      handoff: 'indeterminate',
-      outcome: 'indeterminate',
-      provider_error_code: 'claude-team-identity-or-billing',
+      status: 'held',
+      handoff: 'confirmed',
+      outcome: 'failed',
+      failure_class: 'network',
       retry: 'waiting',
-      blocker: 'team-review',
+      blocker: 'send-unknown',
     });
-    // The call is accounted for, but only the owner can reopen Team.
-    expect(await client.getAiSubscription({})).toMatchObject({
-      status: 'paused',
-      pause: { reason: 'ambiguous', independentReview: true },
-      enabled: [],
+    // The call is accounted for, but only the owner can let it be sent again.
+    expect(await connectionById(client, connection.id)).toMatchObject({
+      reason: 'review-required',
+      review: { ready: false },
     });
     expect(await conversation<number>()).toBe(1);
     const expected = {
-      event: 'claude-team-runtime-rejection',
+      event: 'claude-runtime-rejection',
       reasonCode: 'assistant-error',
       stage: 'assistant',
       handoffObserved: true,

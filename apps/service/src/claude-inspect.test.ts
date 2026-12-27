@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -14,7 +15,8 @@ import { join } from 'node:path';
 import { tmpdir, userInfo } from 'node:os';
 import { promisify } from 'node:util';
 import { afterEach, expect, test, vi } from 'vitest';
-import { claudeCandidate, claudeRuntime } from '@accomplice/ai';
+import { claudeRuntime } from '@accomplice/ai';
+import { ClaudeFolders } from './claude-folders.js';
 import { installedClaude } from './claude-runtime.js';
 import {
   initRejectionCodes,
@@ -33,6 +35,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+const model = 'claude-haiku-5-5';
+const other = 'claude-sonnet-5-6';
+const live = () => new AbortController().signal;
+const incompatible = (reason: string) => ({ kind: 'incompatible', reason });
 const guard = { name: 'cc-plugin-sec-default', path: 'builtin' };
 const checkedGuard = { ...guard, source: 'cc-plugin-sec-default@builtin' };
 
@@ -69,7 +75,7 @@ function fixture({
     {
       type: 'system',
       subtype: 'init',
-      model: claudeCandidate,
+      model,
       claude_code_version: claudeRuntime.code,
       apiKeySource: 'oauth',
       tools: [],
@@ -79,7 +85,7 @@ function fixture({
     ...[1, 2].flatMap(() => [
       {
         type: 'stream_event',
-        event: { type: 'message_start', message: { model: claudeCandidate } },
+        event: { type: 'message_start', message: { model } },
       },
       {
         type: 'stream_event',
@@ -103,7 +109,9 @@ function fixture({
   const reads: Promise<unknown>[] = [];
   const current = vi.fn<(model: string) => Promise<void>>(async () => {});
   const supportedModels = vi.fn(async () => [
-    { value: 'haiku', resolvedModel: claudeCandidate },
+    { value: 'haiku', resolvedModel: model },
+    { value: model },
+    { value: other },
   ]);
   const status = {
     plugins: [checkedGuard],
@@ -119,7 +127,7 @@ function fixture({
       const run = options.spawnClaudeCodeProcess as (params: object) => unknown;
       const child = run({
         command: options.pathToClaudeCodeExecutable,
-        args: ['--model', claudeCandidate],
+        args: ['--model', model],
         env: { USER: 'fake-sdk-user', ANTHROPIC_API_KEY: 'fixture-sdk-key' },
       });
       const ready = childReady?.(child);
@@ -166,6 +174,7 @@ function fixture({
     async isolated() {
       return true;
     },
+    signOut: vi.fn(async () => {}),
     account: vi.fn(async () => auth),
     sdk: vi.fn(async () => ({ version: claudeRuntime.sdk as string, query })),
     spawn,
@@ -189,6 +198,13 @@ function fixture({
   };
 }
 
+/** A data directory with one private sign-in, named `usual`. */
+async function signedInFolder() {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'claude-fixture-')));
+  await new ClaudeFolders(temp).create('usual');
+  return temp;
+}
+
 function fixtureExit(child: ChildProcess) {
   return new Promise<{
     code: number | null;
@@ -210,7 +226,7 @@ function fixtureExit(child: ChildProcess) {
 test('installed auth-status and SDK children use the OS username without caller overrides', async () => {
   const username = userInfo().username;
   const wrongUser = username + '-fixture';
-  const temp = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
+  const temp = await signedInFolder();
   const home = join(temp, 'home');
   const versions = join(home, '.local', 'share', 'claude', 'versions');
   const executable = join(versions, '2.1.328');
@@ -266,11 +282,17 @@ test('installed auth-status and SDK children use the OS username without caller 
       sdk: f.boundary.sdk,
     };
     vi.mocked(userInfo).mockClear();
-    const check = await installedClaude(home, temp, boundary).inspect();
+    const check = await installedClaude(home, temp, boundary).inspect(
+      'usual',
+      live(),
+    );
     await f.settlePrompts();
     expect(check).toMatchObject({
-      label: 'sample@example.test · Sample team',
-      models: [claudeCandidate],
+      kind: 'matching',
+      value: {
+        label: 'sample@example.test · Sample team',
+        models: [model, other],
+      },
     });
     expect(userInfo).toHaveBeenCalledOnce();
     expect(await sdkExit).toEqual({ code: 0, signal: null });
@@ -295,12 +317,12 @@ test.each([
   'fails closed when the OS username lookup %s',
   async (_, result) => {
     const f = fixture();
-    const temp = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
+    const temp = await signedInFolder();
     let workDirs: string[] = [];
     vi.stubEnv('USER', 'parent-user');
     vi.stubEnv('LOGNAME', 'parent-user');
     vi.mocked(userInfo).mockImplementationOnce(() => {
-      workDirs = readdirSync(temp);
+      workDirs = readdirSync(temp).sort();
       if (result instanceof Error) throw result;
       return result as ReturnType<typeof userInfo>;
     });
@@ -309,19 +331,23 @@ test.each([
         '/nonexistent-fixture-home',
         temp,
         f.boundary,
-      ).inspect();
+      ).inspect('usual', live());
       await f.settlePrompts();
-      expect(check).toBeNull();
+      expect(check).toEqual({ kind: 'unavailable' });
       expect(userInfo).toHaveBeenCalledOnce();
-      expect(workDirs).toEqual([expect.stringMatching(/^accomplice-claude-/)]);
+      expect(workDirs).toEqual([
+        expect.stringMatching(/^accomplice-claude-/),
+        'claude-sign-ins',
+      ]);
       expect(f.version).not.toHaveBeenCalled();
       expect(f.boundary.account).not.toHaveBeenCalled();
       expect(f.boundary.sdk).not.toHaveBeenCalled();
       expect(f.spawn).not.toHaveBeenCalled();
       expect(f.prompts).not.toHaveBeenCalled();
-      await vi.waitFor(async () => expect(await readdir(temp)).toEqual([]), {
-        timeout: 5000,
-      });
+      await vi.waitFor(
+        async () => expect(await readdir(temp)).toEqual(['claude-sign-ins']),
+        { timeout: 5000 },
+      );
     } finally {
       await rm(temp, { recursive: true, force: true });
     }
@@ -334,8 +360,10 @@ test.each([
   ['absent plan', {}, true],
   ['null plan', { subscriptionType: null }, true],
   ['unrelated plan', { subscriptionType: 'Pro' }, false],
-  ['plan substring', { subscriptionType: 'Claude Team Plus' }, false],
-  ['padded plan', { subscriptionType: ' Claude Team ' }, false],
+  ['longer plan name', { subscriptionType: 'Claude Team Plus' }, true],
+  ['padded plan', { subscriptionType: ' Claude Team ' }, true],
+  ['padded other plan', { subscriptionType: ' Claude Max ' }, false],
+  ['no plan', { subscriptionType: 'Claude API' }, false],
   [
     'wrong seat',
     { subscriptionType: 'Team', email: 'other@example.test' },
@@ -355,24 +383,182 @@ test.each([
 ] as const)('checks SDK account evidence: %s', async (_, sdk, accepted) => {
   const f = fixture();
   Object.assign(f.account, sdk);
-  const temp = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
+  const temp = await signedInFolder();
   try {
     const check = await installedClaude(
       '/nonexistent-fixture-home',
       temp,
       f.boundary,
-    ).inspect();
+    ).inspect('usual', live());
     await f.settlePrompts();
     expect(f.query).toHaveBeenCalledOnce();
     if (accepted) {
-      expect(check).toMatchObject({ models: [claudeCandidate] });
-      expect(f.current).toHaveBeenCalledExactlyOnceWith(claudeCandidate);
+      expect(check).toMatchObject({
+        kind: 'matching',
+        value: { models: [model, other] },
+      });
     } else {
-      expect(check).toBeNull();
+      expect(check).toEqual({
+        kind: 'incompatible',
+        reason: 'account-unverified',
+      });
       expect(f.supportedModels).not.toHaveBeenCalled();
-      expect(f.current).not.toHaveBeenCalled();
     }
+    // Looking at an account never selects a model.
+    expect(f.current).not.toHaveBeenCalled();
     expect(f.prompts).not.toHaveBeenCalled();
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+const bare: Record<string, unknown> = { plugins: [] };
+test.each([
+  ['Pro', { subscriptionType: 'pro' }, 'Claude Pro', bare, true],
+  ['Max', { subscriptionType: 'max' }, 'Claude Max 20x', bare, true],
+  ['Max with the guard', { subscriptionType: 'max' }, 'Claude Max', {}, true],
+  ['Enterprise', { subscriptionType: 'enterprise' }, null, bare, true],
+  ['Team', {}, 'Claude Team', {}, true],
+  ['Team with its own name', {}, 'Claude Team Premium', {}, true],
+  [
+    'Pro with free text',
+    { subscriptionType: 'pro' },
+    'Claude 2.0+',
+    bare,
+    true,
+  ],
+  ['Pro without a prefix', { subscriptionType: 'pro' }, 'Pro', bare, true],
+  ['no subscription in the session', {}, 'Claude API', {}, false],
+  ['a free session', { subscriptionType: 'pro' }, 'Claude Free', bare, false],
+  ['another plan without a prefix', {}, 'enterprise', {}, false],
+  ['free', { subscriptionType: null }, 'Claude API', bare, false],
+  ['missing', { subscriptionType: undefined }, null, bare, false],
+  ['unknown', { subscriptionType: 'trial' }, null, bare, false],
+  ['conflicting', { subscriptionType: 'pro' }, 'Claude Max', bare, false],
+  [
+    'fallback key',
+    { subscriptionType: 'max', apiKeySource: 'ANTHROPIC_API_KEY' },
+    null,
+    bare,
+    false,
+  ],
+  ['Team without the guard', {}, null, bare, 'isolation'],
+  [
+    'Pro without plugin evidence',
+    { subscriptionType: 'pro' },
+    null,
+    { plugins: undefined },
+    'isolation',
+  ],
+  [
+    'Pro with another plugin',
+    { subscriptionType: 'pro' },
+    null,
+    { plugins: [{ ...checkedGuard, name: 'other' }] },
+    'isolation',
+  ],
+] as const)(
+  'accepts only a paid plan with known plugins: %s',
+  async (_, cli, sdkPlan, plugins, accepted) => {
+    const f = fixture();
+    Object.assign(f.auth, { apiKeySource: undefined }, cli);
+    f.account.subscriptionType = sdkPlan;
+    Object.assign(f.status, plugins);
+    const temp = await signedInFolder();
+    try {
+      const runtime = installedClaude(temp, temp, f.boundary);
+      const seen = await runtime.inspect('usual', live());
+      if (accepted === true) expect(seen.kind).toBe('matching');
+      else
+        expect(seen).toEqual(
+          incompatible(
+            accepted === 'isolation'
+              ? 'isolation-unverified'
+              : 'account-unverified',
+          ),
+        );
+      await f.settlePrompts();
+      expect(f.prompts).not.toHaveBeenCalled();
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each([
+  ['Pro without a plugin', 'pro', [], [], true],
+  ['Pro whose guard is missing later', 'pro', [checkedGuard], [], false],
+  ['Pro whose guard appears later', 'pro', [], [guard], false],
+  ['Pro without evidence later', 'pro', [], undefined, false],
+] as const)(
+  'a send checks the plugins again as it starts: %s',
+  async (_, plan, before, started, accepted) => {
+    const f = fixture();
+    f.auth.subscriptionType = plan;
+    Object.assign(f.status, { plugins: before });
+    Object.assign(f.frames[0]!, { plugins: started });
+    const reply = await submitFrames(f);
+    expect(reply.kind).toBe(accepted ? 'complete' : 'identity-or-billing');
+  },
+);
+
+test('an account is the same however its email is written', async () => {
+  const f = fixture();
+  const temp = await signedInFolder();
+  try {
+    const runtime = installedClaude(temp, temp, f.boundary);
+    const before = await runtime.inspect('usual', live());
+    f.auth.email = 'Sample@Example.test';
+    const after = await runtime.inspect('usual', live());
+    if (before.kind !== 'matching' || after.kind !== 'matching')
+      throw new Error('Expected an account');
+    expect(after.value.identity).toBe(before.value.identity);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('a missing or unsafe folder is signed out and starts nothing', async () => {
+  const f = fixture();
+  const temp = await signedInFolder();
+  try {
+    const runtime = installedClaude(temp, temp, f.boundary);
+    const signedOut = incompatible('sign-in-required');
+    const expected = { identity: 'any', model, limit: 4096 };
+    await chmod(join(temp, 'claude-sign-ins', 'usual', 'config'), 0o755);
+    for (const login of ['usual', 'missing', '../usual']) {
+      expect(await runtime.inspect(login, live())).toEqual(signedOut);
+      expect(await runtime.prepare(login, expected, live())).toEqual(signedOut);
+    }
+    expect(f.version).not.toHaveBeenCalled();
+    expect(f.query).not.toHaveBeenCalled();
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('Claude Code that reports no sign-in with an exit code is signed out', async () => {
+  const f = fixture();
+  const temp = await signedInFolder();
+  const versions = join(temp, '.local', 'share', 'claude', 'versions');
+  try {
+    await mkdir(versions, { recursive: true });
+    const executable = join(versions, '2.1.328');
+    await copyFile(
+      new URL('./claude-login.test-fixture.sh', import.meta.url),
+      executable,
+    );
+    await chmod(executable, 0o700);
+    const { isolated, sdk } = f.boundary;
+    const runtime = installedClaude(temp, temp, {
+      ...installedBoundary,
+      isolated,
+      sdk,
+    });
+    expect(await runtime.inspect('usual', live())).toEqual(
+      incompatible('sign-in-required'),
+    );
+    expect(sdk).not.toHaveBeenCalled();
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
@@ -380,36 +566,28 @@ test.each([
 
 test('installed adapter attests without a prompt and submits on exactly the checked session', async () => {
   const f = fixture();
-  const temp = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
+  const temp = await signedInFolder();
   try {
     const installed = installedClaude(
       '/nonexistent-fixture-home',
       temp,
       f.boundary,
     );
-    const check = await installed.inspect();
-    expect(check).toMatchObject({
-      isolation: true,
-      sameContext: true,
-      models: [claudeCandidate],
-    });
+    const check = await installed.inspect('usual', live());
+    if (check.kind !== 'matching') throw new Error('Expected an account');
     await f.settlePrompts();
     expect(f.prompts).not.toHaveBeenCalled();
-    const seat = await installed.prepare(
-      {
-        ...claudeRuntime,
-        identity: check!.identity,
-        label: check!.label,
-        plan: 'team',
-        revision: 1,
-        model: claudeCandidate,
-      },
-      new AbortController().signal,
-      'grouping-split',
-      16_384,
+    const { identity } = check.value;
+    const opened = await installed.prepare(
+      'usual',
+      { identity, model, limit: 16_384 },
+      live(),
     );
+    if (opened.kind !== 'matching') throw new Error('Expected a session');
+    const seat = opened.value;
+    expect(seat.account).toEqual(check.value);
     expect(f.query).toHaveBeenCalledTimes(2);
-    expect(f.current).toHaveBeenLastCalledWith(claudeCandidate);
+    expect(f.current).toHaveBeenLastCalledWith(model);
     expect(f.prompts).not.toHaveBeenCalled();
     const { options } = f.query.mock.calls[1]![0];
     expect(options).toMatchObject({
@@ -446,6 +624,7 @@ test('installed adapter attests without a prompt and submits on exactly the chec
     expect(launch.cwd).toContain(temp + '/accomplice-claude-');
     expect(launch.env).toMatchObject({
       HOME: '/nonexistent-fixture-home',
+      CLAUDE_CONFIG_DIR: join(temp, 'claude-sign-ins', 'usual', 'config'),
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: '16384',
     });
     for (const forbidden of [
@@ -458,71 +637,94 @@ test('installed adapter attests without a prompt and submits on exactly the chec
     const input = {
       prompt: 'Synthetic input',
       completionLimit: 16_384,
-      recipe: 'grouping-split',
-    } as const;
-    expect(await seat!.countInput(input)).toBeGreaterThan(
-      Buffer.byteLength(input.prompt),
-    );
+    };
     const signal = new AbortController().signal;
-    expect(await seat!.submit(input, signal)).toEqual({
+    expect(await seat.submit(input, signal)).toEqual({
       kind: 'complete',
       text: '{"summary":"Synthetic"}',
       continuation: true,
       listPriceEligible: true,
       tokens: { input: 8, output: 10, cacheRead: null, cacheWrite: 0 },
     });
-    expect(await seat!.submit(input, signal)).toEqual({ kind: 'pre-send' });
+    expect(await seat.submit(input, signal)).toEqual({ kind: 'pre-send' });
     expect(f.prompts).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         message: { role: 'user', content: 'Synthetic input' },
       }),
     );
-    seat!.close();
+    seat.close();
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
 });
 
 test.each([
-  'CLI version',
-  'CLI plan',
-  'SDK version',
-  'SDK account',
-  'workspace',
-  'model selection',
+  ['CLI version', incompatible('version-unsupported')],
+  ['signed out', incompatible('sign-in-required')],
+  ['CLI plan', incompatible('account-unverified')],
+  ['SDK version', incompatible('version-unsupported')],
+  ['SDK account', incompatible('account-unverified')],
+  ['workspace', incompatible('account-unverified')],
+  ['another account', incompatible('account-changed')],
+  ['missing model', { kind: 'model-unavailable' }],
+  ['model selection', { kind: 'unavailable' }],
 ] as const)(
   'installed adapter rejects %s disagreement before yielding a prompt',
-  async (which) => {
+  async (which, outcome) => {
     const f = fixture();
-    if (which === 'CLI version')
-      f.version.mockResolvedValueOnce('wrong version');
-    if (which === 'CLI plan') f.auth.subscriptionType = 'Claude Team';
-    if (which === 'SDK version')
-      f.boundary.sdk.mockResolvedValueOnce({
-        version: '0.0.0',
-        query: f.query,
-      });
-    if (which === 'SDK account') f.account.apiKeySource = 'user';
-    if (which === 'workspace') f.auth.orgName = 'Different team';
-    if (which === 'model selection')
-      f.current.mockRejectedValueOnce(new Error('Not acknowledged'));
-    const temp = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
+    const temp = await signedInFolder();
     try {
+      const runtime = installedClaude(temp, temp, f.boundary);
+      const seen = await runtime.inspect('usual', live());
+      if (seen.kind !== 'matching') throw new Error('Expected an account');
+      f.boundary.sdk.mockClear();
+      if (which === 'CLI version')
+        f.version.mockResolvedValueOnce('wrong version');
+      if (which === 'signed out') f.auth.loggedIn = false;
+      if (which === 'CLI plan') f.auth.subscriptionType = 'Claude Team';
+      if (which === 'SDK version')
+        f.boundary.sdk.mockResolvedValueOnce({
+          version: '0.0.0',
+          query: f.query,
+        });
+      if (which === 'SDK account') f.account.apiKeySource = 'user';
+      if (which === 'workspace') f.auth.orgName = 'Different team';
+      if (which === 'another account') f.auth.orgId = 'other-fixture-id';
+      if (which === 'missing model')
+        f.supportedModels.mockResolvedValueOnce([{ value: other }]);
+      if (which === 'model selection')
+        f.current.mockRejectedValueOnce(new Error('Not acknowledged'));
       expect(
-        await installedClaude(
-          '/nonexistent-fixture-home',
-          temp,
-          f.boundary,
-        ).inspect(),
-      ).toBeNull();
+        await runtime.prepare(
+          'usual',
+          { identity: seen.value.identity, model, limit: 4096 },
+          live(),
+        ),
+      ).toMatchObject(outcome);
       await f.settlePrompts();
-      if (which === 'CLI plan') expect(f.boundary.sdk).not.toHaveBeenCalled();
+      if (which === 'CLI plan' || which === 'signed out')
+        expect(f.boundary.sdk).not.toHaveBeenCalled();
       expect(f.prompts).not.toHaveBeenCalled();
     } finally {
       await rm(temp, { recursive: true, force: true });
     }
   },
 );
+
+/** The session that a real call opens after its account was checked. */
+async function openSeat(f: ReturnType<typeof fixture>, temp: string) {
+  const runtime = installedClaude(temp, temp, f.boundary);
+  const check = await runtime.inspect('usual', live());
+  if (check.kind !== 'matching') throw new Error('Expected an account');
+  const { identity } = check.value;
+  const opened = await runtime.prepare(
+    'usual',
+    { identity, model, limit: 4096 },
+    live(),
+  );
+  if (opened.kind !== 'matching') throw new Error('Expected a session');
+  return opened.value;
+}
 
 test('abort does not prove that activity behind a confirmed handoff stopped', async () => {
   const upstream = Promise.withResolvers<void>();
@@ -533,31 +735,12 @@ test('abort does not prove that activity behind a confirmed handoff stopped', as
       lateRequest();
     },
   });
-  const temp = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
+  const temp = await signedInFolder();
   try {
-    const runtime = installedClaude(
-      '/nonexistent-fixture-home',
-      temp,
-      f.boundary,
-    );
-    const check = (await runtime.inspect())!;
-    const binding = {
-      ...claudeRuntime,
-      identity: check.identity,
-      label: check.label,
-      plan: 'team',
-      revision: 1,
-      model: claudeCandidate,
-    } as const;
-    const seat = (await runtime.prepare(
-      binding,
-      new AbortController().signal,
-      'summary',
-      4096,
-    ))!;
+    const seat = await openSeat(f, temp);
     const permit = new AbortController();
     const result = seat.submit(
-      { prompt: 'Synthetic input', recipe: 'summary', completionLimit: 4096 },
+      { prompt: 'Synthetic input', completionLimit: 4096 },
       permit.signal,
     );
     await vi.waitFor(() => expect(f.prompts).toHaveBeenCalledOnce());
@@ -583,28 +766,13 @@ const rejectedBlock = {
 const badUsage = { 'invented-model': {} };
 
 async function submitFrames(f: ReturnType<typeof fixture>) {
-  const temp = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
-  const signal = new AbortController().signal;
+  const temp = await signedInFolder();
   try {
-    const runtime = installedClaude(temp, temp, f.boundary);
-    const check = (await runtime.inspect())!;
-    const seat = (await runtime.prepare(
-      {
-        ...claudeRuntime,
-        identity: check.identity,
-        label: check.label,
-        plan: 'team',
-        revision: 1,
-        model: claudeCandidate,
-      },
-      signal,
-      'summary',
-      4096,
-    ))!;
+    const seat = await openSeat(f, temp);
     try {
       return await seat.submit(
-        { prompt: 'Invented prompt', recipe: 'summary', completionLimit: 4096 },
-        signal,
+        { prompt: 'Invented prompt', completionLimit: 4096 },
+        live(),
       );
     } finally {
       seat.close();
@@ -696,7 +864,7 @@ test.each([
       init,
       {
         type: 'assistant',
-        message: { model: claudeCandidate, content: [{ type: 'tool_use' }] },
+        message: { model, content: [{ type: 'tool_use' }] },
       },
     ],
   ],
@@ -903,15 +1071,15 @@ test.each([
   const f = fixture();
   if ('skills' in change) f.skills.push('other');
   else Object.assign(f.status, change);
-  const temp = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
+  const temp = await signedInFolder();
   try {
     expect(
-      await installedClaude(
-        '/nonexistent-fixture-home',
-        temp,
-        f.boundary,
-      ).inspect(),
-    ).toBeNull();
+      await installedClaude(temp, temp, f.boundary).inspect('usual', live()),
+    ).toEqual(
+      'held' in change
+        ? { kind: 'unavailable' }
+        : incompatible('isolation-unverified'),
+    );
     await f.settlePrompts();
     expect(f.prompts).not.toHaveBeenCalled();
     expect(f.close).toHaveBeenCalledOnce();

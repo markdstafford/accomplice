@@ -20,13 +20,13 @@ import type {
   CallObservation,
   CallPort,
 } from './ai-jobs.js';
-import type { SubscriptionMutation } from './ai-subscription.js';
 import type {
   AiCommit,
   AiEditRequest,
   AiPrepared,
   AiRead,
   BindingObservation,
+  FinishedSignIn,
 } from './ai-writer.js';
 import type { SourceState, SourceWrite } from './sources/state.js';
 import type { ContractReply } from '@accomplice/contract';
@@ -67,6 +67,8 @@ import type {
   SourceDatabase,
 } from './database-protocol.js';
 
+import type { ModelList } from '@accomplice/ai';
+import type { ConnectionObservation } from './ai-broker.js';
 import type { SetupRequest } from './onboarding.js';
 
 type Result = Extract<Response, { type: 'result' }>['value'];
@@ -102,6 +104,7 @@ export class DatabaseWorker
   #failed = false;
   #nextId = 0;
   #broker: CallPort | undefined;
+  #connectionsChanged: (() => void) | undefined;
   readonly #calls = new Map<string, AbortController>();
   readonly #brokerReady: Promise<void>;
   #brokerSettle!: () => void;
@@ -147,6 +150,9 @@ export class DatabaseWorker
         switch (response.type) {
           case 'ai_call':
             this.#brokerCall(response.request);
+            break;
+          case 'ai_connections':
+            this.#connectionsChanged?.();
             break;
           case 'ai_cancel':
             this.#calls.get(response.callId)?.abort();
@@ -244,9 +250,10 @@ export class DatabaseWorker
     });
   }
 
-  attachBroker(broker: CallPort) {
+  attachBroker(broker: CallPort, connectionsChanged?: () => void) {
     if (this.#broker) throw new Error('AI broker already configured');
     this.#broker = broker;
+    this.#connectionsChanged = connectionsChanged;
     this.#brokerSettle();
   }
   startEmbeddings(): void {
@@ -278,16 +285,6 @@ export class DatabaseWorker
   async aiBegin(request: BeginCall) {
     return (await this.#call({ op: 'ai_begin', request })) as CallObservation;
   }
-  async aiSubscription(
-    input: SubscriptionMutation,
-    phase: 'prepare' | 'commit',
-  ) {
-    return (await this.#call({
-      op: 'ai_subscription',
-      input,
-      phase,
-    })) as ContractReply | null;
-  }
   async aiRead(read: AiRead) {
     return (await this.#call({ op: 'ai_read', read })) as ContractReply;
   }
@@ -299,6 +296,15 @@ export class DatabaseWorker
   }
   async aiObserveCredential(observation: BindingObservation) {
     await this.#call({ op: 'ai_observe_credential', observation });
+  }
+  async aiFinishSignIn(result: FinishedSignIn) {
+    await this.#call({ op: 'ai_finish_sign_in', result });
+  }
+  async aiSaveModelList(list: ModelList) {
+    await this.#call({ op: 'ai_save_model_list', list });
+  }
+  async aiObserveConnection(seen: ConnectionObservation) {
+    await this.#call({ op: 'ai_observe_connection', seen });
   }
   /** State of the owner, independent of how much work is in its mailbox. */
   get running() {

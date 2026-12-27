@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { asksRecipe, attentionRulesRecipe, type Task } from '@accomplice/ai';
+import { asksRecipe, attentionRulesRecipe, type Recipe } from '@accomplice/ai';
 import {
   admitResult,
   asksPrompt,
@@ -26,9 +26,9 @@ import {
 import type { ItemSignals, SignalTopic } from './signals/types.js';
 
 export interface EvaluationCall {
-  identity(task: Exclude<Task, 'embedding'>): string | undefined;
+  identity(recipe: Recipe): string | undefined;
   run<T>(
-    task: Exclude<Task, 'embedding'>,
+    recipe: Recipe,
     prompt: string,
     schema: z.ZodType<T>,
     validate: (result: T) => boolean,
@@ -60,16 +60,23 @@ export async function evaluateCase(
 ): Promise<EvaluatedCase | null> {
   if (!hasNormalizedInputs(entry)) return null;
   const { id, signals } = entry;
-  const route = broker.identity('attention');
-  if (!route) return null;
+  // Each question uses the model chosen for it. One without a model leaves the
+  // case unscored where that question is reached.
+  const routes = (
+    [
+      asksRecipe.steps.generate,
+      'topic-assignment',
+      attentionRulesRecipe.step,
+    ] as const
+  ).map((recipe) => broker.identity(recipe) ?? null);
+  if (!routes.at(-1)) return null;
   const cacheKey = digest([
     entry,
     defaultPolicy.version,
     asksRecipe.promptVersion.generate,
     attentionRulesRecipe.promptVersion,
     'topic-assignment-v1',
-    route,
-    broker.identity('topic-assignment'),
+    routes,
   ]);
   const prior = z
     .strictObject({
@@ -115,7 +122,7 @@ export async function evaluateCase(
       }),
     };
     const wire = await broker.run(
-      'attention',
+      asksRecipe.steps.generate,
       asksPrompt('generate', request),
       generationSchema,
       (value) => validateResult('generate', request, value),
@@ -157,8 +164,11 @@ export async function evaluateCase(
   const model =
     cached && validMatrix(cached, input)
       ? cached
-      : await broker.run('attention', prompt(input), decisionsSchema, (value) =>
-          validMatrix(value, input),
+      : await broker.run(
+          attentionRulesRecipe.step,
+          prompt(input),
+          decisionsSchema,
+          (value) => validMatrix(value, input),
         );
   const validated = decisionsSchema.safeParse(model);
   if (!validated.success || !validMatrix(validated.data, input)) return null;

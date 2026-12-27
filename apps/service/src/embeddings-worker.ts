@@ -3,12 +3,11 @@ import { join } from 'node:path';
 import {
   activeEmbeddingRevisions,
   activeSpaces,
-  embeddingSettings,
   finishCall,
   pinExecution,
   refreshLocalChecks,
   registerLocalTargetValidator,
-  selectRevision,
+  selectEmbedding,
   startCall,
 } from '@accomplice/ai';
 import {
@@ -17,7 +16,6 @@ import {
   LocalBatches,
   LocalModels,
   managedArtifact,
-  normalized,
 } from '@accomplice/embeddings';
 import { continueWith, type Jobs } from '@accomplice/jobs';
 import {
@@ -30,6 +28,7 @@ import type {
 } from '@accomplice/store';
 import type { AiJobs } from './ai-jobs.js';
 import type { AiWriter } from './ai-writer.js';
+import type { LocalEmbedder } from './vector-fixture.js';
 
 export function composeEmbeddings(
   db: ApplicationDatabase,
@@ -39,16 +38,16 @@ export function composeEmbeddings(
   log: (event: string) => void,
   fetchModel?: typeof fetch,
   published?: (tx: DatabaseTransaction, ref?: InputRef) => void,
-) {
-  let vectorEnabled = false;
-  const local = new LocalModels(
+  local: LocalEmbedder = new LocalModels(
     join(directory, 'models'),
     undefined,
     managedArtifact,
     fetchModel,
     ({ state, reason }) =>
       log('local-model-' + (reason ? state + '-' + reason : state)),
-  );
+  ),
+) {
+  let vectorEnabled = false;
   registerLocalTargetValidator(local.validator);
   const batches = new LocalBatches(local);
   jobs.defineDestination('local-embedding', {
@@ -79,28 +78,6 @@ export function composeEmbeddings(
         observedVersion: edge.version,
         accessEpoch: edge.accessEpoch,
       }));
-      if (revision.target.kind === 'remote') {
-        // The broker reserves one owning claim and credential generation per
-        // call. The spec permits singleton remote calls; local claims batch.
-        const outcome = await aiJobs.embed(
-          ctx,
-          [text],
-          { ...guards, statusEvidence },
-          payload,
-          {
-            spaceId: payload.spaceId,
-            revisionId: revision.id,
-          },
-        );
-        if (outcome.kind !== 'result') return outcome;
-        if (outcome.provenance.revisionId !== revision.id || !outcome.value[0])
-          throw new Error('Unexpected embedding revision or count');
-        return normalized(
-          outcome.value[0],
-          embeddingSettings.parse(revision.settings).dimension,
-        );
-      }
-
       const call = {
         id: randomUUID(),
         jobId: ctx.job.id,
@@ -120,8 +97,8 @@ export function composeEmbeddings(
               db.transaction((tx) => {
                 if (
                   !jobs.ownsAttempt(tx, ctx.job) ||
-                  selectRevision(tx.db, ctx.job, 'embedding', payload.spaceId)
-                    .revision?.id !== revision.id ||
+                  selectEmbedding(tx.db, ctx.job, payload.spaceId).revision
+                    ?.id !== revision.id ||
                   !db.read(
                     (reader) =>
                       guards.accessIntact(reader) &&
@@ -130,13 +107,7 @@ export function composeEmbeddings(
                   )
                 )
                   return false;
-                pinExecution(
-                  tx.db,
-                  ctx.job,
-                  'embedding',
-                  revision.id,
-                  Date.now(),
-                );
+                pinExecution(tx.db, ctx.job, revision.id, Date.now());
                 startCall(tx.db, call, Date.now());
                 aiJobs.noteLocalSearch(
                   tx,

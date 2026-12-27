@@ -17,11 +17,10 @@ import {
   retryCanRebind,
   retryCoalesced,
   retryExecutionExhausted,
-  teamDestination,
+  retryStopCurrent,
 } from './ai-check-retry.js';
-import { subscriptionOwnerBlock } from './ai-subscription.js';
 import { readCheckTitle } from './view-rest.js';
-import { subscription } from '@accomplice/ai';
+import { recipes, resolveCheck } from '@accomplice/ai';
 
 const anchorSchema = z.tuple([
   z.int().min(0).max(1),
@@ -68,8 +67,9 @@ type Saved = {
   retryAtMs: number | null;
   diagnosticPending: 0 | 1;
   providerPaused: 0 | 1;
+  review: 0 | 1;
   saving: 0 | 1;
-  destination: string;
+  setup: 'setup' | 'off' | null;
 };
 const checkpoint = (row: Saved): Anchor => [
   row.rank,
@@ -105,12 +105,18 @@ export function readIncompleteChecks(
     aiCheckKinds.map((kind, rank) => sql`WHEN ${kind} THEN ${rank}`),
     sql` `,
   );
-  const team = subscription(db);
-  const teamOwnerBlock = subscriptionOwnerBlock(team);
-  const teamWait =
-    team.availability?.binding === team.binding?.revision
-      ? team.availability
-      : null;
+  // Work out setup from what the owner has chosen now, not from the saved reason.
+  const waits = Object.fromEntries(
+    recipes.map((recipe) => {
+      const { status } = resolveCheck(db, recipe);
+      return [
+        recipe,
+        status === 'needs-setup' ? 'setup' : status === 'off' ? 'off' : null,
+      ];
+    }),
+  );
+  const setup = sql`(SELECT value FROM json_each(${JSON.stringify(waits)})
+    WHERE key = r.recipe)`;
   const storage = sql`r.destination IN (
     SELECT value FROM json_each(${JSON.stringify(storageDestinations)})
   )`;
@@ -120,26 +126,27 @@ export function readIncompleteChecks(
   const live = sql`(
     (((j.state IN ('pending', 'running', 'blocked') AND j.last_trigger_seq = r.trigger)
       OR ${retryCanRebind} OR ${retryCoalesced}) AND r.state IN ('waiting', 'released'))
-    OR (r.state = 'stopped' AND (j.state IS NULL OR
-      (j.state <> 'done' AND j.last_trigger_seq = r.trigger)))
+    OR ${retryStopCurrent}
     OR (r.state = 'sending' AND ${storage})
     OR ${exhausted}
   )`;
   const stopped = sql`(r.state = 'stopped' OR ${exhausted})`;
   const saving = sql`(NOT ${stopped} AND ${storage})`;
-  const ownerReview = sql`(r.destination = ${teamDestination} AND ${teamOwnerBlock ?? null} IS NOT NULL)`;
-  const sessionWait = sql`(r.destination = ${teamDestination}
-    AND ${teamWait || team.pause?.reason === 'restart' ? 1 : 0} = 1)`;
-  const providerPaused = sql`(EXISTS(SELECT 1 FROM ai_endpoint_runtime e
-    WHERE e.endpoint_id = r.destination AND e.state <> 'ready') OR ${sessionWait})`;
+  const providerPaused = sql`EXISTS(SELECT 1 FROM ai_connections c
+    LEFT JOIN ai_endpoint_runtime e ON e.endpoint_id = c.endpoint_id
+    WHERE c.id = r.destination AND (c.pause IS NOT NULL
+      OR coalesce(json_extract(c.availability, '$.stage'), 'ready') <> 'ready'
+      OR coalesce(e.state, 'ready') <> 'ready'))`;
+  const review = sql`(NOT ${stopped} AND EXISTS(SELECT 1 FROM ai_connections c
+    WHERE c.id = r.destination
+      AND json_extract(c.pause, '$.reason') = 'review-required'))`;
   const diagnosticPending = sql`EXISTS(SELECT 1 FROM ai_timeout_diagnostics d
     WHERE d.id = r.diagnostic AND d.state <> 'completed')`;
   const reason = sql`CASE
     WHEN r.state = 'stopped' THEN r.reason
     WHEN ${exhausted} THEN 'attempts-used-up'
     WHEN ${saving} THEN 'storage'
-    WHEN ${ownerReview} THEN ${teamOwnerBlock ?? null}
-    WHEN ${sessionWait} AND r.reason <> 'storage' THEN ${teamWait?.reason ?? 'session'}
+    WHEN ${setup} = 'setup' AND coalesce(r.reason, '') <> 'send-unknown' THEN 'needs-setup'
     ELSE r.reason END`;
   const rows = db.all<Saved>(sql`
     WITH authorized AS (
@@ -150,7 +157,8 @@ export function readIncompleteChecks(
         r.address AS address, r.logical_key AS logicalKey, r.basis AS basis,
         r.check_kind AS checkKind, ${reason} AS reason, r.due_at AS retryAtMs,
         ${diagnosticPending} AS diagnosticPending, ${providerPaused} AS providerPaused,
-        ${saving} AS saving, r.destination AS destination
+        ${review} AS review,
+        ${saving} AS saving, ${setup} AS setup
       FROM ai_check_retry r
       JOIN conversation_projected_rows c ON c.viewer = r.viewer AND c.address = r.address
       LEFT JOIN jobs j ON j.id = r.job_id
@@ -181,20 +189,22 @@ export function readIncompleteChecks(
     reason: AiIncompleteCheck['reason'];
     gate:
       | 'stopped'
+      | 'review'
       | 'provider'
       | 'diagnostic'
       | 'eligible'
-      | 'team-review'
+      | 'setup'
+      | 'off'
       | 'storage';
     due: number | null;
-    team: 0 | 1;
   }>(sql`
     WITH proof AS (
-      SELECT check_kind AS checkKind, r.destination = ${teamDestination} AS team,
+      SELECT check_kind AS checkKind,
         ${reason} AS reason,
         CASE WHEN ${stopped} THEN 'stopped'
           WHEN ${saving} THEN 'storage'
-          WHEN ${ownerReview} THEN 'team-review'
+          WHEN ${review} THEN 'review'
+          WHEN ${setup} IS NOT NULL THEN ${setup}
           WHEN ${providerPaused} THEN 'provider'
           WHEN ${diagnosticPending} THEN 'diagnostic' ELSE 'eligible' END AS gate,
         r.due_at AS due
@@ -222,30 +232,31 @@ export function readIncompleteChecks(
             OR (m.material_ref LIKE 'source-message:%' AND a.place IS NULL)
         )
     )
-    SELECT checkKind AS "check", reason, gate, min(due) AS due, team FROM proof
-    GROUP BY checkKind, reason, gate, team ORDER BY
-      CASE checkKind WHEN 'grouping' THEN 0 WHEN 'search' THEN 1 ELSE 2 END, reason, gate, team
+    SELECT checkKind AS "check", reason, gate, min(due) AS due FROM proof
+    GROUP BY checkKind, reason, gate ORDER BY
+      CASE checkKind WHEN 'grouping' THEN 0 WHEN 'search' THEN 1 ELSE 2 END, reason, gate
   `);
   return {
     status: 200,
     body: aiIncompleteChecks.parse({
       items: visible.map((row) => {
-        const isTeam = row.destination === teamDestination;
         const id = rowItemId(row.address);
         const condition =
           row.rank === 0
             ? 'stopped'
             : row.saving
               ? 'storage'
-              : isTeam && teamOwnerBlock
-                ? 'team-review'
-                : row.providerPaused
-                  ? 'provider'
-                  : row.diagnosticPending
-                    ? 'diagnostic'
-                    : row.retryAtMs !== null && row.retryAtMs > now
-                      ? 'dated'
-                      : 'soon';
+              : row.review
+                ? 'review'
+                : row.setup
+                  ? row.setup
+                  : row.providerPaused
+                    ? 'provider'
+                    : row.diagnosticPending
+                      ? 'diagnostic'
+                      : row.retryAtMs !== null && row.retryAtMs > now
+                        ? 'dated'
+                        : 'soon';
         return {
           id: row.basis,
           conversation: { id, label: readCheckTitle(db, id) || 'Conversation' },
@@ -253,14 +264,13 @@ export function readIncompleteChecks(
           reason: row.reason,
           condition,
           retryAtMs: condition === 'dated' ? row.retryAtMs : null,
-          team: isTeam,
         };
       }),
       next:
         rows.length > limit
           ? seal(key, scope, checkpoint(visible.at(-1)!))
           : null,
-      other: others.map(({ check, reason, gate, due, team }) => {
+      other: others.map(({ check, reason, gate, due }) => {
         const condition =
           gate === 'eligible'
             ? due !== null && due > now
@@ -272,7 +282,6 @@ export function readIncompleteChecks(
           reason,
           condition,
           retryAtMs: condition === 'dated' ? due : null,
-          team: !!team,
         };
       }),
     }),

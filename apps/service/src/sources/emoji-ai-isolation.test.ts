@@ -1,18 +1,16 @@
 import { sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
-import { selectRevision, type AiFetch } from '@accomplice/ai';
+import { recipeRoute, resolveCheck, type AiFetch } from '@accomplice/ai';
 import { conversationOutputBudget } from '@accomplice/conversations';
 import {
   SlackEmojiJob,
   SlackSession,
   checkEmojiImage,
 } from '@accomplice/source-slack';
-import {
-  trackPreviewContentChanges,
-  type DatabaseTransaction,
-} from '@accomplice/store';
+import { trackPreviewContentChanges } from '@accomplice/store';
 import { AiDispatchWriter, AiJobs } from '../ai-jobs.js';
-import { broker } from '../ai-broker.js';
+import { apiSender, aiSetup } from '../ai-setup.test-support.js';
+import { unblockCheck } from '../ai-writer.js';
 import { generatedReferenceFixture } from './generated-references.test-support.js';
 
 const asset = 'https://emoji.slack-edge.com/made-up/shipit.gif';
@@ -24,31 +22,13 @@ const gif = Buffer.from(
 const replacement = Buffer.from(gif);
 replacement[13] = 128; // A different color in the same valid raster.
 const tasks = ['conversation-properties', 'conversation-summary'] as const;
+const recipeFor = {
+  'conversation-properties': 'properties',
+  'conversation-summary': 'summary',
+} as const;
 const title = 'Ready to ship';
 const summary = 'A release is ready.';
 const model = 'claude-haiku-4-5-20251001';
-const credential = 'imaginary-credential';
-const target = {
-  kind: 'remote',
-  endpointId: 'anthropic-default',
-  protocol: 'anthropic-messages',
-  credentialId: credential,
-  allowInsecureLoopback: false,
-  baseAddress: 'https://api.anthropic.com',
-};
-
-function selectProfile({ db }: DatabaseTransaction, number: number) {
-  const revision = 'fast:' + number;
-  db.run(sql`INSERT INTO ai_profile_revisions
-    (id, profile_id, revision_number, name, created_at_ms, model, settings, target, endpoint_id)
-    VALUES (${revision}, 'fast', ${number}, 'Fixture', 1, ${model}, '{}', ${JSON.stringify(target)}, ${target.endpointId})`);
-  db.run(sql`INSERT INTO ai_target_checks
-    (revision_id, endpoint_version, credential_version, checked_at_ms, status, model_verified)
-    VALUES (${revision}, 1, 1, 1, 'valid', 1)`);
-  db.run(
-    sql`UPDATE ai_profiles SET current_revision_id=${revision} WHERE id='fast'`,
-  );
-}
 
 test('emoji publication and replacement leave provider input, estimate and settled model state unchanged', async () => {
   const wire: { task: (typeof tasks)[number]; bytes: string }[] = [];
@@ -81,6 +61,7 @@ test('emoji publication and replacement leave provider input, estimate and settl
     });
   });
   let addressInCatalog: string | undefined;
+  let reassemble = false;
   let emoji!: SlackEmojiJob;
   const f = generatedReferenceFixture(
     (db, jobs) => {
@@ -109,24 +90,17 @@ test('emoji publication and replacement leave provider input, estimate and settl
           validators: { etag: null, modified: null },
         }),
       );
-      const dispatch = new AiDispatchWriter(db, jobs);
+      const dispatch = new AiDispatchWriter(db, jobs, unblockCheck(jobs));
       const ai = new AiJobs(
         db,
         jobs,
-        broker(
-          {
-            aiInspect: async (request) => dispatch.inspect(request),
-            aiBegin: async (request) => dispatch.begin(request),
-          },
-          { readAi: async () => 'fake-provider-secret' },
-          fetch,
-        ),
+        apiSender(db, dispatch, fetch, 'fake-provider-secret'),
         dispatch,
       );
       return async (job, task, prompt, schema, guards, payload) => {
         const result = await ai.generateStructured(
           job,
-          task,
+          recipeFor[task],
           prompt,
           schema,
           guards,
@@ -139,10 +113,11 @@ test('emoji publication and replacement leave provider input, estimate and settl
           ...result,
           provenance: {
             task,
-            provider: target.protocol,
+            provider: result.provenance.provider,
             model: result.provenance.model,
             profileId: result.provenance.profileId,
             profileRevision: result.provenance.revisionNumber,
+            identity: result.provenance.identity,
           },
         };
       };
@@ -150,30 +125,26 @@ test('emoji publication and replacement leave provider input, estimate and settl
     undefined,
     {
       modelConfigured: () => true,
-      selectRoute: (db, job, task) => {
-        const revision = selectRevision(db, job, task).revision;
-        return (
-          revision && {
-            profileId: revision.profileId,
-            profileRevision: revision.revisionNumber,
-          }
-        );
+      selectRoute: (db, _job, task) => {
+        const route = recipeRoute(db, recipeFor[task]);
+        return route && reassemble ? { ...route, made: () => false } : route;
       },
     },
   );
   try {
     f.db.loadVectorExtension();
     const message = f.post(1);
+    const setup = aiSetup(f.db, [model]);
+    setup.key('imaginary-credential');
+    setup.connect('fixture', model, {
+      protocol: 'anthropic-messages',
+      baseAddress: 'https://api.anthropic.com',
+      credentialId: 'imaginary-credential',
+      allowInsecureLoopback: false,
+    });
+    setup.configure({ main: 'fixture', enabled: true });
     f.db.transaction((tx) => {
       const { db } = tx;
-      db.run(sql`INSERT INTO ai_credentials (id, name, secret_ref, key_present, status)
-        VALUES (${credential}, 'Fixture', 'ai:fixture', 1, 'valid')`);
-      db.run(sql`UPDATE ai_endpoints SET credential_id=${credential}, status='valid'
-        WHERE id=${target.endpointId}`);
-      db.run(
-        sql`UPDATE ai_routes SET profile_id='fast' WHERE task='conversation-summary'`,
-      );
-      selectProfile(tx, 2);
       db.run(
         sql`UPDATE slack_connections SET granted_scopes='["emoji:read"]' WHERE source_id=${f.sourceId}`,
       );
@@ -317,10 +288,29 @@ test('emoji publication and replacement leave provider input, estimate and settl
       expect(state()).toEqual(settled);
       expect(fetch).toHaveBeenCalledTimes((i + 1) * 2);
 
-      // Deliberately request assembly again. A new revision with identical
-      // provider settings bypasses the valid unchanged-input fingerprint.
+      // Deliberately request assembly again, treating the saved answers as
+      // another model's so the unchanged-input fingerprint does not apply. A
+      // new revision gives the same input a fresh send budget.
+      reassemble = true;
+      const { id, ...value } = f.db.read(
+        (db) => resolveCheck(db, 'summary').selected!.revision,
+      );
+      setup.edit({
+        kind: 'profile',
+        id: value.profileId,
+        expectedRevisionId: id,
+        value: {
+          name: value.name,
+          kind: 'language',
+          model,
+          target: {
+            kind: 'remote',
+            connectionId: setup.connection('fixture').id,
+          },
+          settings: {},
+        },
+      });
       f.db.transaction((tx) => {
-        selectProfile(tx, 3 + i);
         for (const task of tasks) {
           const type = 'conversations.' + task;
           f.jobs.enqueue(tx, {
@@ -333,6 +323,7 @@ test('emoji publication and replacement leave provider input, estimate and settl
       await vi.advanceTimersByTimeAsync(6_000);
       expect(fetch).toHaveBeenCalledTimes((i + 2) * 2);
       expect(sortedWire()).toEqual(before);
+      reassemble = false;
       const probed = state();
       expect(probed.usage.slice(-2)).toEqual(baseline.usage);
       expect(probed.title).toMatchObject({

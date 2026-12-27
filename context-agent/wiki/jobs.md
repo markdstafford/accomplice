@@ -212,24 +212,18 @@ eligibility against trusted wall time, but schedules the next sweep in the worke
 clock domain. Using a Slack receipt timestamp as a Jobs deadline can repeatedly queue
 already-due work when the emitted fixture advances Jobs independently of Socket Mode.
 
-### Subscription publication and recovery
+### Publication and recovery of model calls
 
-Team reuses `AiJobs.generateStructured` and the normal queue, not a new inference job. The writer
-reserves one possible send before the broker hands the framed recipe to its checked runtime context.
-A permit is tied to the exact connection generation and route revision.
-`JobContext.protectPublication` synchronously checks this dependency alongside producer publication
-guards. A blocked publication skips the producer write and coalesces the newest obligation through
-normal Jobs parking. Known stale completions may account for their own usage, not publish.
+Every provider uses `AiJobs.generateStructured` and the normal queue. The writer saves the send as
+possible before it leaves; see [one sender](../decisions/ai-one-sender.md).
+`JobContext.protectPublication` checks the model and connection in the same transaction as the
+producer's own guards. A blocked publication skips the producer's write and parks the newest
+obligation. A stale answer may settle its own usage, not publish.
 
-`ai_subscription_calls` links usage to immutable binding and recipe, retaining the opaque
-destination-independent input digest for possible/held attempts. Holds use the same normalized
-input wait across background and live unstructured attention. A changed recipe input may recheck
-this wait; a route change or new authorization cannot erase the original hold. An unresolved
-possible send closes Team admission until settlement or restart recovery. No periodic
-`ai.endpoint.probe` is created for Team.
+`ai_subscription_calls` keeps an opaque digest of each input whose send may be with a provider. The
+hold covers every route and provider. A connection with an unowned send takes nothing new until the
+send is settled. Only API keys get an `ai.endpoint.probe`.
 
-For regular Team split only, the budget ID is made from the logical key and captured window, not
-the selected model revision. It allows one possibly consumed submission and survives job recreation.
-Known invalid output only blocks that Team basis. Material changes can wake the grouping job without
-marking the failed window checked; a committed remote route edit can independently wake it for
-normal API admission. Possible sends still hold across either route.
+A split that ended without a usable answer parks on its input. `Jobs.waitsOnModelInput` tells the
+grouping writer so, and a material change to one of its messages asks again. The failed window is
+never marked as checked.

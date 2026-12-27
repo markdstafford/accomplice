@@ -267,17 +267,24 @@ test('in-place AI validation, suggestion selection and skip retain independent f
       .getByRole('button', { name: 'Set up AI', exact: true })
       .click();
     await tab(page, 'Endpoints and credentials').click();
+    await page
+      .getByLabel('Credential name', { exact: true })
+      .fill('Invented key');
+    await page.getByLabel('Provider key', { exact: true }).fill('invented');
+    await button(page, 'Save credential').click();
+    await page.getByText(/^Credential saved\./).waitFor();
+    await button(page, 'Add endpoint').click();
+    await page.getByLabel('Name', { exact: true }).fill('Anthropic');
+    await page
+      .getByLabel('Base address', { exact: true })
+      .fill('https://api.anthropic.com');
+    await choose(page, 'Credential', 'Invented key');
+    await button(page, 'Save endpoint').click();
+    await page.getByRole('list', { name: 'Endpoints' }).waitFor();
     await button(page, 'Anthropic').click();
     for (const succeed of [false, true]) {
       await button(page, 'Check configuration').click();
-      await page.waitForFunction(() => 'finishSave' in window);
-      await page.evaluate(
-        (success) =>
-          (
-            window as unknown as { finishSave(value: boolean): void }
-          ).finishSave(success),
-        succeed,
-      );
+      await release(page, succeed);
       if (succeed) {
         await page.getByText('Authentication: verified').waitFor();
       } else {
@@ -291,6 +298,7 @@ test('in-place AI validation, suggestion selection and skip retain independent f
       }
       await intro(page, 'Set up AI').waitFor();
     }
+    await turnOnAi(page, 'Anthropic');
     await button(page, 'Continue').click();
     await intro(page, 'Manager').waitFor();
     expect(
@@ -299,6 +307,74 @@ test('in-place AI validation, suggestion selection and skip retain independent f
     expect(
       await page.getByText('Morgan Example', { exact: false }).count(),
     ).toBeGreaterThan(0);
+  } finally {
+    await page.close();
+  }
+}, 40_000);
+
+/** From a connected provider to AI on, as the owner does it in setup. */
+async function turnOnAi(page: Page, provider: string) {
+  await tab(page, 'Profiles').click();
+  await button(page, 'Add profile').click();
+  await page.getByLabel('Name', { exact: true }).fill('Fast');
+  await choose(page, 'Provider', provider);
+  await choose(page, 'Model', 'claude-haiku-5-5');
+  await button(page, 'Save profile').click();
+  await page
+    .getByRole('list', { name: 'Profiles' })
+    .getByText('Fast')
+    .waitFor();
+  await tab(page, 'Routing').click();
+  await choose(page, 'Main model', 'Fast · ' + provider);
+  await release(page, true);
+  await page.getByText('AI is off. Your model choices are saved.').waitFor();
+  expect(await button(page, 'Continue').count()).toBe(0);
+  await button(page, 'Turn AI on').click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Turn AI on' })
+    .click();
+  await release(page, true);
+  await page.getByText('AI is on.', { exact: true }).waitFor();
+}
+async function release(page: Page, success: boolean) {
+  await page.waitForFunction(() => 'finishSave' in window);
+  await page.evaluate(
+    (ok) =>
+      (window as unknown as { finishSave(value: boolean): void }).finishSave(
+        ok,
+      ),
+    success,
+  );
+}
+
+test('first run turns AI on with a Claude subscription', async () => {
+  const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
+  try {
+    await open(page, 'light', 'regular', 'inter', { firstRun: '1' });
+    await firstRunNav(page)
+      .getByRole('button', { name: 'Set up AI', exact: true })
+      .click();
+    await tab(page, 'Subscriptions').click();
+    await button(page, 'Add subscription').click();
+    await button(page, 'Sign in').click();
+    await page
+      .getByText('Waiting for sign-in… You need a paid Claude plan.')
+      .waitFor();
+    const account = 'morgan@example.test · Example Team';
+    await page.evaluate(
+      (name) =>
+        (
+          window as unknown as { finishSignIn(account: string): void }
+        ).finishSignIn(name),
+      account,
+    );
+    await page.getByRole('heading', { name: account }).waitFor();
+    await turnOnAi(page, account);
+    await button(page, 'Continue').click();
+    await firstRunNav(page)
+      .getByRole('button', { name: 'Completed Set up AI', exact: true })
+      .waitFor();
   } finally {
     await page.close();
   }
@@ -1442,9 +1518,10 @@ test.each(
         .getByLabel('User OAuth Token', { exact: true })
         .fill('invented-token');
       await section(page, 'AI').click();
-      await field(page, 'Embedding profile').waitFor();
-      await measure('AI', ['Embedding profile', 'Grouping judge profile']);
-      await choose(page, 'Embedding profile', 'Alternate');
+      await field(page, 'Main model').waitFor();
+      await measure('AI', ['Main model', 'Grouping', 'Outcome', 'Attention']);
+      const metered = 'Metered · Anthropic';
+      await choose(page, 'Main model', metered);
       const release = async (success: boolean) => {
         expect(
           await page.evaluate((ok) => {
@@ -1458,57 +1535,29 @@ test.each(
         ).toBe(true);
       };
       await page.getByText('Saving…', { exact: true }).waitFor();
-      await measure('AI', ['Embedding profile']);
+      await measure('AI', ['Main model', 'Grouping']);
       await release(false);
       await page.getByText('Could not save', { exact: true }).waitFor();
-      await measure('AI', ['Embedding profile']);
-      await choose(page, 'Embedding profile', 'Alternate');
+      await measure('AI', ['Main model', 'Grouping']);
+      await choose(page, 'Main model', metered);
       await page.getByText('Saving…', { exact: true }).waitFor();
       await release(true);
       await page.getByText('Saved', { exact: true }).waitFor();
-      await measure('AI', ['Embedding profile']);
+      await measure('AI', ['Main model', 'Grouping']);
 
       await tab(page, 'Profiles').click();
-      await checkDetailList(page, 'Profiles', [
-        'Fast',
-        'Local',
-        'Alternate',
-        'Remote',
-      ]);
+      await checkDetailList(page, 'Profiles', ['Fast', 'Careful', 'Metered']);
       await button(page, 'Add profile').click();
       await measure('AI', [
         'Name',
+        'Provider',
         'Model',
-        'Endpoint',
-        'Kind',
         'Output limit',
         'Effort',
         'Adaptive thinking',
       ]);
-      await choose(page, 'Kind', 'Embedding');
-      await measure('AI', [
-        'Name',
-        'Kind',
-        'Target',
-        'Model',
-        'Endpoint',
-        'Pinned model version',
-        'Dimension',
-        'Unit recipe',
-        'Topic recipe',
-      ]);
-      await choose(page, 'Target', 'Local runtime');
-      await measure('AI', [
-        'Name',
-        'Target',
-        'Model filename',
-        'Checksum',
-        'Dimension',
-        'Unit recipe',
-        'Topic recipe',
-      ]);
       await tab(page, 'Endpoints and credentials').click();
-      await checkDetailList(page, 'Endpoints', ['Anthropic', 'Local gateway']);
+      await checkDetailList(page, 'Endpoints', ['Anthropic']);
       await button(page, 'Add endpoint').click();
       await measure('AI', [
         'Name',

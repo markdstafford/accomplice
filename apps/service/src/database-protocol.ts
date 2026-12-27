@@ -1,4 +1,4 @@
-import type { SubscriptionMutation } from './ai-subscription.js';
+import type { VectorFixture } from './vector-fixture.js';
 import type { ViewPatch } from '@accomplice/contract';
 import type { AttentionCommand } from '@accomplice/attention';
 import type { TopicRequest } from './topics-writer.js';
@@ -29,12 +29,15 @@ import type {
   CallObservation,
   CallResult,
 } from './ai-jobs.js';
+import type { ModelList } from '@accomplice/ai';
+import type { ConnectionObservation } from './ai-broker.js';
 import type {
   AiCommit,
   AiEditRequest,
   AiPrepared,
   AiRead,
   BindingObservation,
+  FinishedSignIn,
 } from './ai-writer.js';
 import type { SourceState, SourceWrite } from './sources/state.js';
 import type { ContractReply } from '@accomplice/contract';
@@ -122,13 +125,12 @@ export interface ConversationRead {
 
 export interface AiDatabase {
   aiRead(read: AiRead): Promise<ContractReply>;
-  aiSubscription?(
-    input: SubscriptionMutation,
-    phase: 'prepare' | 'commit',
-  ): Promise<ContractReply | null>;
   aiPrepare(request: AiEditRequest): Promise<AiPrepared>;
   aiCommit(commit: AiCommit): Promise<ContractReply>;
   aiObserveCredential(observation: BindingObservation): Promise<void>;
+  aiFinishSignIn(result: FinishedSignIn): Promise<void>;
+  aiSaveModelList(list: ModelList): Promise<void>;
+  aiObserveConnection(seen: ConnectionObservation): Promise<void>;
 }
 
 export interface SecretActivation {
@@ -171,6 +173,8 @@ export interface DatabaseStartup {
   composition: Composition;
   jobFixture?: JobFixture;
   aiFixtureCount?: number;
+  /** Development only: made-up vectors in place of the local model. */
+  vectorFixture?: VectorFixture;
   jobInventoryFixture?: true;
   scratch?: boolean;
   memorySecretBoot?: string;
@@ -264,14 +268,12 @@ export type Operation =
   | { op: 'ai_inspect'; request: DispatchIdentity }
   | { op: 'ai_begin'; request: BeginCall }
   | { op: 'ai_read'; read: AiRead }
-  | {
-      op: 'ai_subscription';
-      input: SubscriptionMutation;
-      phase: 'prepare' | 'commit';
-    }
   | { op: 'ai_prepare'; request: AiEditRequest }
   | { op: 'ai_commit'; commit: AiCommit }
   | { op: 'ai_observe_credential'; observation: BindingObservation }
+  | { op: 'ai_finish_sign_in'; result: FinishedSignIn }
+  | { op: 'ai_save_model_list'; list: ModelList }
+  | { op: 'ai_observe_connection'; seen: ConnectionObservation }
   | { op: 'slack_state'; now: number }
   | { op: 'source_lookup'; action: ActionIdentity }
   | { op: 'source_reserve_pair' }
@@ -314,6 +316,8 @@ export type Response =
   | { type: 'covered_offer'; id: number; read: CoveredOffer }
   | { type: 'ai_call'; request: CallRequest }
   | { type: 'ai_cancel'; callId: string }
+  /** A signed-in connection has a new time to be looked at. */
+  | { type: 'ai_connections' }
   | { type: 'head' }
   | { type: 'writer_wait'; ms: number }
   | { type: 'rebuild_trace'; trace: RebuildTrace }

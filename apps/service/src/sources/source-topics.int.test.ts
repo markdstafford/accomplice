@@ -2,8 +2,8 @@ import { topicDetail } from '@accomplice/contract';
 import { expect, test } from 'vitest';
 import { pairAnswer } from '../grouping.test-support.js';
 import {
+  claudeWalkthrough,
   outcomeWalkthrough,
-  teamWalkthrough,
   groupingViewer,
 } from './source-outcome.test-support.js';
 import {
@@ -12,11 +12,11 @@ import {
 } from './source-topics.test-support.js';
 
 test.each([
-  ['HTTP', outcomeWalkthrough],
-  ['Claude Team', teamWalkthrough],
+  ['API key', outcomeWalkthrough],
+  ['Claude', claudeWalkthrough],
 ] as const)(
   '(%s) personal topics over the emitted writer: mapping, judgment, revisions, receipts, and withdrawal',
-  async (_transport, walkthrough) => {
+  async (_provider, walkthrough) => {
     let calls = 0;
     const w = await walkthrough(
       (turn) =>

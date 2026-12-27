@@ -73,10 +73,6 @@ export const errors = {
   reserved_secret: [403, 'Secret name is reserved'],
   invalid_request: [400, 'Invalid request'],
   invalid_config: [400, 'Invalid configuration'],
-  ai_embedding_confirmation_required: [
-    409,
-    'Review the embedding space change',
-  ],
   participant_view_changed: [
     409,
     'Participant accounts changed; reload and try again',
@@ -86,6 +82,8 @@ export const errors = {
     'Choice cannot be assigned to this participant',
   ],
   ai_edit_conflict: [409, 'AI configuration changed; reload and try again'],
+  ai_account_connected: [409, 'This account is already connected.'],
+  ai_action_unsupported: [422, 'This provider does not support that action'],
   payload_too_large: [413, 'Payload too large'],
   unknown_namespace: [404, 'Unknown configuration namespace'],
   storage_unavailable: [503, 'Storage unavailable'],
@@ -161,10 +159,8 @@ const aiEditErrors = [
   'not_found',
   'invalid_config',
   'ai_edit_conflict',
-] as const;
-const aiSpaceEditErrors = [
-  ...aiEditErrors,
-  'ai_embedding_confirmation_required',
+  'ai_account_connected',
+  'ai_action_unsupported',
 ] as const;
 
 const noContent = { schema: z.undefined(), mediaType: '' };
@@ -371,7 +367,7 @@ export const routes = {
     action: 'receipt',
     params: ai.aiIdParams,
     body: ai.updateEndpointBody,
-    errors: aiSpaceEditErrors,
+    errors: aiEditErrors,
     responses: { 200: json(ai.aiEndpoint) },
   }),
   testAiEndpoint: endpoint({
@@ -383,35 +379,54 @@ export const routes = {
     errors: aiEditErrors,
     responses: { 200: json(ai.aiEndpointTest) },
   }),
-  getAiSubscription: endpoint({
+  listAiConnections: endpoint({
+    operationId: 'listAiConnections',
     method: 'GET',
-    path: '/v1/ai/subscription',
-    operationId: 'getAiSubscription',
-    responses: { 200: json(ai.aiSubscriptionState) },
+    path: '/v1/ai/connections',
+    responses: { 200: json(ai.aiItems(ai.aiConnection)) },
   }),
-  updateAiSubscription: endpoint({
+  createAiConnection: endpoint({
+    operationId: 'createAiConnection',
     method: 'POST',
-    path: '/v1/ai/subscription',
-    operationId: 'updateAiSubscription',
+    path: '/v1/ai/connections',
     action: 'receipt',
-    body: ai.aiSubscriptionAction,
+    body: ai.createConnectionBody,
     errors: aiEditErrors,
-    responses: { 200: json(ai.aiSubscriptionState) },
+    responses: { 201: json(ai.aiConnection) },
   }),
-  listAiExtendedProfiles: endpoint({
-    method: 'GET',
-    path: '/v1/ai/catalog/profiles',
-    operationId: 'listAiExtendedProfiles',
-    responses: { 200: json(ai.aiItems(ai.aiExtendedProfile)) },
-  }),
-  listAiExtendedProfileRevisions: endpoint({
-    method: 'GET',
-    path: '/v1/ai/catalog/profiles/:id/revisions',
-    operationId: 'listAiExtendedProfileRevisions',
+  changeAiConnection: endpoint({
+    operationId: 'changeAiConnection',
+    method: 'POST',
+    path: '/v1/ai/connections/:id/actions',
+    action: 'receipt',
     params: ai.aiIdParams,
-    query: ai.aiHistoryQuery,
-    errors: ['not_found'],
-    responses: { 200: json(ai.aiExtendedHistory) },
+    body: ai.connectionActionBody,
+    errors: aiEditErrors,
+    // 202 when something still has to happen. Poll the list to follow it.
+    responses: { 200: json(ai.aiConnection), 202: json(ai.aiConnection) },
+  }),
+  listAiModels: endpoint({
+    operationId: 'listAiModels',
+    method: 'GET',
+    path: '/v1/ai/models',
+    query: ai.aiModelsQuery,
+    errors: ['invalid_request'],
+    responses: { 200: json(ai.aiModels) },
+  }),
+  getAiConfiguration: endpoint({
+    operationId: 'getAiConfiguration',
+    method: 'GET',
+    path: '/v1/ai/configuration',
+    responses: { 200: json(ai.aiConfiguration) },
+  }),
+  updateAiConfiguration: endpoint({
+    operationId: 'updateAiConfiguration',
+    method: 'PATCH',
+    path: '/v1/ai/configuration',
+    action: 'receipt',
+    body: ai.updateConfigurationBody,
+    errors: aiEditErrors,
+    responses: { 200: json(ai.aiConfiguration) },
   }),
   listAiProfiles: endpoint({
     operationId: 'listAiProfiles',
@@ -426,7 +441,7 @@ export const routes = {
     action: 'receipt',
     body: ai.createProfileBody,
     errors: aiEditErrors,
-    responses: { 201: json(ai.aiExtendedProfile) },
+    responses: { 201: json(ai.aiProfile) },
   }),
   updateAiProfile: endpoint({
     operationId: 'updateAiProfile',
@@ -435,8 +450,8 @@ export const routes = {
     action: 'receipt',
     params: ai.aiIdParams,
     body: ai.updateProfileBody,
-    errors: aiSpaceEditErrors,
-    responses: { 200: json(ai.aiExtendedProfile) },
+    errors: aiEditErrors,
+    responses: { 200: json(ai.aiProfile) },
   }),
   listAiProfileRevisions: endpoint({
     operationId: 'listAiProfileRevisions',
@@ -446,12 +461,6 @@ export const routes = {
     query: ai.aiHistoryQuery,
     errors: ['not_found'],
     responses: { 200: json(ai.aiHistory) },
-  }),
-  listAiRoutes: endpoint({
-    operationId: 'listAiRoutes',
-    method: 'GET',
-    path: '/v1/ai/routes',
-    responses: { 200: json(ai.aiItems(ai.aiRouteRead)) },
   }),
   listAiIncompleteChecks: endpoint({
     operationId: 'listAiIncompleteChecks',
@@ -465,17 +474,7 @@ export const routes = {
     operationId: 'listAiReadiness',
     method: 'GET',
     path: '/v1/ai/readiness',
-    responses: { 200: json(ai.aiItems(ai.aiReadinessRead)) },
-  }),
-  updateAiRoute: endpoint({
-    operationId: 'updateAiRoute',
-    method: 'PUT',
-    path: '/v1/ai/routes/:task',
-    action: 'receipt',
-    params: ai.aiTaskParams,
-    body: ai.updateRouteBody,
-    errors: aiSpaceEditErrors,
-    responses: { 200: json(ai.aiRoute) },
+    responses: { 200: json(ai.aiItems(ai.aiReadiness)) },
   }),
   listAiEmbeddingSpaces: endpoint({
     operationId: 'listAiEmbeddingSpaces',

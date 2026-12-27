@@ -344,6 +344,13 @@
       "when": 1798301459648,
       "tag": "0048_slack_emoji_artwork",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1798336983853,
+      "tag": "0049_provider_connections",
+      "breakpoints": true
     }
   ]
 }

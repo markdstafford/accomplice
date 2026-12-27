@@ -1,6 +1,9 @@
 import { test, expect } from 'vitest';
 import { z } from 'zod';
-import { modelRecipeFingerprint } from '@accomplice/properties';
+import {
+  modelRecipeFingerprint,
+  recipeUnchanged,
+} from '@accomplice/properties';
 import { generatedTasks, shortTask, summaryTask } from './definitions.js';
 import {
   packRecipe,
@@ -241,4 +244,36 @@ test('does not reuse an identical prompt that aliases a different target', () =>
       referenceTargets,
     );
   expect(fingerprint(first)).not.toBe(fingerprint(second));
+});
+
+test('a saved result is reused only for the same recipe and the same model', () => {
+  const by =
+    (prompt: string) =>
+    (producer: Parameters<typeof modelRecipeFingerprint>[2]) =>
+      modelRecipeFingerprint(summaryTask, 2, producer, prompt, []);
+  const old = { profileId: 'P', profileRevision: 1 };
+  // The current model, which also made everything profile P saved earlier.
+  const route = {
+    profileId: 'renamed',
+    profileRevision: 7,
+    identity: 'provider and model',
+    made: (saved: { profileId: string; identity?: string | undefined }) =>
+      saved.identity === 'provider and model' ||
+      (saved.identity === undefined && saved.profileId === 'P'),
+  };
+  const save = (producer: Parameters<typeof modelRecipeFingerprint>[2]) => ({
+    ...producer,
+    inputFingerprint: by('prompt')(producer),
+  });
+  const reused = (saved: ReturnType<typeof save>, prompt = 'prompt') =>
+    recipeUnchanged(route, saved, by(prompt));
+  expect(reused(save(old))).toBe(true);
+  expect(reused(save(old), 'changed')).toBe(false);
+  expect(reused(save({ ...old, profileId: 'unknown' }))).toBe(false);
+  expect(reused(save({ ...old, identity: route.identity }))).toBe(true);
+  expect(reused(save({ ...old, identity: 'another model' }))).toBe(false);
+  // The profile a model is saved under does not matter once it has an identity.
+  expect(save({ ...old, identity: 'x' }).inputFingerprint).toBe(
+    by('prompt')({ profileId: 'Q', profileRevision: 2, identity: 'x' }),
+  );
 });

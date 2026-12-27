@@ -162,7 +162,6 @@ export const attentionSupport = sqliteTable(
 export const attentionRefresh = sqliteTable('attention_refresh', {
   viewerId: text('viewer_id').primaryKey(),
   recipeVersion: integer('recipe_version').notNull(),
-  routeIdentity: text('route_identity').notNull(),
   routeGeneration: integer('route_generation').notNull(),
   after: text().notNull(),
   sweeping: integer({ mode: 'boolean' }).notNull(),

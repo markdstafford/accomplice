@@ -1,16 +1,16 @@
 import { expect, test } from 'vitest';
 import { pairAnswer } from '../grouping.test-support.js';
 import {
+  claudeWalkthrough,
   outcomeWalkthrough,
-  teamWalkthrough,
 } from './source-outcome.test-support.js';
 
 test.each([
-  ['HTTP', outcomeWalkthrough],
-  ['Claude Team', teamWalkthrough],
+  ['API key', outcomeWalkthrough],
+  ['Claude', claudeWalkthrough],
 ] as const)(
   '(%s) outcome walkthrough: DM continuation, tangent, uncertainty, disconnected Amp, and digest',
-  async (_transport, walkthrough) => {
+  async (_provider, walkthrough) => {
     const w = await walkthrough((turn) => {
       if (turn.kind !== 'pair') throw new Error('Unexpected split');
       const text = [...turn.left, ...turn.right].map((m) => m.text).join(' ');
@@ -124,12 +124,7 @@ test('outcome walkthrough: serving similarity, automated and recurring starts, a
       if (turn.kind !== 'pair') throw new Error('Unexpected split');
       return pairAnswer(turn);
     },
-    (text) =>
-      text.includes('issue report')
-        ? [0, 1, 0, 0]
-        : text.includes('Weekly reminder')
-          ? [0, 0, 1, 0]
-          : [1, 0, 0, 0],
+    ['issue report', 'Weekly reminder'],
   );
   const names = ['AI1', 'AI2', 'BOT1', 'BOT2', 'W1', 'W2', 'W3'];
   await w.places(names.map((name) => [name, 'channel']));
@@ -198,11 +193,12 @@ test('outcome walkthrough: serving similarity, automated and recurring starts, a
     kind: 'row',
     row: { visibleMessageIds: [issue2!, expect.any(String)], links: [] },
   });
+  // The words stay the same, so only the citation is new evidence.
   await w.send({
     messages: [
       w.edit(
         issueB,
-        w.post('BOT2', 3_000, 'Automated issue report B cites A', {
+        w.post('BOT2', 3_000, 'Automated issue report B', {
           cites: [issueA],
         }),
       ),

@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { anthropic, messages } from './clients/anthropic.js';
-import { openAi, chat, embeddings } from './clients/openai-compatible.js';
+import { openAi, chat } from './clients/openai-compatible.js';
 import {
+  directFetch,
   safeFailure,
   ProviderFailure,
   REMOTE_INFERENCE_TIMEOUT_MS,
@@ -11,12 +12,13 @@ import {
 import type {
   CheckRequest,
   CheckResult,
-  Revision,
-  Connection,
+  ConnectionCheck,
+  Endpoint,
 } from './configuration.js';
-import { isPendingModel } from './defaults.js';
-import { supportsNativeSchema, unsupportedLanguageSettings } from './models.js';
-import { embeddingSettings } from './config.js';
+import type { ListedModel } from './connections.js';
+import type { SelectedModel } from './routing.js';
+import { supportsNativeSchema } from './models.js';
+import { languageSettings } from './config.js';
 
 const modelFacts = z.object({
   id: z.string(),
@@ -102,16 +104,89 @@ function languageFacts(
       (facts?.thinking?.supported === false ? false : undefined),
   };
 }
+const listing = z.object({
+  data: z.array(modelFacts),
+  has_more: z.boolean().nullish(),
+  last_id: z.string().nullish(),
+});
+const catalogBounds = {
+  pages: 100,
+  models: 10_000,
+  bytes: 4 * 1024 * 1024,
+  ms: 30_000,
+} as const;
+const unlistedStatus = [404, 405, 501];
+
+/** Read the whole model list, or fail. A partial list is never returned. */
+async function listModels(
+  endpoint: Endpoint,
+  key: string | null,
+  fetchPort: AiFetch = directFetch(endpoint.allowInsecureLoopback),
+): Promise<ListedModel[]> {
+  const signal = AbortSignal.timeout(catalogBounds.ms);
+  let bytes = 0;
+  const bounded: AiFetch = async (input, init) => {
+    const response = await fetchPort(input, init);
+    if (!response.body) return response;
+    const counted = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          bytes += chunk.byteLength;
+          if (bytes > catalogBounds.bytes)
+            controller.error(new ProviderFailure('unreachable'));
+          else controller.enqueue(chunk);
+        },
+      }),
+    );
+    return new Response(counted, response);
+  };
+  const page = (after: string | undefined): Promise<unknown> =>
+    endpoint.protocol === 'anthropic-messages'
+      ? anthropic(endpoint, key!, bounded).models.list(
+          { limit: 100, ...(after && { after_id: after }) },
+          { signal },
+        )
+      : // The SDK's own list drops `has_more`, which would hide a partial list.
+        openAi(endpoint, key, bounded).get('/models', {
+          signal,
+          ...(after && { query: { after } }),
+        });
+  const found = new Map<string, ListedModel>();
+  const cursors = new Set<string>();
+  let after: string | undefined;
+  for (let pages = 0; pages < catalogBounds.pages; pages++) {
+    const parsed = listing.safeParse(await page(after));
+    if (!parsed.success) throw new ProviderFailure('unreachable');
+    for (const { id, capabilities } of parsed.data.data) {
+      const facts = providerCapabilities.safeParse(capabilities).data;
+      found.set(id, {
+        id,
+        type: facts?.chat === false ? 'embedding' : 'language',
+        capabilities: {
+          ...languageFacts(facts),
+          nativeSchema: facts?.json_schema,
+        },
+      });
+    }
+    if (found.size > catalogBounds.models)
+      throw new ProviderFailure('unreachable');
+    if (!parsed.data.has_more) return [...found.values()];
+    after = parsed.data.last_id ?? parsed.data.data.at(-1)?.id;
+    if (!after || cursors.has(after)) throw new ProviderFailure('unreachable');
+    cursors.add(after);
+  }
+  throw new ProviderFailure('unreachable');
+}
+
+/** Check a provider's address and key by reading its models. Sends no prompt. */
 export async function checkProvider(
-  request: CheckRequest,
+  { endpoint }: CheckRequest,
   key: string | null,
   fetchPort?: AiFetch,
   now = Date.now,
 ): Promise<CheckResult> {
-  const { endpoint, profiles } = request;
-  let connection: Omit<Connection, 'checkedAt'>;
-  let discovered: z.infer<typeof modelFacts>[] = [];
-  let exhausted = false;
+  let connection: Omit<ConnectionCheck, 'checkedAt'>;
+  let models: CheckResult['models'] = null;
   if (!key && !endpoint.allowInsecureLoopback) {
     connection = {
       status: 'missing',
@@ -119,30 +194,18 @@ export async function checkProvider(
       auth: 'unverified',
     };
   } else {
+    const auth = (value: ConnectionCheck['auth']) =>
+      endpoint.allowInsecureLoopback ? 'not-applicable' : value;
+    const official = [
+      'https://api.anthropic.com',
+      'https://api.openai.com',
+    ].includes(new URL(endpoint.baseAddress).origin);
     try {
-      const models =
-        endpoint.protocol === 'anthropic-messages'
-          ? await anthropic(endpoint, key!, fetchPort).models.list(
-              { limit: 100 },
-              { signal: AbortSignal.timeout(15_000) },
-            )
-          : await openAi(endpoint, key, fetchPort).models.list({
-              signal: AbortSignal.timeout(15_000),
-            });
-      const parsed = z.array(modelFacts).safeParse(models.data);
-      if (!parsed.success) throw new ProviderFailure('unreachable');
-      discovered = parsed.data;
-      exhausted = !models.hasNextPage();
+      models = await listModels(endpoint, key, fetchPort);
       connection = {
         status: 'valid',
         reason: null,
-        auth: endpoint.allowInsecureLoopback
-          ? 'not-applicable'
-          : ['https://api.anthropic.com', 'https://api.openai.com'].includes(
-                new URL(endpoint.baseAddress).origin,
-              )
-            ? 'verified'
-            : 'unverified',
+        auth: auth(official ? 'verified' : 'unverified'),
       };
     } catch (error) {
       const failure = safeFailure(
@@ -150,15 +213,25 @@ export async function checkProvider(
         { protocol: endpoint.protocol, credential: key },
         true,
       );
-      connection = {
-        status: 'invalid',
-        reason: failure.reason,
-        auth: endpoint.allowInsecureLoopback
-          ? 'not-applicable'
-          : failure.reason === 'unauthorized'
-            ? 'rejected'
-            : 'unverified',
-      };
+      // Some gateways have no model list. The owner types names for those.
+      if (
+        !official &&
+        unlistedStatus.includes(failure.diagnostics?.httpStatus ?? 0)
+      ) {
+        models = 'unlisted';
+        connection = {
+          status: 'valid',
+          reason: null,
+          auth: auth('unverified'),
+        };
+      } else
+        connection = {
+          status: 'invalid',
+          reason: failure.reason,
+          auth: auth(
+            failure.reason === 'unauthorized' ? 'rejected' : 'unverified',
+          ),
+        };
     }
   }
   const checkedAt = now();
@@ -166,93 +239,52 @@ export async function checkProvider(
     endpointId: endpoint.id,
     checkedAt,
     connection: { ...connection, checkedAt },
-    profiles: profiles.map((revision) => {
-      const fact = discovered.find((model) => model.id === revision.model);
-      const facts = providerCapabilities.safeParse(fact?.capabilities).data;
-      const modelVerified = !!fact;
-      let { status, reason } = connection;
-      if (isPendingModel(revision.model)) {
-        status = 'unchecked';
-        reason = 'choose-model';
-      } else if (status === 'valid') {
-        if (!fact && exhausted) {
-          status = 'invalid';
-          reason = 'model-unavailable';
-        } else if (
-          facts?.['dimension' in revision.settings ? 'embeddings' : 'chat'] ===
-          false
-        ) {
-          status = 'invalid';
-          reason = 'operation-unsupported';
-        } else if (
-          !('dimension' in revision.settings) &&
-          revision.target.kind === 'remote' &&
-          unsupportedLanguageSettings(
-            revision.target,
-            revision.model,
-            revision.settings,
-            languageFacts(facts),
-          )
-        ) {
-          status = 'invalid';
-          reason = 'invalid-settings';
-        }
-      }
-      return {
-        revisionId: revision.id,
-        checkedAt,
-        status,
-        reason,
-        modelVerified,
-        nativeSchema: facts?.json_schema ?? null,
-      };
-    }),
+    models,
   };
 }
 
 export async function languageCall(
-  revision: Revision,
+  {
+    revision,
+    endpoint,
+    nativeSchema,
+  }: Pick<SelectedModel, 'revision' | 'endpoint' | 'nativeSchema'>,
   key: string | null,
   prompt: string,
   schema: Record<string, unknown>,
   signal: AbortSignal,
   fetchPort?: AiFetch,
-  nativeSchema?: boolean | null,
   probe = false,
 ) {
-  const target = revision.target;
-  if (
-    target.kind !== 'remote' ||
-    (!target.allowInsecureLoopback && !key) ||
-    isPendingModel(revision.model)
-  )
+  if (!endpoint || (!endpoint.allowInsecureLoopback && !key))
     throw new ProviderFailure('missing-credential');
+  const settings = languageSettings.parse(revision.settings);
   try {
     return await inferenceDeadline(signal, probe, (active, timeout) =>
-      target.protocol === 'anthropic-messages'
+      endpoint.protocol === 'anthropic-messages'
         ? messages(
-            anthropic(target, key!, fetchPort),
+            anthropic(endpoint, key!, fetchPort),
             revision.model,
-            revision.settings,
+            settings,
             prompt,
             schema,
             active,
             timeout,
           )
         : chat(
-            openAi(target, key, fetchPort),
+            openAi(endpoint, key, fetchPort),
             revision.model,
-            revision.settings,
+            settings,
             prompt,
             schema,
-            nativeSchema ?? supportsNativeSchema(target, revision.model),
+            nativeSchema ?? supportsNativeSchema(endpoint, revision.model),
             active,
             timeout,
           ),
     );
   } catch (error) {
     throw safeFailure(error, {
-      protocol: target.protocol,
+      protocol: endpoint.protocol,
       model: revision.model,
       credential: key,
       requestValues: [
@@ -260,53 +292,12 @@ export async function languageCall(
         JSON.stringify(schema),
         revision.id,
         revision.profileId,
-        target.endpointId,
-        target.baseAddress,
-        target.credentialId ?? '',
+        endpoint.id,
+        endpoint.baseAddress,
+        endpoint.credentialId ?? '',
       ],
     });
   }
 }
 
-export async function embeddingCall(
-  revision: Revision,
-  key: string | null,
-  inputs: string[],
-  signal: AbortSignal,
-  fetchPort?: AiFetch,
-  probe = false,
-) {
-  const target = revision.target;
-  if (target.kind !== 'remote' || target.protocol !== 'openai-compatible')
-    throw new ProviderFailure('operation-unsupported');
-  if (!target.allowInsecureLoopback && !key)
-    throw new ProviderFailure('missing-credential');
-  try {
-    return await inferenceDeadline(signal, probe, (active, timeout) =>
-      embeddings(
-        openAi(target, key, fetchPort),
-        revision.model,
-        inputs,
-        embeddingSettings.parse(revision.settings).dimension,
-        active,
-        timeout,
-      ),
-    );
-  } catch (error) {
-    throw safeFailure(error, {
-      protocol: target.protocol,
-      model: revision.model,
-      credential: key,
-      requestValues: [
-        ...inputs,
-        revision.id,
-        revision.profileId,
-        target.endpointId,
-        target.baseAddress,
-        target.credentialId ?? '',
-      ],
-    });
-  }
-}
-
-export { ProviderFailure, type AiFetch };
+export { directFetch, ProviderFailure, type AiFetch };

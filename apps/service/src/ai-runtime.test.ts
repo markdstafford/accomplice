@@ -1,8 +1,7 @@
 import {
   aiEndpointRuntime,
   aiInputBudgets,
-  dispatchTarget,
-  resolveTask,
+  resolveCheck,
   type FailureClass,
   type FailureDiagnostics,
 } from '@accomplice/ai';
@@ -11,12 +10,14 @@ import { ApplicationDatabase } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { z } from 'zod';
-import { installGroupingRoute } from './grouping.test-support.js';
+import { chooseModel } from './ai-setup.test-support.js';
+import { connectionWait } from './ai-connection-health.js';
 import { AiRuntime, callBasis } from './ai-runtime.js';
 import type { CallRequest } from './ai-jobs.js';
 import { pruneAiState } from './ai-recover-dead.js';
 import { aiCheckRetry, aiTimeoutDiagnostics } from './schema/ai-check-retry.js';
-import { unansweredDeadline, nextDayDelayMs } from './ai-check-retry.js';
+import { nextDayDelayMs } from './ai-check-retry.js';
+import { unansweredDeadline } from './ai-send-ledger.js';
 
 const failure = (
   failureClass: FailureClass,
@@ -32,11 +33,10 @@ const failure = (
 function fixture() {
   const db = new ApplicationDatabase(':memory:');
   db.migrate();
-  db.transaction((tx) => installGroupingRoute(tx));
-  const revision = db.read((r) => resolveTask(r, 'grouping-judge').revision);
-  if (!revision) throw new Error('Missing fixture revision');
-  const target = db.read((r) => dispatchTarget(r, revision));
-  if (target.kind !== 'remote') throw new Error('Missing fixture target');
+  const setup = chooseModel(db);
+  const target = db.read((r) => resolveCheck(r, 'grouping-pair').selected);
+  if (!target) throw new Error('Missing fixture model');
+  const { revision } = target;
   let time = 0;
   const jobs = new Jobs(db);
   const runtime = () => {
@@ -86,9 +86,9 @@ function fixture() {
     const row = health()!;
     const probe = { endpointId: row.endpointId, generation: row.generation };
     db.transaction((tx) => {
-      const target = driver.probeTarget(tx.db, probe)!;
-      expect(driver.beginProbe(tx, target, time)).toBe(true);
-      driver.finishProbe(
+      const target = driver.endpoints.probeTarget(tx.db, probe)!;
+      expect(driver.endpoints.beginProbe(tx, target, time)).toBe(true);
+      driver.endpoints.finishProbe(
         tx,
         probe,
         target.revision.id,
@@ -116,6 +116,7 @@ function fixture() {
     );
   return {
     db,
+    setup,
     jobs,
     driver,
     request,
@@ -144,7 +145,7 @@ describe('writer-owned model spending', () => {
           usable: false,
           failure: failure('quota', 402, 31_000),
         }).reason,
-      ).toBe('ai-endpoint-paused:scripted-grouping');
+      ).toBe(connectionWait(f.setup.connection('scripted').id));
       expect(f.health()).toMatchObject({
         state: 'paused',
         failureClass: 'quota',
@@ -376,7 +377,7 @@ describe('writer-owned model spending', () => {
     ).toEqual([0, 1, 2, 4, 8, 16, 24, 24]);
   });
 
-  test('a route change releases work held only by uncertain legacy spend', () => {
+  test('a model change releases work held only by uncertain legacy spend', () => {
     const f = fixture();
     try {
       const stopped = f.request(1);
@@ -386,16 +387,51 @@ describe('writer-owned model spending', () => {
       });
       f.park(101, 'ai-failed-input:legacy-without-budget');
       f.park(102, 'ai-failed-input:' + stopped.basis!.logicalKey);
-      f.park(103, 'ai-endpoint-paused:unrelated');
-      // Another task's route changed: budget-backed stops stay parked.
-      f.db.transaction((tx) =>
-        f.driver.routeChanged(tx, 'embedding', 'other:1'),
-      );
+      f.park(103, 'ai-connection-paused:unrelated');
+      // Another check's model changed: budget-backed stops stay parked.
+      f.setup.connect('other', 'other-model');
+      const before = f.db.read((r) => f.driver.choices(r));
+      f.setup.configure({ checks: { summary: 'other' } });
+      f.db.transaction((tx) => f.driver.choicesChanged(tx, before));
       expect(f.states()).toEqual([
         { id: 101, state: 'pending' },
         { id: 102, state: 'blocked' },
         { id: 103, state: 'blocked' },
       ]);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  test('changing the model for one check moves its wait and keeps the due time', () => {
+    const f = fixture();
+    try {
+      const hour = 3_600_000;
+      const work: CallRequest = { ...f.request(1), recipe: 'grouping-pair' };
+      for (const at of [100, 200])
+        f.settle(f.admit(work), work, at, {
+          usable: false,
+          failure: {
+            ...failure('network', 500),
+            httpStatus: null,
+            inferenceFailure: 'timeout',
+          },
+        });
+      const saved = () =>
+        f.db.read((r) => r.select().from(aiCheckRetry).get()!);
+      const { dueAt, phase, reason } = saved();
+      expect(dueAt).toBeGreaterThanOrEqual(hour);
+      f.setup.connect('other', 'other-model');
+      const before = f.db.read((r) => f.driver.choices(r));
+      f.setup.configure({ checks: { 'grouping-pair': 'other' } });
+      f.db.transaction((tx) => f.driver.choicesChanged(tx, before));
+      expect(saved()).toMatchObject({
+        dueAt,
+        phase,
+        reason,
+        state: 'waiting',
+        destination: f.setup.connection('other').id,
+      });
     } finally {
       f.db.close();
     }
@@ -411,8 +447,8 @@ describe('writer-owned model spending', () => {
       });
       const paused = f.health()!;
       expect(paused.state).toBe('paused');
-      f.park(101, 'ai-endpoint-paused:' + paused.endpointId);
-      f.park(102, 'ai-endpoint-paused:never-paused');
+      f.park(101, connectionWait(f.setup.connection(paused.endpointId).id));
+      f.park(102, 'ai-connection-paused:never-paused');
       f.jobs.defineJobType({
         type: 'fixture.model',
         payload: z.strictObject({}),

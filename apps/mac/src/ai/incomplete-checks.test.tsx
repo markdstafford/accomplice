@@ -24,7 +24,6 @@ test('Routing shows scoped copy, pages, retries a read error and drops a revoked
     reason: 'service-stopped',
     condition: 'soon',
     retryAtMs: null,
-    team: false,
   };
   let revoked = false;
   let error = false;
@@ -59,9 +58,8 @@ test('Routing shows scoped copy, pages, retries a read error and drops a revoked
                     label: 'Invented second conversation',
                   },
                   check: 'answered-requests',
-                  reason: 'team-permission',
-                  condition: 'team-review',
-                  team: true,
+                  reason: 'connection',
+                  condition: 'review',
                 },
               ]
             : [item],
@@ -100,6 +98,7 @@ test('Routing shows scoped copy, pages, retries a read error and drops a revoked
           session={session}
           accessEpoch={epoch}
           refreshVersion={0}
+          fixedLimit={() => false}
           timeline={timeline}
         />
       </QueryClientProvider>,
@@ -121,9 +120,9 @@ test('Routing shows scoped copy, pages, retries a read error and drops a revoked
     );
 
     await act(async () => button('Next').click());
-    await show("Claude Team isn't turned on for this check.");
+    await show('The account or billing settings need review.');
     expect(container.textContent).toContain(
-      'Review Claude Team settings to continue this check.',
+      'Review the connection in AI Settings to continue this check.',
     );
     expect(container.textContent).not.toContain(item.conversation.label);
     expect(button('Next').disabled).toBe(true);

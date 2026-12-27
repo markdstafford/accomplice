@@ -1,7 +1,12 @@
 import { and, count, eq, gte, lt, sql, sum } from 'drizzle-orm';
-import type { AiReader, AiWriter, Revision } from './configuration.js';
+import type {
+  AiReader,
+  AiWriter,
+  Endpoint,
+  Revision,
+} from './configuration.js';
 import { aiProfileRevisions, aiUsage } from './schema.js';
-import { aiSubscriptionCalls } from './schema/subscription.js';
+import { aiConnections, aiSubscriptionCalls } from './schema/connections.js';
 import { cost, emptyTokens, type Charge, type Tokens } from './rates.js';
 import type { Task } from './tasks.js';
 import type { FailureDiagnostics, OutputDiagnostics } from './outcomes.js';
@@ -16,18 +21,20 @@ export type UsageCall = {
   attemptId: string;
   task: Task;
   revision: Revision;
+  /** The API provider that takes the call. A subscription call has none. */
+  endpoint?: Endpoint | undefined;
 } & (
   | { attemptKind?: 'job'; jobId: number }
   | { attemptKind: 'maintenance' | 'probe'; jobId: null }
 );
 
 export function startCall(db: AiWriter, call: UsageCall, startedAtMs: number) {
-  const { revision, ...details } = call;
+  const { revision, endpoint, ...details } = call;
   db.insert(aiUsage)
     .values({
       ...details,
       revisionId: revision.id,
-      endpointId: revision.endpointId,
+      endpointId: endpoint?.id ?? null,
       startedAtMs,
       outcome: 'started',
       costKind: 'unknown',
@@ -44,7 +51,7 @@ export function finishCall(
   diagnostics?: Partial<FailureDiagnostics & OutputDiagnostics> & {
     failureDetail?: 'repeat-after-healthy-probe';
   },
-  teamListPriceEligible = false,
+  listPriceEligible = false,
 ) {
   db.update(aiUsage)
     .set({
@@ -53,21 +60,16 @@ export function finishCall(
       ...diagnostics,
       ...tokens,
       ...cost(
-        call.revision.target,
+        call.revision.target.kind === 'local'
+          ? 'local'
+          : (call.endpoint ?? 'subscription'),
         call.revision.model,
         tokens,
         reported,
-        teamListPriceEligible,
+        listPriceEligible,
       ),
     })
     .where(and(eq(aiUsage.id, call.id), eq(aiUsage.outcome, 'started')))
-    .run();
-}
-/** Called only from the producer's guarded placement transaction. */
-export function rejectCallPlacement(db: AiWriter, id: string) {
-  db.update(aiUsage)
-    .set({ outcome: 'invalid-output', invalidOutputReason: 'schema-mismatch' })
-    .where(and(eq(aiUsage.id, id), eq(aiUsage.outcome, 'success')))
     .run();
 }
 const tokenKeys = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
@@ -84,8 +86,8 @@ function group(id: string) {
   };
 }
 export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
-  const team = sql<number>`(${aiSubscriptionCalls.id} IS NOT NULL)`;
-  const teamBuckets = new Map<
+  const subscription = sql<number>`coalesce(${aiConnections.billing} = 'subscription', 0)`;
+  const subscriptionBuckets = new Map<
     string,
     {
       reservations: number;
@@ -102,7 +104,7 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
   const rows = db
     .select({
       id: dimension,
-      team,
+      subscription,
       handoff: aiSubscriptionCalls.handoff,
       continuation: aiSubscriptionCalls.continuation,
       costKind: aiUsage.costKind,
@@ -121,8 +123,15 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
     })
     .from(aiUsage)
     .leftJoin(aiSubscriptionCalls, eq(aiUsage.id, aiSubscriptionCalls.id))
+    .leftJoin(
+      aiConnections,
+      eq(aiConnections.id, aiSubscriptionCalls.connectionId),
+    )
     .where(
       and(
+        // A call that was never sent costs nothing. A subscription still shows
+        // it as a reservation.
+        sql`(${subscription} OR ${aiSubscriptionCalls.handoff} IS NOT 'not-sent')`,
         gte(aiUsage.startedAtMs, Date.parse(from)),
         lt(aiUsage.startedAtMs, Date.parse(to)),
       ),
@@ -131,7 +140,7 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
       dimension,
       aiUsage.costKind,
       aiUsage.currency,
-      team,
+      subscription,
       aiSubscriptionCalls.handoff,
       aiSubscriptionCalls.continuation,
     )
@@ -144,8 +153,8 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
       bucket.tokens[token] += Number(row[token] ?? 0);
       bucket.missing[token] += row.calls - row[`${token}Count`];
     }
-    if (row.team) {
-      const stats = teamBuckets.get(row.id) ?? {
+    if (row.subscription) {
+      const stats = subscriptionBuckets.get(row.id) ?? {
         reservations: 0,
         submissions: 0,
         indeterminate: 0,
@@ -154,7 +163,7 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
         missingEstimate: 0,
         listPrice: new Map(),
       };
-      teamBuckets.set(row.id, stats);
+      subscriptionBuckets.set(row.id, stats);
       stats.reservations += row.calls;
       bucket.unknownCost += row.calls;
       if (row.handoff === 'confirmed') stats.submissions += row.calls;
@@ -208,11 +217,11 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
                 .where(eq(aiProfileRevisions.id, bucket.id))
                 .get()
             : undefined;
-        const stats = teamBuckets.get(bucket.id);
+        const stats = subscriptionBuckets.get(bucket.id);
         return {
           ...bucket,
           ...(stats && {
-            team: { ...stats, listPrice: totals(stats.listPrice) },
+            subscription: { ...stats, listPrice: totals(stats.listPrice) },
           }),
           ...(profileRevision && { profileRevision }),
           reported: totals(bucket.reported),
@@ -220,21 +229,4 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
         };
       }),
   };
-}
-
-export function recoverMaintenanceCalls(db: AiWriter) {
-  db.update(aiUsage)
-    .set({
-      outcome: 'indeterminate',
-      costKind: 'unknown',
-      amount: null,
-      currency: null,
-    })
-    .where(
-      and(
-        eq(aiUsage.attemptKind, 'maintenance'),
-        eq(aiUsage.outcome, 'started'),
-      ),
-    )
-    .run();
 }

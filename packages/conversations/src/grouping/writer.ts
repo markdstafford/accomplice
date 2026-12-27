@@ -233,7 +233,6 @@ export class OutcomeGrouping {
     private now: () => number,
     private topologyChanged: (tx: DatabaseTransaction, ids: string[]) => void,
     private vectors?: GroupingVectors,
-    private teamSplitPending?: (db: ReadDatabase, key: string) => boolean,
   ) {
     jobs.defineJobType({
       ...run,
@@ -748,15 +747,10 @@ export class OutcomeGrouping {
           .where(eq(groupingWork.key, work.key))
           .run();
       if (
-        work.kind === 'split' &&
-        !reconsiderSplit &&
-        !options.denied &&
-        work.operands.kind === 'split' &&
-        !work.operands.cut &&
-        this.teamSplitPending?.(tx.db, work.key)
-      )
-        this.#considerSplit(tx, work.operands.conversation, true);
-      if (work.kind !== 'split' || reconsiderSplit) {
+        work.kind !== 'split' ||
+        reconsiderSplit ||
+        (!options.denied && this.jobs.waitsOnModelInput(tx, work.key))
+      ) {
         if (work.kind !== 'similarity' && !options.denied)
           this.jobs.wakeChangedModelInput(tx, work.key);
         this.#enqueue(tx, work.operands);
@@ -2048,11 +2042,8 @@ export class OutcomeGrouping {
         id,
         readGroupingTuning(this.config, tx.db).splitMessageCount,
       )
-    ) {
-      if (this.teamSplitPending?.(tx.db, keyOf(o)))
-        this.jobs.wakeChangedModelInput(tx, keyOf(o));
+    )
       this.#enqueue(tx, o, live);
-    }
   }
   reconsiderAfterOutcome(
     tx: DatabaseTransaction,
@@ -2154,6 +2145,34 @@ export class OutcomeGrouping {
         })(),
       (db) => this.#work(db, key)?.generation === work.generation,
     );
+    const reviewFresh = (tx: DatabaseTransaction) => {
+      tx.db
+        .insert(groupingReviewed)
+        .values(input.fresh.map((message) => ({ message })))
+        .onConflictDoNothing()
+        .run();
+      tx.db
+        .update(groupingAfterOutcome)
+        .set({ checked: true })
+        .where(inArray(groupingAfterOutcome.message, input.fresh))
+        .run();
+    };
+    // A finished outcome can bring back a window that was already answered.
+    if (work.state === 'judged' && work.revision === revision) {
+      ctx.commitIfCurrent(guards, (tx, { stale }) => {
+        if (stale) return;
+        reviewFresh(tx);
+        tx.db
+          .update(groupingWork)
+          .set({ cursor: input.complete ? null : input.fresh.at(-1)! })
+          .where(eq(groupingWork.key, key))
+          .run();
+        if (!input.complete) return continueWith(o);
+      });
+      return;
+    }
+    // A window that gets no usable answer is asked again once a message changes.
+    this.database.transaction((tx) => this.#depend(tx, key, [], manifest));
     const result = await this.call(
       ctx,
       input.prompt,
@@ -2162,7 +2181,6 @@ export class OutcomeGrouping {
       o,
       (value) => validateSplit(value, ids, input.citeable),
       'grouping-split',
-      (tx) => this.#depend(tx, key, [], manifest),
     );
     if (result.kind !== 'result')
       return result.kind === 'finished' ? undefined : result;
@@ -2188,30 +2206,12 @@ export class OutcomeGrouping {
         input,
         recordJudgment,
         result.value,
-        !!result.rejectPlacement,
       );
       const accepted = placement !== false;
-      if (!accepted && result.rejectPlacement) {
-        result.rejectPlacement(tx);
-        // The next claim parks on the consumed Team basis. The continuation
-        // doesn't move the scan cursor or publish an invalid judgment.
-        return continueWith(o);
-      }
       recordJudgment();
-      if (accepted) {
-        // Only fresh messages in an accepted window consume progress. Both
-        // previously reviewed context and in-flight appends are unaffected.
-        tx.db
-          .insert(groupingReviewed)
-          .values(input.fresh.map((message) => ({ message })))
-          .onConflictDoNothing()
-          .run();
-        tx.db
-          .update(groupingAfterOutcome)
-          .set({ checked: true })
-          .where(inArray(groupingAfterOutcome.message, input.fresh))
-          .run();
-      }
+      // Only fresh messages in an accepted window consume progress. Both
+      // previously reviewed context and in-flight appends are unaffected.
+      if (accepted) reviewFresh(tx);
       if (typeof placement === 'object') {
         this.unitsChanged(tx, placement.units);
         this.topologyChanged(tx, placement.messages);
@@ -2244,7 +2244,6 @@ export class OutcomeGrouping {
     input: NonNullable<ReturnType<typeof splitWindow>>,
     recordJudgment: () => string,
     value: z.infer<typeof splitDecision>,
-    strictWitnesses: boolean,
   ) {
     const [root, ...later] = value.segments;
     // Overlap anchors the original outcome; it is never a movable message.
@@ -2274,10 +2273,7 @@ export class OutcomeGrouping {
     if (
       !later.every(
         (segment) =>
-          (input.full &&
-            (!strictWitnesses ||
-              !('relation' in segment) ||
-              segment.relation !== 'related')) ||
+          input.full ||
           ('supportingMessageIds' in segment &&
             this.#splitLink(
               tx.db,
@@ -2494,6 +2490,18 @@ export class OutcomeGrouping {
     }
     if (!prompt) {
       ctx.commitIfCurrent(idle, () => {});
+      return;
+    }
+    // A message can change in ways that the question doesn't show.
+    if (work.revision === revision) {
+      ctx.commitIfCurrent(guards, (tx, { stale }) => {
+        if (stale) return;
+        tx.db
+          .update(groupingWork)
+          .set({ state: 'judged' })
+          .where(eq(groupingWork.key, key))
+          .run();
+      });
       return;
     }
     const reviewed = side.rows.map((m) => m.id);

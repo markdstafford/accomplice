@@ -1,8 +1,10 @@
-import { ConfigError, type Settings, type Target } from './config.js';
-import type { Kind } from './tasks.js';
+import {
+  ConfigError,
+  type Destination,
+  type LanguageSettings,
+} from './config.js';
 
-type RemoteTarget = Extract<Target, { kind: 'remote' }>;
-type LanguageSettings = Exclude<Settings, { dimension: number }>;
+type Provider = Pick<Destination, 'protocol' | 'baseAddress'>;
 type Effort = NonNullable<LanguageSettings['effort']>;
 
 export type LanguageCapabilities = {
@@ -24,7 +26,7 @@ const openAiFallbacks: readonly [RegExp, LanguageCapabilities][] = [
   [/^gpt-(4o|4\.1)($|-)/, { effort: false }],
 ];
 
-export function supportsNativeSchema(target: RemoteTarget, model: string) {
+export function supportsNativeSchema(target: Provider, model: string) {
   return (
     new URL(target.baseAddress).origin === 'https://api.openai.com' &&
     /^(gpt-4o|gpt-4\.1|gpt-5)(-|$)/.test(model)
@@ -32,7 +34,7 @@ export function supportsNativeSchema(target: RemoteTarget, model: string) {
 }
 
 export function unsupportedLanguageSettings(
-  target: RemoteTarget,
+  target: Provider,
   model: string,
   settings: LanguageSettings,
   discovered: LanguageCapabilities = {},
@@ -53,28 +55,17 @@ export function unsupportedLanguageSettings(
   );
 }
 
-export function validateOperation(
-  kind: Kind,
-  target: Target,
-  settings: Settings,
+/** Reject options the adapter cannot express. Model-dependent facts are
+ * applied when the saved model list is known. */
+export function validateSettings(
+  provider: Provider | null,
+  settings: LanguageSettings,
 ) {
-  if (target.kind === 'local') {
-    if (kind !== 'embedding') throw new ConfigError('invalid_config');
-    return;
-  }
-  if (target.kind === 'subscription') {
-    if (kind !== 'language' || 'dimension' in settings)
-      throw new ConfigError('invalid_config');
-    return;
-  }
-  if (kind === 'embedding' && target.protocol === 'anthropic-messages')
-    throw new ConfigError('invalid_config');
-  // Reject options this adapter cannot express. Model-dependent fallback
-  // facts are applied during discovery, where reported capabilities can win.
   if (
-    target.protocol === 'openai-compatible' &&
-    !('dimension' in settings) &&
-    (settings.thinking || settings.effort === 'max')
+    provider === null
+      ? Object.values(settings).some((value) => value !== undefined)
+      : provider.protocol === 'openai-compatible' &&
+        (settings.thinking || settings.effort === 'max')
   )
     throw new ConfigError('invalid_config');
 }

@@ -241,6 +241,9 @@ export class Jobs {
   unblock(tx: DatabaseTransaction, reason: string, delayMs = 0): void {
     this.#queue.unblock(tx, reason, delayMs);
   }
+  waitsOnModelInput(tx: DatabaseTransaction, key: string) {
+    return this.#queue.waitsOnModelInput(tx, key);
+  }
   /** A newer recipe basis can reselect the route; unrelated wakes preserve its pin. */
   wakeChangedModelInput(
     tx: DatabaseTransaction,

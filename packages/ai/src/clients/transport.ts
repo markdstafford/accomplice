@@ -261,14 +261,15 @@ const noProxy: AiFetch = async (input, init) => {
     outgoing.end(body ?? undefined);
   });
 };
+export const directFetch = (loopback: boolean): AiFetch =>
+  loopback ? noProxy : fetch;
 export function secureFetch(
   destination: Destination,
   fetchPort?: AiFetch,
 ): AiFetch {
   const normalized = normalizeEndpoint({ name: 'transport', ...destination });
   const base = new URL(normalized.baseAddress);
-  const send =
-    fetchPort ?? (normalized.allowInsecureLoopback ? noProxy : fetch);
+  const send = fetchPort ?? directFetch(normalized.allowInsecureLoopback);
   return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin !== base.origin || url.username || url.password)

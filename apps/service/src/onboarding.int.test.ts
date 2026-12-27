@@ -32,9 +32,12 @@ import {
   writeSlackConnection,
   writeSourceHealth,
 } from '@accomplice/sources';
+import { configureAi, connectProvider } from './ai-setup.test-support.js';
 import { waitFor } from './wait-for.test-support.js';
 import { AiHttp } from './ai-http.js';
+import { apiAdapter } from './ai-adapters.js';
 import { broker } from './ai-broker.js';
+import { SendPermits } from './ai-send-permits.js';
 import { modelNames, profileModel } from './profile-model.test-support.js';
 import { readSettings } from './settings.js';
 
@@ -104,8 +107,12 @@ function installation() {
         () => {},
       );
       const settings = readSettings({});
-      const ai = withAi && new AiHttp(worker, secrets, reader, profileModel);
-      if (ai) worker.attachBroker(broker(worker, secrets, profileModel));
+      const permits = new SendPermits();
+      const adapters = { api: apiAdapter(secrets, profileModel) };
+      const ai =
+        withAi &&
+        new AiHttp(worker, secrets, reader, adapters, permits, profileModel);
+      if (ai) worker.attachBroker(broker(worker, adapters, permits));
       type ProfileRead =
         'getProfile' | 'getProfileSuggestions' | 'listParticipants';
       let boundary:
@@ -441,32 +448,17 @@ test('authorized profile choices and rankings use committed history, retain remo
   }
   const env = await disk.start(true);
   const { client, worker } = env;
-  for (const [i, id] of ['fast', 'stronger'].entries())
-    await client.updateAiProfile({
-      params: { id },
-      body: {
-        name: id,
-        model: modelNames[i]!,
-        kind: 'language',
-        settings: {},
-        expectedRevisionId: id + ':1',
-        target: { kind: 'remote', endpointId: 'anthropic-default' },
-      },
-    });
-  const credential = await client.createAiCredential({
-    body: { name: 'Fixture key', secret: 'not-a-real-provider-key' },
-  });
-  const endpoint = (await client.listAiEndpoints({})).items[0]!;
-  await client.updateAiEndpoint({
-    params: { id: endpoint.id },
-    body: {
-      name: endpoint.name,
-      protocol: endpoint.protocol,
-      baseAddress: endpoint.baseAddress,
-      credentialId: credential.id,
-      expectedVersion: endpoint.version,
+  const { endpoint, profiles } = await connectProvider(
+    client,
+    { fast: modelNames[0]!, stronger: modelNames[1]! },
+    {
+      protocol: 'anthropic-messages',
+      baseAddress: 'https://api.anthropic.com',
+      allowInsecureLoopback: false,
+      secret: 'not-a-real-provider-key',
     },
-  });
+  );
+  await configureAi(client, { mainProfileId: profiles.fast!, enabled: true });
   await client.testAiEndpoint({ params: { id: endpoint.id } });
   expect(
     (await client.getOnboarding()).steps.find(({ id }) => id === 'ai-setup')

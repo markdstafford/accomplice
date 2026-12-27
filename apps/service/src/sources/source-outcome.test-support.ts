@@ -1,15 +1,4 @@
 import {
-  aiSubscriptionBindings,
-  claudeCandidate,
-  claudeRuntime as pinnedClaude,
-  saveSubscription,
-  subscription,
-  subscriptionRecipes,
-  type Binding,
-  type RuntimeCheck,
-} from '@accomplice/ai';
-import type { ClaudeRuntime } from '../claude-runtime.js';
-import {
   generatedFixtureSdk,
   renderBatch,
   LiveProviders,
@@ -45,7 +34,6 @@ import {
 } from '@accomplice/contract';
 import { expect } from 'vitest';
 import {
-  installGroupingRoute,
   groupingTransport,
   type ModelTurn,
   type OutcomeTurn,
@@ -54,6 +42,9 @@ import {
   type PolicyTurn,
   type GeneratedTurn,
 } from '../grouping.test-support.js';
+import { chooseClaude, chooseModel } from '../ai-setup.test-support.js';
+import type { ClaudeRuntime } from '../claude-runtime.js';
+import type { VectorFixture } from '../vector-fixture.js';
 import type { ConversationFixture } from '../database-protocol.js';
 import { waitFor } from '../wait-for.test-support.js';
 
@@ -63,9 +54,9 @@ const groupingSource = 'synthetic-outcomes';
 const groupingViewer = 'UOWNER';
 
 async function walkthrough(
-  useTeam: boolean,
+  withClaude: boolean,
   decide: (turn: ModelTurn) => unknown | Promise<unknown>,
-  vector?: (text: string) => number[],
+  vectors?: VectorFixture,
   lifecycleScript?: (turn: OutcomeTurn) => unknown | Promise<unknown>,
   viewer = groupingViewer,
   topicJudge?: (turn: TopicTurn) => unknown | Promise<unknown>,
@@ -80,33 +71,7 @@ async function walkthrough(
 ) {
   const f = await fixture(true);
   const now = f.now();
-  const binding: Binding = {
-    ...pinnedClaude,
-    revision: 1,
-    identity: 'synthetic-team',
-    label: 'Synthetic Team',
-    model: claudeCandidate,
-    plan: 'team',
-  };
-  const checked: RuntimeCheck = {
-    ...pinnedClaude,
-    identity: binding.identity,
-    label: binding.label,
-    models: [binding.model],
-    isolation: true,
-    sameContext: true,
-    recipes: Object.fromEntries(
-      Object.values(subscriptionRecipes)
-        .flat()
-        .map((recipe) => [
-          recipe,
-          {
-            context: 131_072,
-            completion: recipe === 'grouping-split' ? 16_384 : 8192,
-          },
-        ]),
-    ),
-  };
+  let account: ReturnType<typeof chooseClaude> | undefined;
   const db = new ApplicationDatabase(f.filename);
   try {
     db.migrate();
@@ -142,47 +107,6 @@ async function walkthrough(
             VALUES (${id},${id},${id},'connected',${now})`);
         tx.db.run(sql`PRAGMA ignore_check_constraints = OFF`);
       }
-      installGroupingRoute(tx, vector ? 4 : undefined);
-      if (generatedScript)
-        tx.db.run(
-          sql`UPDATE ai_routes SET profile_id='fast' WHERE task='conversation-summary'`,
-        );
-      if (useTeam) {
-        const target = JSON.stringify({
-          kind: 'subscription',
-          connectionId: 'claude-team',
-          bindingRevision: binding.revision,
-        });
-        tx.db
-          .insert(aiSubscriptionBindings)
-          .values({ revision: binding.revision, binding })
-          .run();
-        tx.db.run(sql`INSERT INTO ai_profile_revisions
-          (id, profile_id, revision_number, name, created_at_ms, model, settings, target)
-          VALUES ('fast:3', 'fast', 3, 'Synthetic Team', ${now}, ${binding.model}, '{}', ${target}),
-                 ('stronger:2', 'stronger', 2, 'Synthetic Team Summary', ${now}, ${binding.model}, '{}', ${target})`);
-        tx.db.run(
-          sql`UPDATE ai_profiles SET current_revision_id = 'fast:3' WHERE id = 'fast'`,
-        );
-        tx.db.run(
-          sql`UPDATE ai_profiles SET current_revision_id = 'stronger:2' WHERE id = 'stronger'`,
-        );
-        const selections = Object.keys(subscriptionRecipes).map((key) => ({
-          task: key as keyof typeof subscriptionRecipes,
-          revisionId: key === 'conversation-summary' ? 'stronger:2' : 'fast:3',
-          routeVersion: 1,
-        }));
-        saveSubscription(tx.db, {
-          ...subscription(tx.db),
-          version: 1,
-          generation: 1,
-          evidence: 1,
-          binding,
-          check: { at: now, value: checked },
-          grant: { binding: binding.revision, evidence: 1, selections },
-          previouslyEnabled: selections,
-        });
-      }
       expect(
         config.putInTransaction(tx, 'conversations', 'groupingQuietMs', 20, now)
           .ok,
@@ -197,6 +121,8 @@ async function walkthrough(
         ).ok,
       ).toBe(true);
     });
+    if (withClaude) account = chooseClaude(db);
+    else chooseModel(db);
   } finally {
     db.close();
   }
@@ -207,42 +133,26 @@ async function walkthrough(
       calls.push(turn);
       return decide(turn);
     },
-    vector,
     lifecycleScript,
     askScript,
     topicJudge,
     policyScript,
     generatedScript,
   );
-  const teamRuntime: ClaudeRuntime = {
-    async inspect() {
-      return checked;
-    },
-    async prepare() {
-      return {
-        observation: checked,
-        model: binding.model,
-        async countInput(input) {
-          return Buffer.byteLength(input.prompt, 'utf8') + 128;
-        },
-        async submit(input, signal) {
-          const marker =
-            '\nReturn one complete JSON value without Markdown. Match this schema:\n';
-          const prompt = input.prompt.slice(
-            0,
-            input.prompt.lastIndexOf(marker),
-          );
-          if (input.recipe === 'summary')
-            return {
-              kind: 'complete',
-              text: '{"summary":"Synthetic summary."}',
-            };
+  const claudeRuntime: ClaudeRuntime | undefined = account && {
+    inspect: async () => ({ kind: 'matching', value: account }),
+    prepare: async () => ({
+      kind: 'matching',
+      value: {
+        account,
+        async submit({ prompt }, signal) {
+          const schema = prompt.lastIndexOf('\nReturn one complete JSON value');
           const response = await provider(
             'http://127.0.0.1:9999/v1/chat/completions',
             {
               signal,
               body: JSON.stringify({
-                messages: [{ role: 'user', content: prompt }],
+                messages: [{ role: 'user', content: prompt.slice(0, schema) }],
               }),
             },
           );
@@ -256,8 +166,8 @@ async function walkthrough(
           };
         },
         close() {},
-      };
-    },
+      },
+    }),
   };
   const startClient = () =>
     f.restart({
@@ -269,7 +179,8 @@ async function walkthrough(
       ...(lifecycleScript || askScript || generatedScript
         ? { generatedProvider: provider }
         : { groupingFetch: provider }),
-      ...(useTeam && { teamRuntime }),
+      ...(claudeRuntime && { claudeRuntime }),
+      ...(vectors && { vectors }),
     });
   const client = await startClient();
   const { database, request } = client;
@@ -451,7 +362,7 @@ async function walkthrough(
       `SELECT 1 FROM embedding_entries e
     JOIN conversation_grouping_parts p ON p.id = e.input_id
     JOIN conversation_grouping_unit_versions u ON u.id = p.id AND u.position = e.input_version
-    WHERE p.anchor_id = ? AND e.space_id = 'space:scripted' AND e.has_vector
+    WHERE p.anchor_id = ? AND e.has_vector
       AND u.position = (SELECT max(v.position) FROM conversation_grouping_unit_versions v WHERE v.id = p.id)`,
       id,
     ).length;
@@ -618,12 +529,12 @@ type WalkthroughArgs =
     : never;
 const outcomeWalkthrough = (...args: WalkthroughArgs) =>
   walkthrough(false, ...args);
-const teamWalkthrough = (...args: WalkthroughArgs) =>
+const claudeWalkthrough = (...args: WalkthroughArgs) =>
   walkthrough(true, ...args);
 
 export {
   outcomeWalkthrough,
-  teamWalkthrough,
+  claudeWalkthrough,
   groupingSource,
   groupingViewer,
   type FixtureMessage,

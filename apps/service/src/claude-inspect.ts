@@ -9,15 +9,9 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import {
-  claudeCandidate,
   claudeRuntime,
-  sameRuntime,
-  subscriptionRecipes,
-  teamOutputLimit,
-  type Binding,
-  type LanguageTask,
-  type Recipe,
-  type RuntimeCheck,
+  type PauseReason,
+  type SessionAccount,
 } from '@accomplice/ai';
 import {
   claudeInitCheckCodes,
@@ -31,14 +25,20 @@ import type {
   ClaudeCompletion,
   ClaudeInput,
   ClaudeSeat,
+  ClaudeSession,
+  ExpectedSession,
 } from './claude-runtime.js';
 
+/**
+ * The plans that Claude Code names for an account. All are paid. It names none
+ * for a free account, and shows a key that it would use as a fallback.
+ */
+const paidPlans = ['pro', 'max', 'team', 'enterprise'] as const;
 const cliAccount = z.object({
   loggedIn: z.literal(true),
   apiProvider: z.literal('firstParty'),
-  subscriptionType: z
-    .string()
-    .refine((value) => value.toLowerCase() === 'team'),
+  subscriptionType: z.string().toLowerCase().pipe(z.enum(paidPlans)),
+  apiKeySource: z.literal('none').nullish(),
   authMethod: z.enum(['claude.ai', 'oauth', 'claudeAi']),
   email: z.email().max(256),
   orgId: z.string().min(1).max(256),
@@ -46,15 +46,29 @@ const cliAccount = z.object({
 });
 const sdkAccount = z.object({
   apiProvider: z.literal('firstParty'),
-  subscriptionType: z
-    .string()
-    .refine((value) => ['team', 'claude team'].includes(value.toLowerCase()))
-    .nullish(),
+  subscriptionType: z.string().max(64).nullish(),
   email: z.email().max(256),
   organization: z.string().trim().min(1).max(256),
   apiKeySource: z.literal('none').nullish(),
 });
-// The pinned Team CLI supplies this guard even in safe mode. The control
+/**
+ * The sign-in status proves the plan. The session's label is for display and
+ * can be any text the server sends, such as `Claude Team Premium`. Only a
+ * built-in label for something else contradicts the status.
+ */
+function contradictsPlan(plan: string, label: string | null | undefined) {
+  const named = label
+    ?.trim()
+    .toLowerCase()
+    .replace(/^claude /, '');
+  return (
+    named !== undefined &&
+    named !== plan &&
+    ['api', 'free', ...paidPlans].includes(named)
+  );
+}
+const sameEmail = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+// The pinned CLI supplies this guard even in safe mode. The control
 // response attests its source. The turn's init event only promises name/path.
 const guardSource = z.literal('cc-plugin-sec-default@builtin');
 const guard = z.strictObject({
@@ -64,11 +78,10 @@ const guard = z.strictObject({
 });
 const emptyList = z.array(z.unknown()).max(0);
 const pluginStatus = z.object({
-  plugins: z.tuple([guard.extend({ source: guardSource })]),
+  plugins: z.array(guard.extend({ source: guardSource })).max(1),
   commands: emptyList,
   mcpServers: emptyList,
   error_count: z.literal(0),
-  held: z.literal(false).optional(),
 });
 const skillStatus = z.object({ skills: emptyList });
 
@@ -112,11 +125,15 @@ const event = z
 const count = (n: unknown): number | null =>
   typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
 const versionOutput = claudeRuntime.code + ' (Claude Code)';
-const context = 64 * 1024; // Conservative envelope for this exact model, not a context-window claim.
+/** A conservative limit for every model, not a claim about its window. */
+export const claudeContextBytes = 64 * 1024;
 const envelope = 4096; // Reserve framing beyond the whole UTF-8 prompt and fixed system instruction.
 
-export const framedTokensUpperBound = (prompt: string) =>
-  Buffer.byteLength(prompt, 'utf8') + envelope;
+/** One byte is at least one token, so this never understates a request. */
+export const framedBytes = (prompt: string, answer: number) =>
+  Buffer.byteLength(prompt, 'utf8') + envelope + answer;
+
+const unavailable = { kind: 'unavailable' } as const;
 
 type UserTurn = {
   type: 'user';
@@ -137,7 +154,7 @@ type Session = AsyncIterable<unknown> & {
   setModel(model: string): Promise<void>;
   close(): void;
 };
-type Launch = {
+export type Launch = {
   executable: string;
   cwd: string;
   env: Record<string, string>;
@@ -154,6 +171,8 @@ export interface ClaudeBoundary {
   sdk(): Promise<{ version: string; query: Query }>;
   spawn(launch: Launch, args: readonly string[]): unknown;
   isolated?(home: string): Promise<boolean>;
+  /** End the sign-in that this folder holds. */
+  signOut(launch: Launch): Promise<void>;
 }
 
 const runFile = promisify(execFile);
@@ -198,8 +217,20 @@ export const installedBoundary: ClaudeBoundary = {
       executable,
       ['--setting-sources', '', 'auth', 'status', '--json'],
       { cwd, env, signal, maxBuffer: 16_384 },
-    );
+    ).catch((error: { code?: unknown; stdout?: string }) => {
+      // This is how it exits when no one is signed in.
+      if (error.code !== 1 || !error.stdout) throw error;
+      return { stdout: error.stdout };
+    });
     return JSON.parse(stdout) as unknown;
+  },
+  async signOut({ executable, cwd, env, signal }) {
+    await runFile(executable, ['auth', 'logout'], {
+      cwd,
+      env,
+      signal,
+      maxBuffer: 16_384,
+    });
   },
   async sdk() {
     const entry = createRequire(import.meta.url).resolve(
@@ -292,8 +323,68 @@ export function initRejectionCodes(
   return claudeInitCheckCodes.filter((code) => codes.has(code));
 }
 
+/** What every Claude process gets. It never sees the usual sign-in. */
+export function claudeLaunch(
+  home: string,
+  config: string,
+  cwd: string,
+  signal: AbortSignal,
+  settings: Record<string, string> = {},
+): Launch {
+  const { username } = userInfo();
+  if (!username?.trim()) throw new Error('No username');
+  // Without a folder, Claude Code would use this Mac's usual sign-in.
+  if (!config) throw new Error('No private folder');
+  return {
+    executable: join(
+      home,
+      '.local',
+      'share',
+      'claude',
+      'versions',
+      claudeRuntime.code,
+    ),
+    cwd,
+    env: {
+      HOME: home,
+      USER: username,
+      PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+      TMPDIR: cwd,
+      CLAUDE_CONFIG_DIR: config,
+      DISABLE_TELEMETRY: '1',
+      DISABLE_AUTOUPDATER: '1',
+      ...settings,
+    },
+    signal,
+  };
+}
+/** Why this Mac's Claude Code must not run, or undefined. */
+export async function checkInstallation(
+  launch: Launch,
+  boundary: ClaudeBoundary,
+): Promise<PauseReason | undefined> {
+  const { signal, env } = launch;
+  if (
+    boundary.isolated &&
+    !(await wait(() => boundary.isolated!(env.HOME!), signal))
+  )
+    return 'isolation-unverified';
+  if ((await wait(() => boundary.version(launch), signal)) !== versionOutput)
+    return 'version-unsupported';
+}
+/** Sign this folder out, and prove it. */
+export async function signOutOf(launch: Launch, boundary: ClaudeBoundary) {
+  if (await checkInstallation(launch, boundary)) return false;
+  await wait(() => boundary.signOut(launch), launch.signal);
+  return signedOut(await wait(() => boundary.account(launch), launch.signal));
+}
+const signedOut = (status: unknown) =>
+  z.object({ loggedIn: z.literal(false) }).safeParse(status).success;
+
 async function terminal(
   session: Session,
+  model: string,
+  guards: number,
   signal: AbortSignal,
   handed: () => boolean,
 ): Promise<ClaudeCompletion> {
@@ -329,7 +420,7 @@ async function terminal(
           .object({
             session_id: z.string().min(1),
             claude_code_version: z.literal(claudeRuntime.code),
-            model: z.literal(claudeCandidate),
+            model: z.literal(model),
             apiKeySource: z.enum(['none', 'oauth']),
             tools: z.array(z.unknown()).max(0),
             mcp_servers: z.array(z.unknown()).max(0),
@@ -337,7 +428,8 @@ async function terminal(
               .array(z.unknown())
               .refine(
                 (items) =>
-                  items.length === 1 && guard.safeParse(items[0]).success,
+                  items.length === guards &&
+                  items.every((item) => guard.safeParse(item).success),
               ),
             plugin_errors: emptyList.optional(),
             skills: emptyList.optional(),
@@ -374,9 +466,8 @@ async function terminal(
         const frame = stream.data;
         if (frame.type === 'message_start') {
           if (
-            !z
-              .object({ model: z.literal(claudeCandidate) })
-              .safeParse(frame.message).success
+            !z.object({ model: z.literal(model) }).safeParse(frame.message)
+              .success
           )
             return reject('invalid-stream-model');
           streams++;
@@ -417,7 +508,7 @@ async function terminal(
           !m.error &&
           !z
             .object({
-              model: z.literal(claudeCandidate),
+              model: z.literal(model),
               content: z.array(
                 z.object({
                   type: z.enum(['thinking', 'redacted_thinking', 'text']),
@@ -453,10 +544,8 @@ async function terminal(
       const models = Object.entries(end.data.modelUsage ?? {});
       if (
         models.some(
-          ([model, details]) =>
-            model !== claudeCandidate ||
-            typeof details !== 'object' ||
-            details === null,
+          ([used, details]) =>
+            used !== model || typeof details !== 'object' || details === null,
         )
       )
         return reject('invalid-terminal-model-usage');
@@ -492,12 +581,14 @@ async function terminal(
 
 export async function checkedClaudeSession(
   home: string,
+  config: string,
   tempParent: string,
   signal: AbortSignal,
-  expected?: { binding: Binding; recipe: Recipe; limit: number },
+  expected?: ExpectedSession,
   boundary: ClaudeBoundary = installedBoundary,
-  incompatible?: () => void,
-): Promise<ClaudeSeat | null> {
+): Promise<ClaudeSession> {
+  const incompatible = (reason: PauseReason) =>
+    ({ kind: 'incompatible', reason }) as const;
   const cwd = await mkdtemp(join(tempParent, 'accomplice-claude-'));
   const abort = new AbortController();
   const stop = AbortSignal.any([signal, abort.signal]);
@@ -524,22 +615,8 @@ export async function checkedClaudeSession(
     void rm(cwd, { recursive: true, force: true }).catch(() => {});
   };
   try {
-    const username = userInfo().username;
-    if (!username?.trim()) return null;
-    const executable = join(
-      home,
-      '.local',
-      'share',
-      'claude',
-      'versions',
-      claudeRuntime.code,
-    );
     const limit = expected?.limit ?? 4096;
-    const env = {
-      HOME: home,
-      USER: username,
-      PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
-      TMPDIR: cwd,
+    const launch = claudeLaunch(home, config, cwd, stop, {
       CLAUDE_AGENT_SDK_CLIENT_APP: 'Accomplice',
       CLAUDE_AGENT_SDK_VERSION: claudeRuntime.sdk,
       CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
@@ -548,41 +625,18 @@ export async function checkedClaudeSession(
       CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       DISABLE_COMPACT: '1',
-      DISABLE_TELEMETRY: '1',
-      DISABLE_AUTOUPDATER: '1',
-    };
-    const launch = { executable, cwd, env, signal: stop };
-    if (
-      boundary.isolated &&
-      !(await wait(() => boundary.isolated!(home), stop))
-    )
-      return null;
-    if ((await wait(() => boundary.version(launch), stop)) !== versionOutput) {
-      incompatible?.();
-      return null;
-    }
-    const cli = cliAccount.parse(
-      await wait(() => boundary.account(launch), stop),
-    );
+    });
+    const { executable, env } = launch;
+    const unusable = await checkInstallation(launch, boundary);
+    if (unusable) return incompatible(unusable);
+    const status = await wait(() => boundary.account(launch), stop);
+    if (signedOut(status)) return incompatible('sign-in-required');
+    const signedIn = cliAccount.safeParse(status);
+    if (!signedIn.success) return incompatible('account-unverified');
+    const cli = signedIn.data;
     const sdk = await wait(() => boundary.sdk(), stop);
-    if (sdk.version !== claudeRuntime.sdk) {
-      incompatible?.();
-      return null;
-    }
-    const recipes: RuntimeCheck['recipes'] = {};
-    for (const [task, names] of Object.entries(subscriptionRecipes))
-      for (const recipe of names)
-        recipes[recipe] = {
-          context,
-          completion: teamOutputLimit(task as LanguageTask, recipe),
-        };
-    if (
-      expected &&
-      (expected.binding.model !== claudeCandidate ||
-        recipes[expected.recipe]?.completion !== limit)
-    )
-      return null;
-
+    if (sdk.version !== claudeRuntime.sdk)
+      return incompatible('version-unsupported');
     let spawned = false;
     const checked = sdk.query({
       prompt: (async function* () {
@@ -598,7 +652,7 @@ export async function checkedClaudeSession(
         }
       })(),
       options: {
-        model: claudeCandidate,
+        ...(expected && { model: expected.model }),
         cwd,
         env,
         abortController: abort,
@@ -654,79 +708,77 @@ export async function checkedClaudeSession(
       },
     });
     session = checked;
-    const account = sdkAccount.parse(
+    const reported = sdkAccount.safeParse(
       await wait(() => checked.accountInfo(), stop),
     );
-    if (account.email !== cli.email || account.organization !== cli.orgName) {
-      incompatible?.();
-      return null;
-    }
-    const models = modelInfo.parse(
-      await wait(() => checked.supportedModels(), stop),
-    );
-    if (!models.some((m) => (m.resolvedModel ?? m.value) === claudeCandidate))
-      return null;
-    if ((await wait(() => checked.mcpServerStatus(), stop)).length || !spawned)
-      return null;
+    if (
+      !reported.success ||
+      !sameEmail(reported.data.email, cli.email) ||
+      reported.data.organization !== cli.orgName ||
+      contradictsPlan(cli.subscriptionType, reported.data.subscriptionType)
+    )
+      return incompatible('account-unverified');
+    const found = {
+      identity: createHash('sha256')
+        .update(JSON.stringify([cli.email.toLowerCase(), cli.orgId]))
+        .digest('hex'),
+      label: (cli.email + ' · ' + cli.orgName).slice(0, 256),
+      // Aliases such as `default` can name a model that is also listed itself.
+      models: [
+        ...new Set(
+          modelInfo
+            .parse(await wait(() => checked.supportedModels(), stop))
+            .map((m) => m.resolvedModel ?? m.value),
+        ),
+      ],
+    } satisfies SessionAccount;
+    if (expected && expected.identity !== found.identity)
+      return incompatible('account-changed');
+    if (expected && !found.models.includes(expected.model))
+      return { kind: 'model-unavailable', value: found };
+    if (!spawned) return unavailable;
     // Verify the actual session before releasing any input. A held reload
     // describes stale state. Neither a missing control nor an error is proof.
-    emptyList.parse(await wait(() => checked.supportedCommands(), stop));
-    pluginStatus.parse(
-      await wait(
-        () =>
-          checked.reloadPlugins({
-            holdOnCacheImpact: true,
-            refuseIfBusy: true,
-          }),
-        stop,
-      ),
+    const plugins = await wait(
+      () =>
+        checked.reloadPlugins({ holdOnCacheImpact: true, refuseIfBusy: true }),
+      stop,
     );
-    skillStatus.parse(await wait(() => checked.reloadSkills(), stop));
+    if (z.object({ held: z.literal(true) }).safeParse(plugins).success)
+      return unavailable;
+    const listed = pluginStatus.safeParse(plugins);
+    const guards = listed.data?.plugins.length ?? 0;
+    if (
+      !listed.success ||
+      // Team always has the guard. Other plans may have it or no plugin.
+      (cli.subscriptionType === 'team' && guards !== 1) ||
+      !emptyList.safeParse(await wait(() => checked.mcpServerStatus(), stop))
+        .success ||
+      !emptyList.safeParse(await wait(() => checked.supportedCommands(), stop))
+        .success ||
+      !skillStatus.safeParse(await wait(() => checked.reloadSkills(), stop))
+        .success
+    )
+      return incompatible('isolation-unverified');
     // The model listing is not the selection. Require an exact, acknowledged
     // set_model on this context, before permitting the first user turn.
-    await wait(() => checked.setModel(claudeCandidate), stop);
-    const observation = {
-      ...claudeRuntime,
-      identity: createHash('sha256')
-        .update(JSON.stringify([account.email, cli.orgId]))
-        .digest('hex'),
-      label: (account.email + ' · ' + cli.orgName).slice(0, 256),
-      models: [claudeCandidate],
-      isolation: true,
-      sameContext: true,
-      recipes,
-    };
-    if (expected && !sameRuntime(expected.binding, observation)) {
-      incompatible?.();
-      return null;
-    }
+    if (expected) await wait(() => checked.setModel(expected.model), stop);
     clearTimeout(prepareTimeout);
     accepted = true;
     let used = false;
     const onAbort = () => close();
     signal.addEventListener('abort', onAbort, { once: true });
-    return {
-      model: claudeCandidate,
-      observation,
-      async countInput(input) {
-        if (
-          !expected ||
-          input.recipe !== expected.recipe ||
-          input.completionLimit !== limit
-        )
-          return NaN;
-        return framedTokensUpperBound(input.prompt);
-      },
+    const seat: ClaudeSeat = {
+      account: found,
       async submit(input, permitSignal, expiresAt = Infinity) {
         if (
           used ||
           !expected ||
-          input.recipe !== expected.recipe ||
           input.completionLimit !== limit ||
           permitSignal.aborted ||
           stop.aborted ||
           expiresAt <= Date.now() ||
-          framedTokensUpperBound(input.prompt) + limit > context
+          framedBytes(input.prompt, limit) > claudeContextBytes
         )
           return { kind: 'pre-send' };
         used = true;
@@ -739,7 +791,8 @@ export async function checkedClaudeSession(
         try {
           prompt.resolve({ text: input.prompt, expiry: answerBy });
           return await wait(
-            () => terminal(checked, done, () => handedOff),
+            () =>
+              terminal(checked, expected.model, guards, done, () => handedOff),
             done,
           );
         } catch {
@@ -755,8 +808,9 @@ export async function checkedClaudeSession(
         close();
       },
     };
+    return { kind: 'matching', value: seat };
   } catch {
-    return null;
+    return unavailable;
   } finally {
     if (!accepted) close();
   }
@@ -765,17 +819,21 @@ export async function checkedClaudeSession(
 export type ClaudeCommand =
   | {
       action: 'prepare';
-      expected?: { binding: Binding; recipe: Recipe; limit: number };
+      expected?: ExpectedSession;
     }
   | { action: 'submit'; input: ClaudeInput; expiresAt: number | null };
+
+/** What the child found, without the seat it keeps. */
+export type ClaudePrepared =
+  | Exclude<ClaudeSession, { kind: 'matching' }>
+  | { kind: 'matching'; value: SessionAccount };
 
 /** Existing worker protocol; fixture children can serve it without launching the SDK. */
 export function serveClaudeWorker(
   prepare: (
     signal: AbortSignal,
-    expected: Extract<ClaudeCommand, { action: 'prepare' }>['expected'],
-    incompatible?: () => void,
-  ) => Promise<ClaudeSeat | null>,
+    expected: ExpectedSession | undefined,
+  ) => Promise<ClaudeSession>,
 ): void {
   const stop = new AbortController();
   let seat: ClaudeSeat | null = null;
@@ -788,17 +846,13 @@ export function serveClaudeWorker(
     void (async () => {
       if (message.action === 'prepare' && !prepared) {
         prepared = true;
-        let incompatible = false;
-        seat = await prepare(stop.signal, message.expected, () => {
-          incompatible = true;
-        });
-        process.send?.(
-          seat
-            ? { observation: seat.observation, model: seat.model }
-            : incompatible
-              ? { kind: 'incompatible' }
-              : null,
-        );
+        const found = await prepare(stop.signal, message.expected);
+        let reply: ClaudePrepared;
+        if (found.kind === 'matching') {
+          seat = found.value;
+          reply = { kind: 'matching', value: seat.account };
+        } else reply = found;
+        process.send?.(reply);
       } else if (message.action === 'submit' && seat) {
         const result = await seat.submit(
           message.input,
@@ -831,15 +885,9 @@ export function serveClaudeWorker(
 
 if (process.argv[2] === '--private-claude-worker' && process.send) {
   const home = process.env.HOME!;
+  const config = process.env.CLAUDE_CONFIG_DIR!;
   const temp = process.cwd();
-  serveClaudeWorker((signal, expected, incompatible) =>
-    checkedClaudeSession(
-      home,
-      temp,
-      signal,
-      expected,
-      installedBoundary,
-      incompatible,
-    ),
+  serveClaudeWorker((signal, expected) =>
+    checkedClaudeSession(home, config, temp, signal, expected),
   );
 }

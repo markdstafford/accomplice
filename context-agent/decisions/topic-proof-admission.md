@@ -34,7 +34,9 @@ on the same persisted evaluation identity.
 - Follow historical proof support and both endpoints of typed source facts, not generic links.
   Real authority loss still rechecks permissions before the writer commits.
 - Compare binding, row birth, topology, rendered coverage and semantic support, and the ordered
-  candidates and semantic roster. Matching hashes still require fresh, permitted model bases.
+  candidates. Matching hashes still require fresh, permitted model bases. A roster change that
+  leaves the question alone is saved without asking: a topic can be outside the question because
+  the owner placed it, its vector ranks too low, or the candidate cap is full.
   Store no prompt text in the ledger.
 - Defer imported work through a separate cursor that visits only unevaluated rows. It must not
   overwrite the pending cursor for a topic-wide change.

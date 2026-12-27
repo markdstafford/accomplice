@@ -27,6 +27,15 @@
       },
       "cache": false
     },
+    "settings-fixture": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["^build"],
+      "options": {
+        "command": "vite --port 43129",
+        "cwd": "apps/mac"
+      },
+      "cache": false
+    },
     "rust-check": {
       "executor": "nx:run-commands",
       "dependsOn": ["build"],

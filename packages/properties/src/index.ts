@@ -39,6 +39,7 @@ export {
   attentionCoverage,
   attentionMessagesRead,
   modelRecipeFingerprint,
+  recipeUnchanged,
   materialEvidenceCurrent,
   materialSourceHeld,
   captureExternal as readMaterialEvidence,

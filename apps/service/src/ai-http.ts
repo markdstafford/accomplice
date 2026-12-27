@@ -1,8 +1,6 @@
 import { z } from 'zod';
 import {
   aiEmbeddingsProgress,
-  aiSubscriptionState,
-  type AiSubscriptionAction,
   type ContractReply,
   validateReply,
   projectAiEmbeddingsStatus,
@@ -11,11 +9,21 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   checkProvider,
   ConfigError,
+  connectionsInUse,
+  languageSettingsRow,
+  loginOf,
   readConfiguration,
+  recipes,
+  checkSteps,
   snapshot,
   type AiFetch,
+  type Credential,
+  type Endpoint,
   type Edit,
+  type Recipe,
+  type SessionObservation,
 } from '@accomplice/ai';
+import { SignIns } from './ai-sign-ins.js';
 import { routes, type ErrorCode, type OperationId } from '@accomplice/contract';
 import type { ActionIdentity, CommittedReader } from '@accomplice/store';
 import { validBearer } from './access.js';
@@ -25,8 +33,9 @@ import {
   secretReceiptKey,
   type InFlightActions,
 } from './actions.js';
-import type { ClaudeRuntime, ClaudeHandoff } from './claude-runtime.js';
 import type { AiDatabase } from './database-protocol.js';
+import type { Adapters } from './ai-adapters.js';
+import type { SendPermits } from './ai-send-permits.js';
 import type { AiRead } from './ai-writer.js';
 import type { Input } from './http-contract.js';
 import type { PublicationPermit } from './live/permit.js';
@@ -38,16 +47,28 @@ export class AiHttp {
   readonly #cursorKey = randomBytes(32);
   #reconciliation?: Promise<void> | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #teamTimer: ReturnType<typeof setTimeout> | undefined;
-  #teamRecovery: Promise<void> | undefined;
-  #teamAccess: Buffer | undefined;
   #closed = false;
   #delay = 1_000;
 
+  readonly #checks = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #looking = new Set<string>();
+  /** Looks whose result could not be saved, by connection, with the next try. */
+  readonly #unsaved = new Map<
+    string,
+    { due: number; delay: number; at: number }
+  >();
+  /** When each old model list was last read again. */
+  readonly #listed = new Map<string, number>();
+  readonly #stop = new AbortController();
+  readonly #signIns: SignIns;
+
+  /** Resolves once the sign-ins under way have ended. */
   close() {
     this.#closed = true;
+    this.#stop.abort();
     clearTimeout(this.#timer);
-    clearTimeout(this.#teamTimer);
+    for (const timer of this.#checks.values()) clearTimeout(timer);
+    return this.#signIns.close();
   }
 
   async credentialUnavailable(observation: { id: string; version: number }) {
@@ -72,13 +93,85 @@ export class AiHttp {
     private readonly db: AiDatabase,
     private readonly secrets: ManagedSecrets,
     private readonly reader: CommittedReader,
+    private readonly adapters: Adapters,
+    private readonly permits: SendPermits,
     private readonly fetchPort?: AiFetch,
     private readonly permit?: PublicationPermit,
-    private readonly claude?: {
-      runtime: ClaudeRuntime;
-      handoff: ClaudeHandoff;
-    },
-  ) {}
+    report: (code: string, login?: string) => void = () => {},
+  ) {
+    this.#signIns = new SignIns(
+      db,
+      reader,
+      adapters,
+      (connectionId) => {
+        this.permits.withdraw(connectionId);
+        this.scheduleChecks();
+      },
+      report,
+    );
+  }
+
+  /** Go on from what the database says. */
+  start() {
+    this.scheduleChecks();
+    this.#signIns.follow();
+  }
+  /**
+   * Look at each signed-in account when its time comes, while AI is on. The
+   * time is saved, so a restart or a pause in service keeps it.
+   */
+  scheduleChecks() {
+    for (const timer of this.#checks.values()) clearTimeout(timer);
+    this.#checks.clear();
+    if (this.#closed) return;
+    const waiting = this.reader.readCommitted((db) =>
+      languageSettingsRow(db).enabled
+        ? connectionsInUse(db).map((connection) => ({
+            ...connection,
+            login: loginOf(db, connection),
+          }))
+        : [],
+    );
+    for (const connection of waiting) {
+      const { id, nextCheckAtMs, login } = connection;
+      const inspect = this.adapters[connection.kind]?.inspect;
+      if (nextCheckAtMs === null || !inspect || !login) continue;
+      if (this.#looking.has(id)) continue;
+      const unsaved = this.#unsaved.get(id);
+      const failed = unsaved?.due === nextCheckAtMs ? unsaved : undefined;
+      const timer = setTimeout(
+        () => {
+          this.#looking.add(id);
+          void inspect(login, this.#stop.signal)
+            .then((value) => this.observe(connection, value))
+            .then(
+              () => this.#unsaved.delete(id),
+              () => {
+                // The saved time has passed and stays so until a save works.
+                const delay = Math.min((failed?.delay ?? 7_500) * 2, 300_000);
+                const at = Date.now() + delay;
+                this.#unsaved.set(id, { due: nextCheckAtMs, delay, at });
+              },
+            )
+            .finally(() => {
+              this.#looking.delete(id);
+              this.scheduleChecks();
+            });
+        },
+        Math.max(0, (failed?.at ?? nextCheckAtMs) - Date.now()),
+      );
+      timer.unref();
+      this.#checks.set(id, timer);
+    }
+  }
+  async observe(
+    { id, generation }: { id: string; generation: number },
+    value: SessionObservation,
+  ) {
+    if (this.#closed) return;
+    if (value.kind === 'incompatible') this.permits.withdraw(id);
+    await this.db.aiObserveConnection({ id, generation, value });
+  }
 
   reconcile() {
     return (this.#reconciliation ??= this.#reconcile().finally(() => {
@@ -111,9 +204,75 @@ export class AiHttp {
     if (unavailable) this.#recheckLater();
     else if (!this.#timer) this.#delay = 1_000;
   }
+  /** Read old model lists again. A failure leaves the saved list in place. */
+  #refreshModels() {
+    if (this.#closed) return;
+    const now = Date.now();
+    const old = this.reader.readCommitted((db) =>
+      connectionsInUse(db)
+        .filter(
+          ({ catalogCheckedAtMs }) =>
+            catalogCheckedAtMs !== null && now - catalogCheckedAtMs >= listAge,
+        )
+        .map((connection) => {
+          const { endpoints, credentials } = snapshot(db);
+          const endpoint = endpoints.find(
+            (e) => e.id === connection.endpointId,
+          );
+          return {
+            ...connection,
+            login: loginOf(db, connection),
+            endpoint,
+            credential: credentials.find(
+              (c) => c.id === endpoint?.credentialId,
+            ),
+          };
+        }),
+    );
+    for (const connection of old) {
+      const { id, activeBinding: binding } = connection;
+      if (binding === null || (this.#listed.get(id) ?? 0) > now - listRetry)
+        continue;
+      this.#listed.set(id, now);
+      void this.#refreshList(connection, binding).catch(() => {});
+    }
+  }
+  async #refreshList(
+    connection: {
+      id: string;
+      kind: string;
+      generation: number;
+      login: string | undefined;
+      endpoint: Endpoint | undefined;
+      credential: Credential | undefined;
+    },
+    binding: number,
+  ) {
+    const { id, kind, login, endpoint, credential } = connection;
+    if (endpoint) {
+      const key = credential
+        ? await this.secrets.readAi(credential.secretRef)
+        : null;
+      const { models } = await checkProvider(
+        { endpoint, ...(credential && { credential }) },
+        key,
+        this.fetchPort,
+      );
+      if (models && !this.#closed)
+        await this.db.aiSaveModelList({ id, binding, models });
+    } else if (login) {
+      const seen = await this.adapters[kind]?.inspect?.(
+        login,
+        this.#stop.signal,
+      );
+      if (seen && seen.kind !== 'unavailable')
+        await this.observe(connection, seen);
+    }
+  }
   async read(query: AiRead) {
+    if (query.kind === 'models') this.#refreshModels();
     if (
-      query.kind === 'routes' ||
+      query.kind === 'configuration' ||
       query.kind === 'embeddings-status' ||
       query.kind === 'credentials' ||
       query.kind === 'readiness' ||
@@ -126,8 +285,7 @@ export class AiHttp {
       query.kind !== 'storage-gates' &&
       query.kind !== 'embeddings-status' &&
       query.kind !== 'usage' &&
-      query.kind !== 'subscription' &&
-      query.kind !== 'routes' &&
+      query.kind !== 'configuration' &&
       query.kind !== 'endpoints' &&
       query.kind !== 'readiness'
     ) {
@@ -175,113 +333,17 @@ export class AiHttp {
       return errorReply('storage_unavailable');
     }
   }
-  async updateSubscription(
-    identity: ActionIdentity,
-    action: AiSubscriptionAction,
-  ) {
-    if (!this.db.aiSubscription) return errorReply('storage_unavailable');
-    const input = { identity, action };
-    const previous = await this.db.aiSubscription(input, 'prepare');
-    if (previous) return previous;
-    const runtime = this.claude?.runtime;
-    const session =
-      action.action === 'check'
-        ? await runtime
-            ?.inspectSession?.()
-            .catch(() => ({ kind: 'unavailable' as const }))
-        : undefined;
-    const checked =
-      action.action !== 'check'
-        ? undefined
-        : session?.kind === 'matching'
-          ? session.value
-          : session
-            ? null
-            : ((await runtime?.inspect().catch(() => null)) ?? null);
-    const commit = async () => {
-      const reply = await this.db.aiSubscription!(
-        {
-          ...input,
-          ...(checked !== undefined && { checked }),
-          ...(session?.kind === 'incompatible' && { incompatible: true }),
-        },
-        'commit',
-      );
-      if (
-        reply?.status === 200 &&
-        (action.action === 'disable' ||
-          action.action === 'disconnect' ||
-          action.action === 'select' ||
-          (action.action === 'check' &&
-            aiSubscriptionState.parse(reply.body).pause?.reason === 'runtime'))
-      )
-        this.claude?.handoff.cancel();
-      if (action.action === 'check' && reply?.status === 200) {
-        this.#scheduleTeamCheck(
-          aiSubscriptionState.parse(reply.body).availability?.nextCheckAt,
-        );
-      }
-      return reply ?? errorReply('storage_unavailable');
-    };
-    return this.claude ? this.claude.handoff.serialize(commit) : commit();
-  }
-  recoverSubscription(access: Buffer) {
-    this.#teamAccess = access;
-    return (this.#teamRecovery ??= this.#recoverSubscription(access).finally(
-      () => {
-        this.#teamRecovery = undefined;
-      },
-    ));
-  }
-  #scheduleTeamCheck(at: number | null | undefined) {
-    clearTimeout(this.#teamTimer);
-    if (at == null || this.#closed || !this.#teamAccess) return;
-    const access = this.#teamAccess;
-    this.#teamTimer = setTimeout(
-      () => {
-        void this.recoverSubscription(access).catch(() =>
-          this.#scheduleTeamCheck(Date.now() + 15_000),
-        );
-      },
-      Math.max(0, at - Date.now()),
-    );
-    this.#teamTimer.unref();
-  }
-  async #recoverSubscription(access: Buffer) {
-    if (this.#closed || !this.claude || !this.db.aiSubscription) return;
-    const snapshot = await this.read({ kind: 'subscription' });
-    if (snapshot.status !== 200) {
-      this.#scheduleTeamCheck(Date.now() + 15_000);
-      return;
-    }
-    const state = aiSubscriptionState.parse(snapshot.body);
-    const at = state.availability?.nextCheckAt;
-    if (state.pause?.reason !== 'restart' && (at == null || at > Date.now())) {
-      this.#scheduleTeamCheck(at);
-      return;
-    }
-    const action = { action: 'check', expectedVersion: state.version } as const;
-    const identity = actionIdentity(
-      randomUUID(),
-      'updateAiSubscription',
-      {},
-      action,
-      secretReceiptKey(access),
-    );
-    const reply = await this.updateSubscription(identity, action);
-    if (reply.status !== 200) this.#scheduleTeamCheck(Date.now() + 15_000);
-  }
   async mutate(
     action: ActionIdentity,
     edit: Edit,
     access: Buffer,
     secret?: string,
-    embeddingConfirmation?: string,
   ) {
     if (
       secret &&
       (validBearer('Bearer ' + secret, access) ||
-        (edit.kind === 'credential' && edit.name.includes(secret)))
+        ('name' in edit && edit.name.includes(secret)) ||
+        (edit.kind === 'api' && edit.value.name.includes(secret)))
     )
       return errorReply('invalid_config');
     const request = {
@@ -289,7 +351,6 @@ export class AiHttp {
       edit,
       nonce: randomUUID(),
       at: Date.now(),
-      ...(embeddingConfirmation && { embeddingConfirmation }),
     };
     const prepared = await this.db.aiPrepare(request);
     if ('reply' in prepared) return prepared.reply;
@@ -305,28 +366,79 @@ export class AiHttp {
           return checkProvider(check, key, this.fetchPort);
         }),
       );
-      const finish = async () => {
-        const reply = await this.db.aiCommit({
+      const { session } = prepared;
+      const observed =
+        session &&
+        ((await this.adapters[session.kind]?.inspect?.(
+          session.login,
+          this.#stop.signal,
+        )) ?? { kind: 'unavailable' as const });
+      try {
+        return await this.db.aiCommit({
           request,
           stamp: prepared.stamp,
           slot,
           results,
+          ...(observed && { observed }),
         });
-        if (reply.status >= 200 && reply.status < 300) {
-          if (edit.kind === 'profile' && edit.expectedRevisionId)
-            this.claude?.handoff.cancel({ profileId: edit.id });
-          if (edit.kind === 'route')
-            this.claude?.handoff.cancel({ task: edit.task });
-        }
-        return reply;
-      };
-      return this.claude && (edit.kind === 'profile' || edit.kind === 'route')
-        ? this.claude.handoff.serialize(finish)
-        : finish();
+      } finally {
+        // A request that was allowed before this edit must not leave after it.
+        // The edit may have committed even when its reply was lost.
+        this.permits.withdraw();
+        this.scheduleChecks();
+        this.#signIns.follow();
+      }
     };
     return secret === undefined
       ? commit(null)
       : this.secrets.stageAi(action, secret, commit);
+  }
+}
+
+/** A saved model list is read again after a day, when someone looks at it. */
+const listAge = 86_400_000;
+const listRetry = 900_000;
+
+/** An unknown pair names no step, and the edit is refused. */
+const recipeOf = (choice: { check: string; step: string }): Recipe | '' =>
+  recipes.find(
+    (recipe) =>
+      checkSteps[recipe].check === choice.check &&
+      checkSteps[recipe].step === choice.step,
+  ) ?? '';
+
+function connectionEdit(
+  id: string,
+  body: Input<'changeAiConnection'>['body'],
+): Edit {
+  const { expectedVersion } = body;
+  switch (body.action) {
+    case 'edit-typed-models':
+      return {
+        kind: 'typed-models',
+        id,
+        expectedVersion,
+        models: body.models,
+      };
+    case 'review-hold':
+      return { kind: body.action, id, expectedVersion, call: body.call };
+    case 'start-sign-in':
+    case 'sign-in-again':
+      return { kind: body.action, id, expectedVersion, attempt: randomUUID() };
+    case 'confirm-account':
+    case 'cancel-sign-in':
+      return { kind: body.action, id, expectedVersion, attempt: body.attempt };
+    case 'replace-key':
+      return {
+        kind: body.action,
+        id,
+        expectedVersion,
+        credentialId: randomUUID(),
+        stage: true,
+      };
+    case 'recheck':
+    case 'disconnect':
+      return { kind: body.action, id, expectedVersion };
   }
 }
 
@@ -341,7 +453,6 @@ export function aiHandlers(
     input: Input<K>,
     edit: Edit,
     secret?: string,
-    embeddingConfirmation?: string,
   ) {
     const identity = actionIdentity(
       input.identity,
@@ -352,44 +463,78 @@ export function aiHandlers(
     );
     return actions.run(
       identity,
-      () => get().mutate(identity, edit, access, secret, embeddingConfirmation),
+      () => get().mutate(identity, edit, access, secret),
       conflict,
     );
   }
   return {
-    getAiSubscription: () => get().read({ kind: 'subscription' }),
-    updateAiSubscription(input: Input<'updateAiSubscription'>) {
-      const identity = actionIdentity(
-        input.identity,
-        'updateAiSubscription',
-        input.params,
-        input.body,
-        secretReceiptKey(access),
-      );
-      return actions.run(
-        identity,
-        () => get().updateSubscription(identity, input.body),
-        conflict,
+    getAiConfiguration: () => get().read({ kind: 'configuration' }),
+    updateAiConfiguration: (input: Input<'updateAiConfiguration'>) => {
+      const { expectedVersion, mainProfileId, enabled, checks } = input.body;
+      return mutate('updateAiConfiguration', input, {
+        kind: 'configuration',
+        expectedVersion,
+        ...(mainProfileId !== undefined && { main: mainProfileId }),
+        ...(enabled !== undefined && { enabled }),
+        ...(checks && {
+          checks: Object.fromEntries(
+            checks.map((choice) => [recipeOf(choice), choice.profileId]),
+          ),
+        }),
+      });
+    },
+    listAiConnections: () => get().read({ kind: 'connections' }),
+    changeAiConnection: (input: Input<'changeAiConnection'>) =>
+      mutate(
+        'changeAiConnection',
+        input,
+        connectionEdit(input.params.id, input.body),
+        input.body.action === 'replace-key' ? input.body.secret : undefined,
+      ),
+    listAiModels: async ({ query }: Input<'listAiModels'>) => {
+      const reply = await get().read({
+        kind: 'models',
+        ...(query.connection && { connection: query.connection }),
+        ...(query.after && { after: query.after }),
+        ...(query.limit && { limit: Number(query.limit) }),
+      });
+      // Only a bad cursor is refused.
+      return reply.status === 400 ? errorReply('invalid_request') : reply;
+    },
+    createAiConnection: (input: Input<'createAiConnection'>) => {
+      const { body } = input;
+      if (body.kind !== 'api')
+        return mutate('createAiConnection', input, {
+          kind: 'subscription',
+          id: randomUUID(),
+          provider: body.kind,
+          label: body.name ?? 'Claude',
+        });
+      const { name, protocol, baseAddress, allowInsecureLoopback } = body;
+      return mutate(
+        'createAiConnection',
+        input,
+        {
+          kind: 'api',
+          id: randomUUID(),
+          credentialId: randomUUID(),
+          stage: body.secret !== undefined,
+          value: {
+            name,
+            protocol,
+            baseAddress,
+            credentialId: body.credentialId ?? null,
+            ...(allowInsecureLoopback !== undefined && {
+              allowInsecureLoopback,
+            }),
+          },
+        },
+        body.secret,
       );
     },
-    listAiExtendedProfiles: () => get().read({ kind: 'subscription-profiles' }),
-    listAiExtendedProfileRevisions: ({
-      params,
-      query,
-    }: Input<'listAiExtendedProfileRevisions'>) =>
-      get().read({
-        kind: 'history',
-        id: params.id,
-        includeSubscription: true,
-        ...(query.beforeRevision && {
-          beforeRevision: Number(query.beforeRevision),
-        }),
-        ...(query.limit && { limit: Number(query.limit) }),
-      }),
     listAiCredentials: () => get().read({ kind: 'credentials' }),
     listAiEndpoints: () => get().read({ kind: 'endpoints' }),
     listAiProfiles: () => get().read({ kind: 'profiles' }),
-    listAiRoutes: () => get().read({ kind: 'routes' }),
     listAiIncompleteChecks: (
       { query }: Input<'listAiIncompleteChecks'>,
       reply: FastifyReply,
@@ -450,14 +595,13 @@ export function aiHandlers(
         value: input.body,
       }),
     updateAiEndpoint: (input: Input<'updateAiEndpoint'>) => {
-      const { expectedVersion, embeddingConfirmation, ...value } = input.body;
-      return mutate(
-        'updateAiEndpoint',
-        input,
-        { kind: 'endpoint', id: input.params.id, expectedVersion, value },
-        undefined,
-        embeddingConfirmation,
-      );
+      const { expectedVersion, ...value } = input.body;
+      return mutate('updateAiEndpoint', input, {
+        kind: 'endpoint',
+        id: input.params.id,
+        expectedVersion,
+        value,
+      });
     },
     testAiEndpoint: (input: Input<'testAiEndpoint'>) =>
       mutate('testAiEndpoint', input, { kind: 'test', id: input.params.id }),
@@ -468,25 +612,13 @@ export function aiHandlers(
         value: input.body,
       }),
     updateAiProfile: (input: Input<'updateAiProfile'>) => {
-      const { expectedRevisionId, embeddingConfirmation, ...value } =
-        input.body;
-      return mutate(
-        'updateAiProfile',
-        input,
-        { kind: 'profile', id: input.params.id, expectedRevisionId, value },
-        undefined,
-        embeddingConfirmation,
-      );
-    },
-    updateAiRoute: (input: Input<'updateAiRoute'>) => {
-      const { profileId, expectedVersion, embeddingConfirmation } = input.body;
-      return mutate(
-        'updateAiRoute',
-        input,
-        { kind: 'route', task: input.params.task, profileId, expectedVersion },
-        undefined,
-        embeddingConfirmation,
-      );
+      const { expectedRevisionId, ...value } = input.body;
+      return mutate('updateAiProfile', input, {
+        kind: 'profile',
+        id: input.params.id,
+        expectedRevisionId,
+        value,
+      });
     },
   };
 }

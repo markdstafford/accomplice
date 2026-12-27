@@ -1,20 +1,16 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import {
-  dispatchTarget,
-  finishCall,
-  languageCall,
-  ProviderFailure,
-  languageOutputNeeds,
-  recoverMaintenanceCalls,
-  resolveTask,
-  startCall,
+  blockedCheck,
+  checkSteps,
+  claudeKind,
+  resolveCheck,
   type AiFetch,
-  type UsageCall,
+  type InvalidOutputReason,
 } from '@accomplice/ai';
 import {
   buildPairPrompt,
@@ -22,18 +18,27 @@ import {
   validatePair,
   type GroupingEvalCase,
 } from '@accomplice/conversations';
+import { Jobs } from '@accomplice/jobs';
 import {
   ApplicationDatabase,
   KeychainSecretStore,
   SecretMetadata,
   type SecretStore,
 } from '@accomplice/store';
-import { safeBody } from './ai-broker.js';
+import { apiAdapter, claudeAdapter, type Adapters } from './ai-adapters.js';
+import { broker } from './ai-broker.js';
+import { AiDispatchWriter, type CallRequest } from './ai-jobs.js';
+import { unansweredUntil } from './ai-send-ledger.js';
+import { SendPermits } from './ai-send-permits.js';
+import { unblockCheck } from './ai-writer.js';
+import { installedClaude, type ClaudeRuntime } from './claude-runtime.js';
+import { StorageUnavailable } from './database-client.js';
 import { acquireLocks, LockContended } from './lock.js';
 import { readManagedAi } from './managed-secrets.js';
 import { canonicalDirectory, readSettings } from './settings.js';
 
-const task = 'grouping-judge' as const;
+const recipe = 'grouping-pair' as const;
+const { task } = checkSteps[recipe];
 type Relation = 'same' | 'related' | 'unrelated';
 export type MaintenanceResult =
   Relation | 'witness_budget' | 'needs_setup' | 'failed';
@@ -57,6 +62,25 @@ function existingDirectory(name: string) {
   return path;
 }
 
+function relationOf(
+  body: string | null,
+  prompt: NonNullable<ReturnType<typeof buildPairPrompt>>,
+): Relation | undefined {
+  try {
+    const parsed = pairDecision.safeParse(JSON.parse(body ?? 'null'));
+    if (
+      !parsed.success ||
+      !validatePair(parsed.data, prompt.left, prompt.right)
+    )
+      return;
+    const { relation, confidence } = parsed.data;
+    if (relation === 'neither') return 'unrelated';
+    return relation === 'same' && confidence === 'high' ? 'same' : 'related';
+  } catch {
+    // Invalid responses are counted, never printed.
+  }
+}
+
 export async function runGroupingMaintenance(
   inputs: readonly GroupingEvalCase[],
   options: {
@@ -64,6 +88,7 @@ export async function runGroupingMaintenance(
     accountHome?: string;
     slots?: Pick<SecretStore, 'get'>;
     fetch?: AiFetch;
+    claudeRuntime?: ClaudeRuntime;
     wait?: (ms: number) => Promise<unknown>;
   } = {},
 ): Promise<MaintenanceResult[]> {
@@ -96,167 +121,149 @@ export async function runGroupingMaintenance(
       throw new GroupingMaintenanceError('incompatible_store');
     }
     const db = database;
-    db.transaction((tx) => recoverMaintenanceCalls(tx.db));
-    const results: MaintenanceResult[] = [];
-    const resolution = db.readCommitted((r) => resolveTask(r, task));
-    const revision = resolution.revision;
-    const target =
-      revision && db.readCommitted((r) => dispatchTarget(r, revision));
-    let credential: string | null = null;
-    let usable = !!target && target.kind === 'remote';
-    if (target?.kind === 'remote' && target.credential) {
-      try {
-        const metadata = new SecretMetadata(db);
-        const slots =
-          options.slots ??
-          (settings.secretStore === 'keychain'
-            ? KeychainSecretStore.privateSlots(
-                join(account, 'keychain-slots.lock'),
-              )
-            : undefined);
-        if (!slots) usable = false;
-        else {
-          credential = await readManagedAi(
-            { locateSecret: async (name) => metadata.locate(name) },
-            slots,
-            target.credential.secretRef,
-          );
-          if (!credential) usable = false;
-        }
-      } catch {
-        usable = false;
-      }
-    }
-    if (
-      target?.kind === 'remote' &&
-      !target.endpoint.allowInsecureLoopback &&
-      !credential
-    )
-      usable = false;
+    const metadata = new SecretMetadata(db);
+    // Made only when a key is read. Only macOS has a Keychain.
+    const keySlots = () =>
+      options.slots ??
+      (settings.secretStore === 'keychain'
+        ? KeychainSecretStore.privateSlots(join(account, 'keychain-slots.lock'))
+        : undefined);
+    const claude =
+      options.claudeRuntime ??
+      (settings.secretStore === 'keychain'
+        ? installedClaude(home, data)
+        : undefined);
+    const adapters: Adapters = {
+      api: apiAdapter(
+        {
+          async readAi(name) {
+            try {
+              const slots = keySlots();
+              if (!slots) throw new StorageUnavailable();
+              return await readManagedAi(
+                { locateSecret: async (key) => metadata.locate(key) },
+                slots,
+                name,
+              );
+            } catch {
+              throw new StorageUnavailable();
+            }
+          },
+        },
+        options.fetch,
+      ),
+      ...(claude && { [claudeKind]: claudeAdapter(claude) }),
+    };
+    // The installation lock keeps the service away, so this queue never runs.
+    // It only saves the connection test that a failure leaves behind.
+    const jobs = new Jobs(db);
+    const dispatch = new AiDispatchWriter(db, jobs, unblockCheck(jobs));
+    const { runtime } = dispatch;
+    runtime.register(async () => {});
+    db.transaction((tx) => runtime.settleUnowned(tx));
+    const call = broker(
+      {
+        aiInspect: async (request) => dispatch.inspect(request),
+        aiBegin: async (request) => dispatch.begin(request),
+        aiObserveConnection: async (seen) =>
+          db.transaction((tx) => runtime.observed(tx, seen)),
+      },
+      adapters,
+      new SendPermits(),
+    );
     const schema = z.toJSONSchema(pairDecision, { target: 'draft-7' });
     delete schema.$schema;
     const attemptId = randomUUID();
     const wait = options.wait ?? delay;
+    const keep = () => true;
+    const guards = {
+      accessIntact: keep,
+      notSuperseded: keep,
+      inputsUnchanged: keep,
+    };
     let waitMs = 0;
-    for (const input of inputs) {
-      if (!input.admitted.length) {
-        results.push('failed');
-        continue;
-      }
-      const prompt = buildPairPrompt(
-        input.left,
-        input.right,
-        input.admitted,
-        input.budget,
+    /** Ask once. Undefined means that the answer cannot be used. */
+    async function ask(
+      prompt: NonNullable<ReturnType<typeof buildPairPrompt>>,
+      repair: boolean,
+    ): Promise<MaintenanceResult | undefined> {
+      const { status, selected } = db.readCommitted((r) =>
+        resolveCheck(r, recipe),
       );
-      if (!prompt) {
-        results.push('witness_budget');
-        continue;
-      }
-      if (!usable || !revision || target?.kind !== 'remote') {
-        results.push('needs_setup');
-        continue;
-      }
-      let relation: MaintenanceResult = 'failed';
-      for (let repair = 0; repair < 2; repair++) {
-        if (waitMs > 0) await wait(waitMs);
-        waitMs = 500; // Serial calls, no faster than the service's default steady rate.
-        const reservation: UsageCall = {
-          id: randomUUID(),
-          jobId: null,
-          attemptKind: 'maintenance',
-          attemptId,
-          task,
-          revision,
-        };
-        db.transaction((tx) => startCall(tx.db, reservation, Date.now()));
-        try {
-          const effective =
-            target.endpoint.protocol === 'openai-compatible' &&
-            !('dimension' in revision.settings) &&
-            revision.settings.maxOutputTokens === undefined
-              ? {
-                  ...revision,
-                  settings: {
-                    ...revision.settings,
-                    maxOutputTokens: languageOutputNeeds[task],
-                  },
-                }
-              : revision;
-          const response = await languageCall(
-            effective,
-            credential,
+      if (status !== 'ready' || !selected) return 'needs_setup';
+      const input = createHash('sha256')
+        .update(JSON.stringify([recipe, prompt.input]))
+        .digest('base64url');
+      if (db.readCommitted((r) => unansweredUntil(r, input)) > Date.now())
+        return 'failed';
+      if (waitMs > 0) await wait(waitMs);
+      waitMs = 500; // Serial calls, no faster than the service's default steady rate.
+      let answer: Relation | undefined;
+      let final = false;
+      const request: CallRequest = {
+        id: randomUUID(),
+        job: { id: 0, key: 'maintenance', attemptId, lastTriggerSeq: 0 },
+        task,
+        recipe,
+        revisionId: selected.revision.id,
+        maintenance: { input },
+        inference: {
+          kind: 'language',
+          prompt:
             prompt.input +
-              (repair
-                ? '\nReturn only complete JSON matching the schema.'
-                : ''),
-            schema,
-            AbortSignal.timeout(60_000),
-            options.fetch,
-            target.nativeSchema,
-          );
-          let value: 'same' | 'related' | 'unrelated' | undefined;
-          const body = safeBody(response.text, credential);
-          try {
-            const parsed = body && pairDecision.safeParse(JSON.parse(body));
-            if (
-              parsed &&
-              parsed.success &&
-              validatePair(parsed.data, prompt.left, prompt.right)
-            )
-              value =
-                parsed.data.relation === 'neither'
-                  ? 'unrelated'
-                  : parsed.data.relation === 'same' &&
-                      parsed.data.confidence === 'high'
-                    ? 'same'
-                    : 'related';
-          } catch {
-            /* Invalid responses are counted, never printed. */
+            (repair ? '\nReturn only complete JSON matching the schema.' : ''),
+          jsonSchema: schema,
+        },
+      };
+      const result = await dispatch.dispatch(
+        request,
+        AbortSignal.timeout(110_000),
+        guards,
+        call,
+        (result, admission) => {
+          let invalid: InvalidOutputReason | undefined;
+          if (result.status === 'response') {
+            answer = relationOf(result.body, prompt);
+            if (!answer)
+              invalid =
+                result.diagnostics?.invalidOutputReason ?? 'schema-mismatch';
           }
-          const invalid = value
-            ? null
-            : (response.diagnostics.invalidOutputReason ?? 'schema-mismatch');
+          final =
+            result.status === 'failure' ||
+            invalid === 'refusal' ||
+            invalid === 'truncated';
           db.transaction((tx) =>
-            finishCall(
-              tx.db,
-              reservation,
-              Date.now(),
-              value ? 'success' : 'invalid-output',
-              response.tokens,
-              response.reported &&
-                !(credential && response.reported.currency.includes(credential))
-                ? response.reported
-                : undefined,
-              { ...response.diagnostics, invalidOutputReason: invalid },
-            ),
+            dispatch.settle(tx, admission, request, result, {
+              usable: !!answer,
+              invalid,
+              obsolete: false,
+              current: true,
+            }),
           );
-          if (value) {
-            relation = value;
-            break;
-          }
-          if (invalid === 'refusal' || invalid === 'truncated') break;
-        } catch (error) {
-          db.transaction((tx) =>
-            finishCall(
-              tx.db,
-              reservation,
-              Date.now(),
-              'failed',
-              undefined,
-              undefined,
-              error instanceof ProviderFailure ? error.diagnostics : undefined,
-            ),
-          );
-          if (error instanceof ProviderFailure) {
-            if (error.configuration || (error.retryAfterMs ?? 0) > 60_000)
-              usable = false;
-            else waitMs = Math.max(waitMs, error.retryAfterMs ?? 0);
-          }
-          break;
-        }
-      }
-      results.push(relation);
+        },
+      );
+      if (answer) return answer;
+      if (result.status === 'credential-unavailable') return 'needs_setup';
+      if (result.status === 'blocked')
+        return result.reason === blockedCheck(recipe)
+          ? 'needs_setup'
+          : 'failed';
+      return result.status === 'response' && !final ? undefined : 'failed';
+    }
+    const results: MaintenanceResult[] = [];
+    for (const input of inputs) {
+      const prompt =
+        input.admitted.length > 0 &&
+        buildPairPrompt(input.left, input.right, input.admitted, input.budget);
+      results.push(
+        prompt
+          ? ((await ask(prompt, false)) ??
+              (await ask(prompt, true)) ??
+              'failed')
+          : input.admitted.length
+            ? 'witness_budget'
+            : 'failed',
+      );
     }
     return results;
   } catch (error) {

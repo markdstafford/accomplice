@@ -601,23 +601,21 @@ test('browse and setup stay usable during a held history import page', async () 
   expect(snapshot.items.length).toBeGreaterThan(0);
   expect(snapshot.catchingUp).toBe(true);
   const boundedRead = () => ({ signal: AbortSignal.timeout(5_000) });
-  const [health, onboarding, directory, routes] = await Promise.all([
+  const [health, onboarding, directory, configuration] = await Promise.all([
     client.sdk.health(boundedRead()),
     client.sdk.getOnboarding(boundedRead()),
     client.sdk.listViews(boundedRead()),
-    client.sdk.listAiRoutes(boundedRead()),
+    client.sdk.getAiConfiguration(boundedRead()),
   ]);
   expect(health).toMatchObject({ status: 'ready', database: 'ok' });
   expect(onboarding.steps.length).toBeGreaterThan(0);
   expect(directory.views.some(({ key }) => key === 'all')).toBe(true);
-  const route = routes.items.find(({ task }) => task === 'attention')!;
   expect(
-    await client.sdk.updateAiRoute({
+    await client.sdk.updateAiConfiguration({
       ...boundedRead(),
-      params: { task: 'attention' },
-      body: { profileId: 'stronger', expectedVersion: route.version },
+      body: { enabled: false, expectedVersion: configuration.version },
     }),
-  ).toMatchObject({ profileId: 'stronger' });
+  ).toMatchObject({ enabled: false, version: configuration.version + 1 });
   expect((await client.list())[0]?.health.history.status).toBe('loading');
   await client.stop();
 });

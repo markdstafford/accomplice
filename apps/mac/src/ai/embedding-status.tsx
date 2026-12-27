@@ -25,11 +25,9 @@ const reasonLabels = {
 export function EmbeddingStatus({
   status,
   loading,
-  label,
 }: {
   status: AiEmbeddingsStatus | AiEmbeddingsProgress | undefined;
   loading: boolean;
-  label(profileId: string, model: string): string;
 }) {
   if (!status)
     return (
@@ -40,8 +38,6 @@ export function EmbeddingStatus({
       </p>
     );
   const { download, serving, pendingReason, rebuild } = status;
-  const servingName = serving && label(serving.profileId, serving.model);
-  const rebuildName = rebuild && label(rebuild.profileId, rebuild.model);
   const downloadMessage = {
     'not-started': 'Waiting to set up the local model.',
     downloading: 'Downloading local model',
@@ -60,13 +56,13 @@ export function EmbeddingStatus({
       : 'Local model setup failed.',
   }[download.state];
   return (
-    <div>
+    <>
       <div role="status" aria-atomic="true">
         {downloadMessage && <p>{downloadMessage}</p>}
         {serving && (
           <p>
             {serving.available ? 'Serving: ' : 'Previous space: '}
-            {servingName}
+            {serving.model}
           </p>
         )}
         {pendingReason && (
@@ -79,7 +75,7 @@ export function EmbeddingStatus({
         )}
         {rebuild && (
           <p>
-            Building {rebuildName} ·{' '}
+            Building {rebuild.model} ·{' '}
             {rebuild.remaining === null
               ? 'Counting inputs…'
               : 'Checking coverage'}
@@ -116,6 +112,6 @@ export function EmbeddingStatus({
           )}
         </p>
       )}
-    </div>
+    </>
   );
 }

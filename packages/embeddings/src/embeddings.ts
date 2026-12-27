@@ -8,7 +8,7 @@ import {
   activeEmbeddingRevisions,
   supportsEmbeddingSettings,
   selectEmbeddingRevision,
-  selectRevision,
+  selectEmbedding,
   spaceMembership,
   type Revision,
 } from '@accomplice/ai';
@@ -676,7 +676,7 @@ export class Embeddings {
             : settings.topicRecipeId,
         );
         if (text !== null)
-          revision = selectRevision(db, ctx.job, 'embedding', spaceId).revision;
+          revision = selectEmbedding(db, ctx.job, spaceId).revision;
       }
       return { input, revision, emptyRevision: definition };
     });

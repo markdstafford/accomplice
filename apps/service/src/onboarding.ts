@@ -1,5 +1,4 @@
 import {
-  aiReadinessRead,
   checklistStep,
   onboardingStep,
   routes,
@@ -11,7 +10,7 @@ import {
   type SlackSetupAction,
   type SlackSetupProgress,
 } from '@accomplice/contract';
-import { readConfiguration, taskKind } from '@accomplice/ai';
+import { recipes, resolveCheck } from '@accomplice/ai';
 import {
   executeAction,
   type ActionIdentity,
@@ -78,15 +77,8 @@ export function resetSlackChecklist(tx: DatabaseTransaction) {
     revision: readChecklist(tx.db).revision + 1,
   });
 }
-function languageReady(db: ReadDatabase) {
-  const { items } = readConfiguration(db, { kind: 'readiness' }) as {
-    items: unknown[];
-  };
-  return items
-    .map((item) => aiReadinessRead.parse(item))
-    .filter(({ task }) => taskKind(task) === 'language')
-    .every(({ status }) => status === 'ready');
-}
+const languageReady = (db: ReadDatabase) =>
+  recipes.every((recipe) => resolveCheck(db, recipe).status === 'ready');
 
 export class SetupWriter {
   constructor(

@@ -1,22 +1,28 @@
 import { ApplicationDatabase } from '@accomplice/store';
-import { resolveTask } from '@accomplice/ai';
+import { resolveCheck } from '@accomplice/ai';
 import { expect, test, vi } from 'vitest';
+import { apiAdapter } from './ai-adapters.js';
+import { SendPermits } from './ai-send-permits.js';
 import { broker, type DispatchDatabase } from './ai-broker.js';
 import { StorageUnavailable } from './database-client.js';
-import { installGroupingRoute } from './grouping.test-support.js';
+import { chooseModel } from './ai-setup.test-support.js';
 
 test('temporary credential failure reports scoped readiness before dispatch or usage', async () => {
   const db = new ApplicationDatabase(':memory:');
   try {
     db.migrate();
-    db.transaction((tx) => installGroupingRoute(tx));
-    const selected = db.read((reader) => resolveTask(reader, 'attention'));
-    if (selected.status !== 'ready') throw new Error('Fixture route not ready');
+    chooseModel(db);
+    const selected = db.read(
+      (reader) => resolveCheck(reader, 'unstructured-rules').selected,
+    );
+    if (!selected?.endpoint) throw new Error('Fixture model not ready');
+    const { endpoint } = selected;
     const aiInspect = vi.fn<DispatchDatabase['aiInspect']>().mockResolvedValue({
       status: 'inspect',
       value: {
         revision: selected.revision,
-        endpointVersion: 1,
+        endpoint,
+        connection: { id: 'fixture', kind: 'api', binding: 1, generation: 1 },
         credential: {
           id: 'fixture-key',
           version: 1,
@@ -34,7 +40,11 @@ test('temporary credential failure reports scoped readiness before dispatch or u
       .mockResolvedValueOnce('synthetic-key-not-for-a-provider');
     const fetch = vi.fn();
     const unavailable = vi.fn(async () => {});
-    const call = broker({ aiInspect, aiBegin }, { readAi }, fetch, unavailable);
+    const call = broker(
+      { aiInspect, aiBegin, aiObserveConnection: vi.fn() },
+      { api: apiAdapter({ readAi }, fetch, unavailable) },
+      new SendPermits(),
+    );
     const request = {
       id: 'fixture-call',
       task: 'attention',
@@ -64,8 +74,8 @@ test('temporary credential failure reports scoped readiness before dispatch or u
       expect.objectContaining({
         observed: {
           keyPresent: true,
-          endpointVersion: 1,
-          credentialVersion: 1,
+          binding: 1,
+          generation: 1,
         },
       }),
     );

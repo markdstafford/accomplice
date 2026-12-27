@@ -52,30 +52,28 @@ test('AI reply schemas reject secret fields, including on nested rows, lists and
   ).toBe(false);
 });
 
-test('the subscription profile target accepts Team only and cannot serve embeddings', () => {
+test('a new profile names a connection and cannot serve embeddings', () => {
   const profile = {
     kind: 'language',
-    name: 'Synthetic subscription',
-    model: 'claude-haiku-5-5',
+    name: 'Example',
+    model: 'example-model',
     settings: {},
-    target: {
-      kind: 'subscription',
-      connectionId: 'claude-team',
-      bindingRevision: 1,
-    },
+    target: { kind: 'remote', connectionId: 'example-connection' },
   };
-  expect(createProfileBody.safeParse(profile).success).toBe(true);
+  const accepts = (value: unknown) =>
+    createProfileBody.safeParse(value).success;
+  expect(accepts(profile)).toBe(true);
   expect(
-    createProfileBody.safeParse({
+    accepts({
       ...profile,
-      target: { ...profile.target, connectionId: 'chatgpt-business' },
-    }).success,
+      target: {
+        kind: 'subscription',
+        connectionId: 'claude-team',
+        bindingRevision: 1,
+      },
+    }),
   ).toBe(false);
   expect(
-    createProfileBody.safeParse({
-      ...profile,
-      kind: 'embedding',
-      settings: { dimension: 4 },
-    }).success,
+    accepts({ ...profile, kind: 'embedding', settings: { dimension: 4 } }),
   ).toBe(false);
 });

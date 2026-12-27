@@ -200,3 +200,13 @@ is now 120 s. The 25 ms read budgets the test checks are unchanged.
 import, the first refresh stops after 20 ms of thread CPU time and later ones wait for the import to end,
 so a slow runner lists part of the first page. The rest arrive when it ends. The test now fixes the thread
 CPU clock. Do the same in any test that expects a whole page mid-import.
+
+## Any provider for each check (#234), 2026-12-26
+
+No integration file got a new slow part. On the owner's Mac the integration group took 576 s in two
+shards, against 534 to 571 s before, and `ai-process` 140 s, against 142 s. Two of its tests waited
+about 15 s of real time for a saved retry. They now use the fixture's clock (`launch(…, true)` and
+`state({ advance })`); do the same in any test that waits for a retry or a pause. The one new file,
+`claude-login.int.test.ts`, takes about 5 s and has no record yet, so it is planned at the median until the next
+refresh. `ai-process` still has a shard to itself, planned at 275 s. There are no hosted timings of this
+change yet.

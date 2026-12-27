@@ -52,7 +52,7 @@ const reserveBytes = 64 * 1024 * 1024;
 // Legacy activation and later additive upgrade baselines are recognized by
 // offline maintenance only. A new migration adds the index before it here.
 // Installed boot still checks the current hash.
-const priorBrowseSchemas = [34, 35, 36, 43, 44, 45, 46, 47] as const;
+const priorBrowseSchemas = [34, 35, 36, 43, 44, 45, 46, 47, 48] as const;
 const evidenceGateSchema = 36;
 
 function exists(filename: string) {
@@ -744,7 +744,7 @@ export async function restoreBrowseRoutingBackup(
       check,
       async (copy) => {
         // Compare at the original's actual migration, not the bundled latest.
-        // This includes lifecycle gates and Team evidence written since
+        // This includes lifecycle gates and account evidence written since
         // preparation, while still allowing restore of a verified 0036 store.
         if (schema.index >= evidenceGateSchema) {
           const comparison = new ApplicationDatabase(copy, Date.now, {

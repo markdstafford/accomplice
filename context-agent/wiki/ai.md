@@ -1,25 +1,32 @@
 # AI configuration and jobs
 
-- The fixed seven-task catalog lives in `packages/ai/src/tasks.ts` and is mirrored
-  in the contract. Seed values in migration 0006 match `defaults.ts`. The two
-  language model IDs are owner-pending sentinels: set actual model IDs before
-  configuring a credential; the placeholders never go to inference. The default
-  Qwen3 F16 pin uses separate unit/topic recipe IDs. Migration 0009 adopts
-  revision `local:2` only for the untouched default; see [embeddings](embeddings.md).
-- Profile rows and immutable revisions cross-reference each other. Inserting a
-  profile and its initial revision uses deferred foreign keys within one writer
-  transaction. Append revisions for real endpoint execution changes, not
-  credential rotation or endpoint rename. Old snapshots contain credential
-  identity, not a secret reference or a Keychain slot.
+- `checkSteps` in `packages/ai/src/tasks.ts` lists every language step, keyed by recipe, and is
+  mirrored in the contract. Ask which model a step uses only through `resolveCheck`; see
+  [check choices](../decisions/ai-check-choices.md). `ai_routes` holds only the embedding choice.
+- Migration 0049 starts AI over: Off, no connections, no language profiles, no choices. It keeps
+  usage, vectors, bindings, held calls and saved waits with their due times. The default Qwen3 F16
+  pin is unchanged; see [embeddings](embeddings.md).
+- Endpoints without a connection are history and are hidden from the API. Saved credentials stay
+  listed after the reset.
+- Profile rows and immutable revisions cross-reference each other. Inserting a profile and its first
+  revision uses deferred foreign keys within one writer transaction. A revision names a connection,
+  never a key or a Keychain slot.
+- A connection's model list is saved per binding. A provider that answers 404, 405 or 501 for its
+  list has none, and the owner may type model names. `GET /ai/models` pages the saved lists. Reading
+  one more than a day old asks the provider again in the background; a failure keeps the saved list
+  and waits 15 minutes. `recheck` reads the account or key and its list at once, so there is no
+  separate refresh action.
+- `replace-key` changes one connection. A key that another provider shares stays as it is, and the
+  connection gets a new saved key. When its list cannot be read afterwards its checks are `unchecked`
+  until the owner tests the endpoint.
+- An action that does not fit the connection is 422 `ai_action_unsupported`; an old copy is 409. A
+  started sign-in answers 202, and the connections list shows how it goes.
 - Writer actions inspect and normalize before probes, then fence the snapshot
   and commit the edit, readiness/unblocks, space changes and receipt together.
   The first background local-model poll can repeat startup recovery's result;
   it does not rewrite the check timestamp. Remote edits use committed local
-  readiness at commit, not as a prepare-time fence. Space changes only fence
-  edits that select a space. See [AI edit fencing](../decisions/ai-edit-fencing.md).
-  An embedding preview binds approval to the candidate and active registry
-  dependencies and does not reserve a secret slot, probe, or record a receipt.
-  Confirmation tokens are boot-local. Use a new action key after approval.
+  readiness at commit, not as a prepare-time fence.
+  See [AI edit fencing](../decisions/ai-edit-fencing.md).
 - AI credential names in the private binding namespace start with `ai:`, which
   public generic secret identifiers cannot address. Credential writes use the
   existing staged Keychain slots and receipt scopes. The staged slot stays
@@ -27,20 +34,12 @@
   HTTP process reconciles missing bytes and is the only process that reads keys
   and connects to providers. Literal credential-free HTTP loopback uses direct
   HTTP with no proxy, cookies, auth or redirects.
-- Job types call the service's `AiJobs.generateStructured` or `embed` with their
-  Zod schema/input, existing publication guards and reference-only payload.
-  Return any block/deferral disposition to #3; a finished handoff must not be
-  published. A validated value still needs the caller's conditional commit.
-  Copy the frozen provenance into the consumer's artifact; in Properties map
-  `provider` to endpoint/runtime and `profileRevision` to the numeric revision.
-- The first admitted usable resolution is pinned by (job ID, last trigger
-  sequence), atomically with the first usage reservation. Repairs and retries
-  use the pin, even if the route/profile changes. Recheck endpoint execution and
-  credential generation before every dispatch. A confirmed withdrawal
-  conditionally carries the original obligation forward; the queue preserves a
-  newer pending same-key payload. The successor, stale refresh or ordinary
-  continuation resolves independently. A missing binding observation is
-  fenced against credential version in both readiness and handoff paths.
+- Job types call the service's `AiJobs.generateStructured` with their recipe, Zod schema, input,
+  publication guards and reference-only payload. Return any block or deferral disposition to
+  Jobs; a finished handoff must not be published. A validated value still needs the caller's
+  conditional commit. Copy the returned provenance, including `identity`, into the saved result.
+- Embeddings run only on this Mac. Their revision is pinned by (job ID, last trigger sequence)
+  with the first usage reservation.
 - The embedding worker checks exact active membership and uses space-scoped
   resolution and unblock reasons. Discarded and retired memberships stay
   permanent; reselecting a retired identity creates a fresh activation.
@@ -49,12 +48,9 @@
 - The service subprocess fixture runs the emitted writer, HTTP routes and SDK
   using injected HTTP and provider fetch, with a synthetic grouping schema.
   It does not prove native transport (#30); regular tests never send requests
-  to a real AI endpoint or managed-model publisher. The seed-replay test closes
-  the writer before replaying historical SQL, then waits for a restarted worker's
-  ready IPC response to verify persisted choices. The space confirmation test
-  seeds its initial serving space before launch. A second SQLite writer after
-  readiness previously invalidated the embedding worker's deferred transaction
-  (`SQLITE_BUSY_SNAPSHOT`). Immediate writes don't change the single-writer rule.
+  to a real AI endpoint or managed-model publisher.
+  Don't open a second SQLite writer after readiness: it invalidated the embedding worker's
+  deferred transaction (`SQLITE_BUSY_SNAPSHOT`).
   See [commands](commands.md).
 - The Settings modal and confirmations use Radix Dialog. The AI sections use
   an ARIA tablist with roving keyboard focus; the offline build did not have
@@ -79,12 +75,16 @@
   (Asks, Attention, Grouping, Embeddings, Topics, Generated Properties or Lifecycle)
   to enqueue from current records. The new carrier inherits the slot and its
   trigger fence, not the terminal Jobs payload.
-  A Team-to-API route change moves the waiting slot to the new endpoint before
-  the deadline, so Team permission and availability no longer gate it. At
-  release the pinned Team carrier attaches the slot to the guarded continuation
-  before finishing. The continuation checks the captured input before using
-  the saved phase; a different input starts its own schedule.
-- A deferred destination wait never takes capacity. API and Team opt in to
+  A wait is saved under a connection and follows its step to another one. A different input
+  starts its own schedule. A stop for `settings` is about the model, not the question. The model's own
+  check holds such work, so it asks again once that check passes. Every other stop needs a new model
+  or a new question.
+  Another input replaces the saved row, so a question that comes back has only its budget or its open
+  send left. A spent budget stops it again, so the list says why, a new model wakes it, and it
+  never keeps a released place. An open send leaves a `waiting` row, which the drain releases once
+  the send ends. A second try after an unreadable answer is `inline` too, but it is owed: if its account
+  pauses first, it is saved as `waiting` and asked once the account is back.
+- A deferred destination wait never takes capacity. Model calls opt in to
   grant-started guards, with shorter pre-grant waits when the handler has less
   headroom. The reply coordinator releases the AI marker on block or defer,
   but preserves a Slack source hold. Covering generation can retire an exact
@@ -102,13 +102,12 @@
   stopped reply's trigger fence for covering publication, supersession or
   withdrawal, not as a reason to check again or hold detection.
 - Writer storage gates are read before the HTTP publication turn; status joins
-  them to current authorized retry rows. After settlement can save, API uses its
-  ordinary probe and Team uses matching inspection plus one real trial.
+  them to current authorized retry rows. After settlement can save, an API key
+  recovers by a test request, and an account by a matching look plus one real check.
   Failures in later producer publication transactions still use those producers'
   existing Jobs recovery behavior.
-- A positive Team mismatch settles the prior send as indeterminate (or proved
-  not sent), then requires a matching inspection and explicit owner resume.
-  Permission expiry does not retire a still-current schedule. Waiting status
+- A send that met the wrong account or payment settles usage as indeterminate and holds its
+  ledger row. Ending the hold needs a newer matching look and the owner's `review-hold`. Waiting status
   shows the current owner, provider or storage blocker even if the saved slot
   originally had a different reason.
 
@@ -138,78 +137,66 @@
   Automatic re-drive of mixed legacy model cases with proven replay-safe inputs still
   needs direct producer integration.
 
-## Claude Team (#104)
+## Claude accounts
 
-- The host's byte-identical recovery bundle verified in the run workspace. SHA-256:
-  `2a7a2645a242f0207fd962666e0d821c95cef36d17320015a7d83bda69a72ace`.
-  Its only ref was `bd2f4ad79068e1296a3f70291a75404b5ea9fb56`; main
-  `8a960e1543b61a6a43d8f201ef6e3ce60b4e5452` and that candidate share prerequisite
-  `1e2ff34dbd9714f1db52b7a9c85b7ea0720bafd9`. Recovered the app/package changes onto
-  current main without changing the canceled branch, old spec, lifecycle 0036, or CI selection.
-- A language revision may target `subscription:claude-team`: an immutable binding revision, not
-  an endpoint or a secret. Extended catalog reads expose that target to Settings. Embeddings
-  cannot use it. ChatGPT Business has no enabled runtime target.
-- `claude-inspect.ts` owns the isolated child. It compares first-party CLI Team sign-in against the
+- A connection of kind `claude-subscription` holds the account. `claudeAdapter` in
+  `ai-adapters.ts` prepares, measures and sends; everything else is
+  [shared with API keys](../decisions/ai-one-sender.md). There can be 32 connections, and
+  each account only once.
+- `packages/ai/src/sessions.ts` owns an account's health. A lost send makes a suspect; a second one
+  from another conversation within five minutes parks the account. A parked account is looked at after
+  15 seconds, doubling to five minutes. A matching look allows one real check, and its answer opens
+  the account. A used-up allowance parks the same way and is shown as such.
+- A changed account, an unsupported setup or missing evidence blocks sends until a look matches
+  again. `recheck` looks at once.
+- Input is limited to 65,536, counted as UTF-8 bytes plus 4,096 plus the answer allowance. An API key
+  has no such limit. A question over the limit stops with `input-too-long` and asks for no permit.
+- The answer cutoff is 90 seconds (`claude-deadline.ts`).
+- Each account has [a private sign-in](../decisions/claude-private-sign-ins.md) and never uses the one
+  this Mac already has. `claude-folders.ts` owns the folders, `claude-login.ts` the helper that runs
+  `claude auth login --claudeai`, and `ai-sign-ins.ts` the attempts and the cleanup. `signIn` on a
+  connection shows an attempt: `waiting` for up to five minutes, `confirm` for a different account,
+  or how the last one ended. The rules are in `packages/ai/src/sign-ins.ts`.
+- `installedClaude` is also what `runGroupingMaintenance` and `attention:evaluate` use. They read the
+  folders of the same data directory and never sign in or out.
+- Read from the pinned program: `auth status --json` exits 1 when signed out and still prints JSON.
+  It names a plan only as `pro`, `max`, `team` or `enterprise`, gives null for a free account, and
+  adds `apiKeySource` when a key could be used. The SDK's label is `Claude` and a display name the
+  server chooses, such as `Team Premium` or `Max 20x`; without one it is `Claude Pro`, `Claude Max`,
+  `Claude Team`, `Claude Enterprise`, or `Claude API` for no subscription. Check these again on an
+  upgrade.
+- `auth status` proves the plan, and those four are accepted. The label is only for display: it is
+  `account-unverified` when it is `Claude API`, a free plan, or the built-in name of a different plan.
+- `claude-inspect.ts` owns the isolated child. It compares the first-party CLI sign-in against the
   SDK session's named account and organization, requires the exact selected model to be acknowledged,
   checks MCP status, and yields one prompt on that same session. It also verifies terminal session,
   model and completion evidence. A denied check yields nothing. SDK 0.3.346 is a pinned service
   dependency; the SDK's bundled executable and unused MCP peer are excluded. The separate published
-  Code executable is checked at `~/.local/share/claude/versions/2.1.328`. The known pair and
-  `claude-haiku-5-5` are the only supported execution path.
-- The [Team guard decision](../decisions/claude-team-builtin-guard.md) pins
+  Code executable is checked at `~/.local/share/claude/versions/2.1.328`. That pair is the only
+  supported one. The models come from the account's own list, by resolved name.
+- The [guard decision](../decisions/claude-builtin-guard.md) pins
   `cc-plugin-sec-default` at path `builtin`. Inspect and prepare require its exact
   `cc-plugin-sec-default@builtin` source, no other plugins, no reload errors or held
-  result, and empty commands, skills and MCP lists before handing off. Init repeats
-  the name/path check and rejects a conflicting source. Keep options invocation-local
+  result, and empty commands, skills and MCP lists before handing off. Other plans may
+  show that guard or an empty list. Init repeats the name/path check, needs the same number
+  of plugins, and rejects a conflicting source. Keep options invocation-local
   and requalify the fixed plugin IDs on CLI upgrades.
 - Sign-in detection (#122) adds only OS-derived `USER` to the shared allowlisted
-  environment for the CLI version and status commands and the SDK-spawned Claude process.
+  environment for every Claude command and the SDK-spawned process (`claudeLaunch`).
   A failed or blank OS lookup stops before starting either. The private worker's launch
-  environment is unchanged. The CLI still requires bare `team`; the SDK accepts an absent
-  or null label or exactly `team` or `claude team` after case folding, without trimming.
-  The label does not replace matching the first-party email and organization, or the no-key
+  environment adds only the folder. The session's label does not replace matching the first-party email and organization, or the no-key
   check. The binding still uses the CLI organization ID. See
-  [the launch decision](../decisions/claude-team-launch-username.md).
-- Enable needs a matching check and compatible selected routes, nothing else. Accomplice doesn't ask
-  about workspace permission, allowance or extra usage; Settings only notes that checks can cost
-  money. Route, binding, evidence, source and lease fences apply both before dispatch and at
-  publication. `evidence` is a revision that a changed session or binding bumps to void old grants.
-  Saved state from before this change can still hold unread `policy`, `authorization` and `recovery`.
-- A provider quota stop is Team availability (`reason: 'quota'`), not an owner pause. It recovers
-  through inspection and one real trial, with no manual step.
+  [the launch decision](../decisions/claude-launch-username.md).
 - `ai_subscription_calls` links the reservation to usage and distinguishes confirmed, indeterminate
   and definite no-handoff. Measured tokens and observed continuation do not give a provider
-  request count. Estimates require complete disjoint counters and exact list-price support; the
-  initial Haiku 5.5 model has no entry in the local rate table. Actual Team debit remains unknown.
-- Regular Team split uses 16,384 and one answered submission per stable window
-  basis. Cut rechecks and pair judgments keep their prior caps. The Team-only budget key is distinct
-  from API budgets and revision pins. An invalid terminal reply parks that exact Team window before
-  repair, including a placement rejection in its guarded writer turn. Rejected windows do not move
-  the reviewed cursor. Material wakes recompute the same window selection. Explicit remote rerouting
-  can admit a known invalid window. Unanswered sends use the saved phase, never auto-fallback.
-- Team temporary availability lives beside confirmed security evidence in
-  `SubscriptionState`. A missing startup observation preserves the current grant;
-  HTTP schedules the next prompt-free inspection and the writer gates one
-  real trial after a matching inspection. The Team answer cutoff is 90 seconds.
+  request count. Estimates require complete disjoint counters and exact list-price support; Haiku
+  5.5 has no entry in the local rate table. What an account was charged stays unknown.
 - Migration 0037 rebuilds the revision table and preserves parent references and immutability
   triggers. SQLite ignores `foreign_keys=OFF` inside a transaction; defer references, rebuild,
   verify `foreign_key_check`, then clear deferrals. The new snapshot extends main's 0036.
 - Verification uses synthetic adapter and writer fixtures, never owner sign-in, live requests,
   real Slack data, or rollout. See `claude-inspect.test.ts`, `claude-runtime.test.ts`,
   `ai-process.int.test.ts`, the source walkthroughs, and the existing staged migration tests.
-
-### Sign-in detection verification (#122)
-
-- Focused on macOS with cached dependencies: 43 adapter and runtime unit tests passed.
-  The real-child regression failed when the explicit environment was removed from either
-  installed launch method independently, then passed with both restored.
-- Emitted admission: all 40 tests in `ai-process.int.test.ts` passed after an uncached
-  service build, using synthetic inputs and fake providers. Service typecheck and lint passed.
-- `pnpm verify`: `static-unit`, `browser`, `integration`, and `native-mac` could not run.
-  The frozen install failed to open pnpm's store operation lock in the sandbox
-  (`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`). `packaging` was not selected.
-- Required PR CI, including the self-hosted Mac checks, was not run in this build round.
-  CI and Mac lead coordination require a separate authorized PR step.
 
 ### Private runtime rejection diagnostics (#123, #134)
 
@@ -235,7 +222,7 @@
   session/model checks, even if later rejected. It becomes unknown on overflow. Explicit
   nulls stay unknown; accepted starts still own quota, success and continuation.
   Zero observed starts establishes neither zero consumption nor zero cost.
-- `ClaudeHandoff` projects a validated record only after computing the outcome. The injected
+- `claudeAdapter` projects a validated record only after computing the outcome. The injected
   and installed runtimes share the same boot-owned appender; it writes only to the existing
   private `service.log` (`~/Library/Logs/Accomplice/service.log` when installed) and drops
   records on missing metadata, invalidation or sink failure without fallback. Boot clears
@@ -251,48 +238,16 @@
   its worker clock only after the pending summary job commits, past its recorded due time.
   This preserves the production debounce and leaves source access checks on wall time.
 
-Verification in the #123 build workspace:
+## What is left of the single Claude Team account
 
-- The emitted service build, service typecheck and lint, 86 focused adapter/runtime unit tests,
-  and all 55 `ai-process.int.test.ts` cases passed with cached dependencies and invented inputs.
-- The separate emitted boot test could not start: IPv4 port allocation failed with
-  `listen EPERM` on `127.0.0.1`. The destination assertion and appender-removal check still
-  need a runner that permits loopback.
-- `pnpm verify`: `static-unit`, `browser`, `integration`, and `native-mac` could not run.
-  Frozen dependency setup failed at the sandboxed pnpm store operation lock
-  (`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`). `packaging` was not selected.
+Nothing sends with these. They read old data, and new code must not add to them.
 
-Repair verification: The service build, service typecheck and changed-file lint passed. A
-disposable Fastify-injection variant of the emitted boot test passed; omitting the boot
-appender in that variant failed at the log assertion after the hold committed. The real
-loopback test remains unverified here (`listen EPERM` on `127.0.0.1`).
-`pnpm verify --only integration` was blocked by the frozen install store lock
-(`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`); `static-unit`, `browser`, `native-mac`, and
-`packaging` were not run in this repair.
-
-Verification for #134:
-
-- The uncached emitted service build, service typecheck, changed-file lint, 126 focused
-  adapter/runtime tests (including real private IPC), and all 63 `ai-process.int.test.ts`
-  cases passed with cached dependencies and synthetic fixtures. No live runtime or billing
-  call, credentials, populated profile, installed-service operation, or Slack access was used.
-- The emitted boot test was blocked at IPv4 bind: `listen EPERM` on `127.0.0.1`.
-- `pnpm verify` with Node 26.13.1 and pnpm 12.23.0: `static-unit`, `browser`,
-  `integration`, and `native-mac` could not run because the frozen dependency setup
-  failed at the sandboxed store operation lock (`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`).
-  `packaging` was not selected by default. Selecting it explicitly with
-  `pnpm verify --only packaging --all` hit the existing host safety gate; CI covers it.
-
-### Recovery build verification
-
-Focused verification used the candidate source and cached workspace dependencies with a fake SDK
-boundary. Service unit, emitted Team/remote split and source tests, Mac unit tests, affected
-package unit tests and type/lint checks passed. Fresh and upgraded staged stores passed, and
-Drizzle found no migration drift. The Team-only contract rejects ChatGPT Business and subscription
-embedding targets.
-
-`pnpm verify --all` stopped in dependency setup: npm DNS was unavailable and the exact published
-Agent SDK 0.3.346 tarball was not cached. The frozen offline install independently confirmed
-`ERR_PNPM_NO_OFFLINE_TARBALL` for that pin. The full static-unit group, browser, integration,
-native Mac, and packaging groups did not run. In particular, packaged SDK resolution and the
-required CI and review gates remain unverified. The focused tests do not substitute for those gates.
+- `historicalSubscription` and `historicalRemote` in `packages/ai/src/config.ts` and the contract:
+  saved profile revisions are immutable, and old results and usage still name them.
+- `HistoricalEvidence` in `packages/ai/src/connections.ts`: the evidence in old bindings.
+- `historicalIdentity` in `packages/ai/src/routing.ts`: lets an old result count for the same model.
+- Migration 0049 and its test: move old bindings and calls to the disconnected connection
+  `claude-team-history`, and rewrite the saved reasons `team-permission` and `team-review`.
+  It also returns every parked language job to `pending` unless a saved retry will wake it.
+  `ai-upgrade.test.ts` parks one job on each wait the earlier release could save and expects an answer
+  to all of them. Search jobs keep their waits, which end with their own model.

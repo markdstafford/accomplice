@@ -15,15 +15,13 @@ import { profileLive } from './profile-live.js';
 import { topicsLive } from './topics-live.js';
 import { AttentionHttp } from './attention-http.js';
 import { ConversationHttp } from './conversation-http.js';
+import { apiAdapter, claudeAdapter, type Adapters } from './ai-adapters.js';
 import { broker } from './ai-broker.js';
-import {
-  ClaudeHandoff,
-  installedClaude,
-  type ClaudeRuntime,
-} from './claude-runtime.js';
+import { SendPermits } from './ai-send-permits.js';
 import { claudeDiagnosticAppender } from './claude-diagnostics.js';
+import { installedClaude, type ClaudeRuntime } from './claude-runtime.js';
 import { AiHttp } from './ai-http.js';
-import type { AiFetch } from '@accomplice/ai';
+import { claudeKind, type AiFetch } from '@accomplice/ai';
 import {
   createSlackValidator,
   createSlackReadTransport,
@@ -86,6 +84,8 @@ interface BootDependencies {
   liveProviders?: readonly LiveProvider[];
   aiFetch?: AiFetch;
   claudeRuntime?: ClaudeRuntime;
+  /** Wraps the senders, so that a test can stop one just before it sends. */
+  aiAdapters?: (adapters: Adapters) => Adapters;
   downloadLocalModel?: true;
   installed?: true;
   installedFixture?: {
@@ -228,7 +228,6 @@ export async function boot(
       : settings.dataDirectory;
     logFd = openPrivateLog(join(logs, 'service.log'));
     const fd = logFd;
-    const appendDiagnostic = claudeDiagnosticAppender(() => logFd);
     stage = 'lock';
     releaseLocks = acquireLocks(accountDirectory, settings.dataDirectory);
 
@@ -350,11 +349,6 @@ export async function boot(
           workerLost,
           (event) => {
             app?.log.info({ stage: 'jobs', ...event }, 'job worker');
-            if (
-              event.event === 'worker' &&
-              event.outcome === 'team-session-wait'
-            )
-              void ai?.recoverSubscription(accessSecret).catch(() => {});
           },
           {
             wake: () => live?.wake(),
@@ -432,33 +426,48 @@ export async function boot(
               ),
           );
           managedSecrets.start();
-          const runtime =
+          const permits = new SendPermits();
+          // Claude Code keeps its sign-ins in the Keychain, private or not.
+          const claude =
             injected.claudeRuntime ??
             (memoryMode
               ? undefined
               : installedClaude(home, settings.dataDirectory));
-          const claude = runtime
-            ? { runtime, handoff: new ClaudeHandoff(appendDiagnostic) }
-            : undefined;
-          deps.ai = ai = new AiHttp(
-            worker,
-            managedSecrets,
-            reader,
-            injected.aiFetch,
-            permit,
-            claude,
-          );
-          const aiHttp = deps.ai;
-          worker.attachBroker(
-            broker(
-              worker,
+          const available: Adapters = {
+            api: apiAdapter(
               managedSecrets,
               injected.aiFetch,
-              (credential) => aiHttp.credentialUnavailable(credential),
-              claude,
+              async (credential) => ai?.credentialUnavailable(credential),
             ),
+            ...(claude && {
+              [claudeKind]: claudeAdapter(
+                claude,
+                claudeDiagnosticAppender(() => logFd),
+              ),
+            }),
+          };
+          const adapters = injected.aiAdapters?.(available) ?? available;
+          const aiHttp =
+            (deps.ai =
+            ai =
+              new AiHttp(
+                worker,
+                managedSecrets,
+                reader,
+                adapters,
+                permits,
+                injected.aiFetch,
+                permit,
+                (code, login) =>
+                  app?.log.warn(
+                    { code, ...(login && { login }) },
+                    'Claude sign-in cleanup',
+                  ),
+              ));
+          worker.attachBroker(broker(worker, adapters, permits), () =>
+            aiHttp.scheduleChecks(),
           );
-          void deps.ai.recoverSubscription(accessSecret).catch(() => {});
+          aiHttp.start();
           void deps.ai.reconcile().catch(() => {
             if (!stopping)
               app?.log.warn(
@@ -521,10 +530,11 @@ export async function boot(
     conversations?.beginDrain();
     covered?.beginDrain();
     sources?.beginDrain();
-    ai?.close();
+    const signInsEnded = ai?.close();
     managedSecrets?.beginDrain();
     for (const cleanup of [
       ['http', () => app?.close()],
+      ['claude-sign-in', () => signInsEnded],
       ['slack-live', () => slackLive?.close()],
       ['slack', () => sources?.close()],
       ['reader', () => reader?.close()],

@@ -6,11 +6,10 @@ import * as z from 'zod';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
   attentionRulesRecipe,
-  blockedRoute,
-  findPin,
-  isPendingModel,
-  snapshot,
-  resolveTask,
+  blockedCheck,
+  checkConfigured,
+  recipeRoute,
+  resolveCheck,
 } from '@accomplice/ai';
 import {
   attentionImportance,
@@ -138,7 +137,7 @@ const judgePayload = payload.extend({
   acceptedAt: z.int().nonnegative(),
   reply: z.boolean(),
 });
-const task = attentionRulesRecipe.routingKey;
+const recipeStep = attentionRulesRecipe.step;
 const recipeVersion = attentionRulesRecipe.promptVersion;
 const compatibleRecipe = (version: number) =>
   version === recipeVersion || version === 1;
@@ -169,55 +168,33 @@ const getModel = (db: ReadDatabase, viewer: string, itemId: string) =>
 const getRefresh = (db: ReadDatabase, viewer: string) =>
   db.select().from(refresh).where(refreshScope(viewer)).get();
 
-// Configuration and confirmed missing setup fence results. Probe health
-// (including a temporarily unreadable Keychain slot) only gates dispatch.
+// Only the provider and model decide what a saved result is worth. Off, probe
+// health and a new sign-in or key affect sending alone.
 function policyRoute(db: ReadDatabase) {
-  const configuration = snapshot(db);
-  const selected = configuration.routes.find((route) => route.task === task);
-  const profile = selected?.profileId;
-  const revision = configuration.revisions.find(
-    (row) => row.profileId === profile,
-  );
-  if (revision?.target.kind === 'subscription') {
-    const activated = configuration.team.previouslyEnabled.some(
-      (grant) =>
-        grant.task === task &&
-        grant.revisionId === revision.id &&
-        grant.routeVersion === selected?.version,
-    );
-    return {
-      setup: !activated,
-      dispatchConfigured: !!configuration.team.grant?.selections.some(
-        (grant) =>
-          grant.task === task &&
-          grant.revisionId === revision.id &&
-          grant.routeVersion === selected?.version,
-      ),
-      identity: digest([revision.id, activated]),
-    };
-  }
-  const endpoint = configuration.endpoints.find(
-    (row) => row.id === revision?.endpointId,
-  );
-  const credential = configuration.credentials.find(
-    (row) => row.id === endpoint?.credentialId,
-  );
-  const setup =
-    !revision ||
-    revision.target.kind !== 'remote' ||
-    isPendingModel(revision.model) ||
-    !endpoint ||
-    (!endpoint.allowInsecureLoopback &&
-      (!credential ||
-        (!credential.keyPresent && credential.status !== 'invalid')));
+  const route = recipeRoute(db, recipeStep);
   return {
-    setup,
-    dispatchConfigured: !setup,
-    identity: setup
-      ? 'needs-setup'
-      : digest([revision?.id, endpoint?.version, credential?.version ?? null]),
+    setup: !checkConfigured(db, recipeStep),
+    identity: route?.identity ?? 'needs-setup',
+    made: (result: NonNullable<ReturnType<typeof getModel>>) =>
+      result.routeIdentity === route?.identity ||
+      !!route?.made({
+        profileId: result.profileId,
+        profileRevision: result.profileRevision,
+      }),
   };
 }
+/** The result still answers this input, whichever model gave it. */
+const sameInput = (
+  result: NonNullable<ReturnType<typeof getModel>>,
+  signals: ItemSignals,
+) =>
+  !result.stale &&
+  result.fingerprint ===
+    ruleFingerprint(
+      result.routeGeneration + ':' + result.routeIdentity,
+      signals,
+    );
+const awaitingSetup = 'waiting for AI setup';
 
 const askStamp = (value: ConversationAsks) => ({
   fingerprint: digest([value.state, outstanding(value)]),
@@ -634,10 +611,15 @@ export class AttentionJudgments implements ConversationProjectionObserver {
               cursor.after,
               judgmentTiming.pageSize,
             );
+            const { setup } = policyRoute(tx.db);
             for (const { address } of page) {
               const row = getJudgment(tx.db, viewer, rowItemId(address));
               if (
                 !row ||
+                (!setup &&
+                  row.why?.model.some(
+                    ({ state }) => state === awaitingSetup,
+                  )) ||
                 row.policyVersion !== defaultPolicy.version ||
                 row.routeGeneration !== cursor.routeGeneration
               )
@@ -1021,7 +1003,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       support.push(...safePrior.support);
     } else if (breakthrough) {
       const current = this.#capture(tx, address);
-      const { identity: route, setup } = policyRoute(tx.db);
+      const { setup, made } = policyRoute(tx.db);
       const signals = current && {
         ...current.signals,
         asks:
@@ -1030,12 +1012,10 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       if (current && signals?.asks) {
         const model = getModel(tx.db, binding.viewer, itemId);
         const usable =
-          !setup &&
           model &&
           model.topology === current.topology &&
           model.policyVersion === defaultPolicy.version &&
           compatibleRecipe(model.recipeVersion) &&
-          model.routeIdentity === route &&
           model.routeGeneration === generation &&
           this.properties.materialSnapshotAccessible(
             tx.db,
@@ -1049,10 +1029,6 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           ...evaluateFormal(defaultPolicy, signals),
           ...carried,
         ]);
-        const fullRecipe = ruleFingerprint(
-          generation + ':' + route,
-          current.signals,
-        );
         filtered = {
           attention: combined.attention,
           headline: combined.headline,
@@ -1064,10 +1040,11 @@ export class AttentionJudgments implements ConversationProjectionObserver {
             model: recipeInput(defaultPolicy, signals).rules.map(({ id }) => ({
               ruleId: id,
               state: setup
-                ? 'waiting for AI setup'
+                ? awaitingSetup
                 : usable &&
+                    made(model) &&
                     (model.recipeVersion === recipeVersion
-                      ? !model.stale && model.fingerprint === fullRecipe
+                      ? sameInput(model, current.signals)
                       : this.#legacySettled(
                           tx.db,
                           model,
@@ -1342,7 +1319,15 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     };
   }
 
-  routeChanged(tx: DatabaseTransaction) {
+  /** Look again at rows judged while there was no model to ask. */
+  configured(tx: DatabaseTransaction) {
+    const binding = currentConversationBinding(tx.db);
+    if (!binding || !getRefresh(tx.db, binding.viewer)) return;
+    tx.db
+      .update(refresh)
+      .set({ after: '', sweeping: true })
+      .where(refreshScope(binding.viewer))
+      .run();
     this.seed(tx);
   }
 
@@ -1350,15 +1335,14 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     const binding = currentConversationBinding(tx.db);
     if (!binding) return;
     const viewer = binding.viewer;
-    const { identity } = policyRoute(tx.db);
     const prior = getRefresh(tx.db, viewer);
     const assignment = tx.db
       .select()
       .from(policies)
       .where(policyScope(viewer))
       .get();
-    const upgrade = assignment?.policyVersion !== defaultPolicy.version;
-    const routeChanged = !prior || prior.routeIdentity !== identity;
+    const upgrade =
+      !prior || assignment?.policyVersion !== defaultPolicy.version;
     if (upgrade) {
       tx.db
         .insert(policies)
@@ -1373,22 +1357,16 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         })
         .run();
     }
-    if (
-      prior &&
-      !routeChanged &&
-      !upgrade &&
-      prior.recipeVersion !== recipeVersion
-    )
+    if (!upgrade && prior.recipeVersion !== recipeVersion)
       tx.db
         .update(refresh)
         .set({ recipeVersion })
         .where(refreshScope(viewer))
         .run();
-    if (upgrade || routeChanged) {
+    if (upgrade) {
       const state = {
         viewerId: viewer,
         recipeVersion,
-        routeIdentity: identity,
         routeGeneration: (prior?.routeGeneration ?? 0) + 1,
         after: '',
         sweeping: true,
@@ -1408,10 +1386,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       });
     }
     const key = jobKey(sweep, viewer);
-    if (
-      (upgrade || routeChanged || prior?.sweeping) &&
-      !this.jobs.hasObligation(tx, key)
-    )
+    if ((upgrade || prior.sweeping) && !this.jobs.hasObligation(tx, key))
       this.jobs.enqueue(tx, { type: sweep, key, payload: { viewer } });
   }
 
@@ -1789,30 +1764,29 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       topology,
       signals,
     } = current;
-    const { identity: route, setup, dispatchConfigured } = policyRoute(tx.db);
+    const { identity: route, setup, made } = policyRoute(tx.db);
     const routeGeneration = getRefresh(tx.db, viewer)?.routeGeneration ?? 0;
     const input = recipeInput(defaultPolicy, signals);
     const recipe = ruleFingerprint(routeGeneration + ':' + route, signals);
     const prior = getJudgment(tx.db, viewer, itemId);
     const result = getModel(tx.db, viewer, itemId);
     const usable =
-      !setup &&
       result &&
       result.policyVersion === defaultPolicy.version &&
       compatibleRecipe(result.recipeVersion) &&
       result.routeGeneration === routeGeneration &&
-      result.routeIdentity === route &&
       result.topology === topology &&
       this.properties.materialSnapshotAccessible(
         tx.db,
         result.manifest.support,
         { lastKnown: true },
       );
-    const settled =
+    const answered =
       usable &&
       (result.recipeVersion === recipeVersion
-        ? result.fingerprint === recipe && !result.stale
+        ? sameInput(result, signals)
         : this.#legacySettled(tx.db, result, prior, signals));
+    const settled = answered && made(result);
     const carried = usable
       ? modelMatches(decisionsSchema.parse(result.decisions), result, signals)
       : [];
@@ -1828,14 +1802,15 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         ].map((edge) => [edge.materialRef, edge]),
       ).values(),
     ];
-    const state = carried.length && !settled ? 'stale' : 'set';
+    const state =
+      carried.length && !(setup ? answered : settled) ? 'stale' : 'set';
     const why = attentionWhy.parse({
       matches: combined.matches,
       corrections: null,
       checking: false,
       model: input.rules.map(({ id }) => ({
         ruleId: id,
-        state: setup ? 'waiting for AI setup' : settled ? 'ready' : 'checking',
+        state: setup ? awaitingSetup : settled ? 'ready' : 'checking',
       })),
     });
     const citationSensitivity = new Map<string, WitnessSensitivity>();
@@ -1921,7 +1896,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     if (
       !settled &&
       !current.model.coverage.missingNormalized &&
-      dispatchConfigured &&
+      !setup &&
       signals.asks !== null &&
       prior?.manifest?.semantic !== recipe
     ) {
@@ -1968,13 +1943,9 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         judgment.policyVersion !== defaultPolicy.version
       )
         return;
-      const { identity: route, setup } = policyRoute(tx.db);
-      const selected = resolveTask(tx.db, task);
-      if (setup || selected.status !== 'ready')
-        return { hold: blockedRoute(task) };
-      const pin = findPin(tx.db, job.job);
-      if (pin && pin.revisionId !== selected.revision.id)
-        return { reselect: true as const };
+      const { identity: route, made } = policyRoute(tx.db);
+      const selected = resolveCheck(tx.db, recipeStep);
+      if (selected.status !== 'ready') return { hold: selected.blocked };
       // All ask rules require admitted asks, and neither absence-based item
       // rule can be used while that upstream projection is unknown.
       if (snapshot.signals.asks === null)
@@ -1992,11 +1963,11 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       if (
         prior &&
         (prior.recipeVersion === recipeVersion
-          ? prior.fingerprint === recipe && !prior.stale
+          ? sameInput(prior, snapshot.signals)
           : this.#legacySettled(tx.db, prior, judgment, snapshot.signals)) &&
         prior.policyVersion === defaultPolicy.version &&
         prior.routeGeneration === generation &&
-        prior.routeIdentity === route &&
+        made(prior) &&
         prior.topology === snapshot.topology &&
         this.properties.materialSnapshotAccessible(
           tx.db,
@@ -2007,20 +1978,20 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         return;
       return { ...snapshot, input, recipe, route, generation };
     });
-    if (!current || 'reselect' in current) {
+    if (!current) {
       job.commitIfCurrent(
         {
           accessIntact: () => true,
           notSuperseded: () => true,
           inputsUnchanged: () => true,
         },
-        () => (current ? continueWith({ address }) : undefined),
+        () => undefined,
       );
       return;
     }
     if ('hold' in current) {
       this.options.onOutcome?.(
-        current.hold === blockedRoute(task) &&
+        current.hold === blockedCheck(recipeStep) &&
           this.database.read((db) => policyRoute(db).setup)
           ? 'model-setup'
           : 'model-held',
@@ -2065,7 +2036,6 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       dispatchBlock: (db) => {
         if (!binding.dispatchAllowed(db)) return hold(binding.sourceId);
         if (!live && currentConversationHistoryImport(db)) return historyHold;
-        if (resolveTask(db, task).status !== 'ready') return blockedRoute(task);
         const marker = this.properties.readValue(
           db,
           { itemKind: 'conversation', itemId },

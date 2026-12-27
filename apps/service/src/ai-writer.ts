@@ -1,25 +1,29 @@
 import { sql } from 'drizzle-orm';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   applyEdit,
-  blockedRoute,
+  blockedCheck,
+  finishSignIn,
   ConfigError,
   planEdit,
   readConfiguration,
+  notifyReadiness,
+  readinessChange,
+  readinessState,
   readUsage,
-  readinessReasons,
   recoverAi,
-  sameDestination,
-  snapshot,
+  saveModelList,
+  stagesKey,
   observeCredentialPresence,
   type CredentialPresence,
-  tasks,
   type CheckResult,
-  type CheckRequest,
   type Edit,
   type EditPlan,
   type Read,
-  type Task,
+  type ReadinessKey,
+  type ModelList,
+  type SessionObservation,
+  type SignInResult,
   type UsageQuery,
 } from '@accomplice/ai';
 import {
@@ -38,32 +42,38 @@ import {
   type SecretMetadata,
 } from '@accomplice/store';
 import type { Jobs } from '@accomplice/jobs';
-import { canonical, errorReply } from './actions.js';
-import { safeSubscription, SubscriptionWriter } from './ai-subscription.js';
+import { errorReply } from './actions.js';
+import type { ConnectionObservation } from './ai-broker.js';
 import type { AiRuntime } from './ai-runtime.js';
-import { teamDestination } from './ai-check-retry.js';
 
 export type AiEditRequest = {
   action: ActionIdentity;
   edit: Edit;
   nonce: string;
   at: number;
-  embeddingConfirmation?: string;
 };
 export type AiPrepared =
-  { reply: ContractReply } | { stamp: string; checks: CheckRequest[] };
+  | { reply: ContractReply }
+  | ({ stamp: string } & Pick<EditPlan, 'checks' | 'session'>);
 export type AiCommit = {
   request: AiEditRequest;
   stamp: string;
   slot: string | null;
   results: CheckResult[];
+  /** What a look at the account found, for an edit that asked for one. */
+  observed?: SessionObservation;
 };
 export type AiRead =
   | Read
-  | { kind: 'subscription' }
   | { kind: 'storage-gates' }
   | ({ kind: 'usage' } & UsageQuery)
   | { kind: 'embeddings-status' };
+/** How an attempt to sign in ended. */
+export type FinishedSignIn = {
+  id: string;
+  attempt: string;
+  value: SignInResult;
+};
 export type BindingObservation = {
   id: string;
   version: number;
@@ -72,9 +82,15 @@ export type BindingObservation = {
 
 const stamp = (value: string) =>
   createHash('sha256').update(value).digest('hex');
+/** Wake work that waited for a step to become usable. */
+export const unblockCheck =
+  (jobs: Jobs) => (tx: DatabaseTransaction) => (key: ReadinessKey) => {
+    // Search follows its own model file, not a language choice.
+    if (key !== 'embedding') jobs.unblock(tx, blockedCheck(key));
+  };
+
 export class AiWriter {
-  readonly subscription: SubscriptionWriter;
-  readonly #confirmationKey = randomBytes(32);
+  readonly unblock: ReturnType<typeof unblockCheck>;
   constructor(
     readonly database: ApplicationDatabase,
     readonly metadata: SecretMetadata,
@@ -83,36 +99,41 @@ export class AiWriter {
     private readonly readinessChanged?: (tx: DatabaseTransaction) => void,
     private readonly runtime?: AiRuntime,
   ) {
-    database.changeLog.registerKind('ai.readiness.changed', {
-      task: tasks,
-      status: ['ready', 'needs-setup', 'invalid', 'pending-download'],
-      reason: ['none', ...readinessReasons],
-    });
-    database.changeLog.registerKind('ai.job.handoff', {
-      task: tasks,
-      revisionId: 'id',
-    });
+    this.unblock = unblockCheck(jobs);
+    database.changeLog.registerKind('ai.readiness.changed', readinessChange);
     database.changeLog.registerKind('embedding-space.changed', {
       spaceId: 'id',
       status: ['serving', 'building', 'discarded', 'retired'],
     });
-    this.subscription = new SubscriptionWriter(
-      database,
-      metadata,
-      jobs,
-      readinessChanged,
-      (tx) => this.runtime?.retries.wake(tx, teamDestination),
-    );
     database.transaction((tx) => {
-      this.subscription.recover(tx, Date.now());
       recoverAi(tx, Date.now(), this.unblock(tx));
       this.readinessChanged?.(tx);
     });
   }
-  unblock(tx: DatabaseTransaction) {
-    return (task: Task) => {
-      this.jobs.unblock(tx, blockedRoute(task));
-    };
+  /** A signed-in account was looked at outside an edit. */
+  observeConnection(seen: ConnectionObservation) {
+    this.database.transaction((tx) => {
+      const before = readinessState(tx.db);
+      this.runtime?.observed(tx, seen);
+      notifyReadiness(tx, before, this.unblock(tx));
+      this.readinessChanged?.(tx);
+    });
+  }
+  finishSignIn({ id, attempt, value }: FinishedSignIn) {
+    this.database.transaction((tx) => {
+      const before = readinessState(tx.db);
+      const write = () => finishSignIn(tx.db, id, attempt, value, Date.now());
+      if (this.runtime) this.runtime.edit(tx, write);
+      else write();
+      notifyReadiness(tx, before, this.unblock(tx));
+      this.readinessChanged?.(tx);
+    });
+  }
+  saveModelList(list: ModelList) {
+    this.database.transaction((tx) => {
+      saveModelList(tx, list, Date.now(), this.unblock(tx));
+      this.readinessChanged?.(tx);
+    });
   }
   observeCredential({ id, version, presence }: BindingObservation) {
     this.database.transaction((tx) => {
@@ -138,26 +159,27 @@ export class AiWriter {
             ? this.embeddingsStatus(db)
             : read.kind === 'usage'
               ? readUsage(db, read)
-              : read.kind === 'subscription'
-                ? safeSubscription(
-                    db,
-                    this.runtime?.storageSince(teamDestination) !== undefined,
-                  )
-                : readConfiguration(
-                    db,
-                    read,
-                    (id) => this.runtime?.storageSince(id),
-                    (id) =>
-                      !!db.get(sql`
-                      SELECT 1 FROM ai_endpoint_runtime e
-                      JOIN ai_check_retry r ON r.destination = e.endpoint_id
-                      WHERE e.endpoint_id = ${id} AND e.state = 'ready'
-                        AND e.recovered_at_ms IS NOT NULL AND r.binding = e.binding
+              : readConfiguration(
+                  db,
+                  read,
+                  (id) => this.runtime?.storageSince(id),
+                  (id) =>
+                    !!db.get(sql`
+                      SELECT 1 FROM ai_connections c
+                      LEFT JOIN ai_endpoint_runtime e
+                        ON e.endpoint_id = c.endpoint_id AND e.state = 'ready'
+                        AND e.binding = c.active_binding
+                      JOIN ai_check_retry r ON r.destination = c.id
+                      WHERE c.id = ${id} AND r.binding = c.active_binding
                         AND r.state IN ('waiting', 'released')
-                        AND (r.changed_at <= e.recovered_at_ms OR r.batch = 1)
+                        AND (r.batch = 1 OR r.changed_at <= coalesce(
+                          e.recovered_at_ms,
+                          json_extract(c.availability, '$.recoveredAt')))
+                        AND coalesce(e.recovered_at_ms,
+                          json_extract(c.availability, '$.recoveredAt')) IS NOT NULL
                       LIMIT 1
                     `),
-                  ),
+                ),
         ),
       };
     } catch (error) {
@@ -165,58 +187,6 @@ export class AiWriter {
     }
   }
 
-  #confirmation(request: AiEditRequest, plan: EditPlan) {
-    // Bind only structural dependencies of the embedding selection. Rechecks do not invalidate approval.
-    const { current, selected, edit, impact, spaceIdentity } = plan;
-    const route = current.routes.find((r) => r.task === 'embedding');
-    const routeProfile = current.profiles.find(
-      (p) => p.id === route?.profileId,
-    );
-    const ids = new Set([routeProfile?.id, selected?.profileId]);
-    const profiles = current.profiles.filter((p) => ids.has(p.id));
-    const endpoints = new Set([
-      selected?.endpointId,
-      ...current.revisions
-        .filter((r) => ids.has(r.profileId))
-        .map((r) => r.endpointId),
-    ]);
-    const endpointVersions = current.endpoints
-      .filter((e) => endpoints.has(e.id))
-      .map((e) => [e.id, e.version]);
-    return createHmac('sha256', this.#confirmationKey)
-      .update(
-        canonical([
-          edit,
-          route,
-          profiles,
-          endpointVersions,
-          current.spaces,
-          selected?.model,
-          spaceIdentity,
-          impact,
-        ]),
-      )
-      .digest('hex');
-  }
-  #preview(request: AiEditRequest, plan: EditPlan): ContractReply | undefined {
-    if (!plan.impact && !request.embeddingConfirmation) return;
-    const token = this.#confirmation(request, plan);
-    if (request.embeddingConfirmation)
-      return request.embeddingConfirmation === token
-        ? undefined
-        : errorReply('ai_edit_conflict');
-    return {
-      status: 409,
-      body: {
-        error: {
-          code: 'ai_embedding_confirmation_required',
-          message: 'Review the embedding space change',
-          impact: plan.impact,
-          embeddingConfirmation: token,
-        },
-      },
-    };
-  }
   #configurationError(error: unknown): ContractReply {
     if (error instanceof ConfigError) return errorReply(error.code);
     throw error;
@@ -233,17 +203,25 @@ export class AiWriter {
           return { reply: errorReply('idempotency_key_reused') };
         if (previous.state === 'replay') return { reply: previous.reply };
         const plan = planEdit(db, request.edit, request.nonce, request.at);
-        const preview = this.#preview(request, plan);
-        if (preview) return { reply: preview };
-        return { stamp: stamp(plan.stamp), checks: plan.checks };
+        return {
+          stamp: stamp(plan.stamp),
+          checks: plan.checks,
+          ...(plan.session && { session: plan.session }),
+        };
       });
     } catch (error) {
       return { reply: this.#configurationError(error) };
     }
   }
-  commit({ request, stamp: expected, slot, results }: AiCommit): ContractReply {
+  commit({
+    request,
+    stamp: expected,
+    slot,
+    results,
+    observed,
+  }: AiCommit): ContractReply {
     const { action, edit, nonce, at } = request;
-    const staged = edit.kind === 'credential' && edit.stage;
+    const staged = stagesKey(edit);
     if (staged !== (slot !== null)) throw new Error('Invalid AI activation');
     try {
       return (
@@ -253,79 +231,33 @@ export class AiWriter {
           Date.now,
           (tx) => {
             const plan = planEdit(tx.db, edit, nonce, at);
-            if (stamp(plan.stamp) !== expected || this.#preview(request, plan))
+            if (stamp(plan.stamp) !== expected)
               throw new ConfigError('ai_edit_conflict');
             if (staged)
               this.metadata.bind(tx, plan.credential!.secretRef, slot);
-            const body = applyEdit(
-              tx,
-              plan,
-              results,
-              nonce,
-              at,
-              this.unblock(tx),
-            );
-            this.subscription.configurationChanged(tx, plan.current);
-            if (plan.endpoint) {
-              const previous = plan.current.endpoints.find(
-                (row) => row.id === plan.endpoint?.id,
-              );
-              this.runtime?.configurationChanged(
+            const write = () =>
+              applyEdit(
                 tx,
-                plan.endpoint,
-                plan.state.credentials.find(
-                  (row) => row.id === plan.endpoint?.credentialId,
-                ),
-                !!previous && sameDestination(previous, plan.endpoint),
+                plan,
+                results,
+                nonce,
+                at,
+                this.unblock(tx),
+                observed,
               );
-            }
-            if (edit.kind === 'credential' && plan.credential)
-              for (const endpoint of plan.state.endpoints)
-                if (endpoint.credentialId === plan.credential.id)
-                  this.runtime?.configurationChanged(
-                    tx,
-                    endpoint,
-                    plan.credential,
-                    !edit.stage,
-                  );
-            if (
-              this.runtime &&
-              (edit.kind === 'route' || plan.revisions.length)
-            ) {
-              const after = snapshot(tx.db);
-              for (const priorRoute of plan.current.routes) {
-                const next = after.routes.find(
-                  (row) => row.task === priorRoute.task,
-                );
-                const before = plan.current.profiles.find(
-                  (row) => row.id === priorRoute.profileId,
-                );
-                const current = after.profiles.find(
-                  (row) => row.id === next?.profileId,
-                );
-                if (
-                  before &&
-                  current &&
-                  before.currentRevisionId !== current.currentRevisionId
-                )
-                  this.runtime.routeChanged(
-                    tx,
-                    priorRoute.task,
-                    before.currentRevisionId,
-                    after.revisions.find(
-                      ({ id }) => id === current.currentRevisionId,
-                    ),
-                    edit.kind === 'route',
-                  );
-              }
-            }
+            const body = this.runtime ? this.runtime.edit(tx, write) : write();
+            if (edit.kind === 'recheck' && !plan.session)
+              this.runtime?.rechecked(tx, edit.id);
             this.readinessChanged?.(tx);
             const created = [
               'createAiCredential',
               'createAiEndpoint',
               'createAiProfile',
+              'createAiConnection',
             ].includes(action.route);
-            return { status: created ? 201 : 200, body };
+            const accepted =
+              edit.kind === 'start-sign-in' || edit.kind === 'sign-in-again';
+            return { status: created ? 201 : accepted ? 202 : 200, body };
           },
           (reply) => validateReply(routes[action.route as OperationId], reply),
           staged

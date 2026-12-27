@@ -26,10 +26,10 @@ export const aiReason = z.enum([
   'model-file-missing',
 ]);
 const setupStatus = z.enum(['unchecked', 'valid', 'invalid', 'missing']);
-const modelStatus = z.enum([...setupStatus.options, 'pending-download']);
 const readinessStatus = z.enum([
   'ready',
   'needs-setup',
+  'off',
   'invalid',
   'pending-download',
 ]);
@@ -51,13 +51,30 @@ export const aiCheckKinds = [
 ] as const;
 const aiCheckKind = z.enum(aiCheckKinds);
 export type AiCheckKind = z.infer<typeof aiCheckKind>;
+/** The language steps behind each check. The owner chooses a model for each. */
+export const aiCheckSteps = [
+  { check: 'grouping', step: 'pair' },
+  { check: 'grouping', step: 'split' },
+  { check: 'grouping', step: 'cut-recheck' },
+  { check: 'details', step: 'properties' },
+  { check: 'summary', step: 'summary' },
+  { check: 'outcome', step: 'evidence' },
+  { check: 'topics', step: 'assignment' },
+  { check: 'new-requests', step: 'generation' },
+  { check: 'answered-requests', step: 'reply' },
+  { check: 'attention', step: 'rules' },
+] as const satisfies readonly { check: AiCheckKind; step: string }[];
+const aiCheckStep = z.strictObject({
+  check: aiCheckKind.exclude(['search']),
+  step: z.enum(aiCheckSteps.map(({ step }) => step)),
+});
 
 const aiIncompleteReason = z.enum([
   'connection',
   'timeout',
   'interrupted',
   'service-stopped',
-  'team-permission',
+  'needs-setup',
   'storage',
   'quota',
   'rate-limited',
@@ -69,7 +86,7 @@ const aiIncompleteReason = z.enum([
   'input-too-long',
   'truncated',
   'session',
-  'team-review',
+  'send-unknown',
   'attempts-used-up',
 ]);
 const aiIncompleteStatus = z.strictObject({
@@ -79,12 +96,14 @@ const aiIncompleteStatus = z.strictObject({
     'dated',
     'diagnostic',
     'provider',
+    /** The owner has to review an earlier send on the connection. */
+    'review',
     'stopped',
     'storage',
-    'team-review',
+    'setup',
+    'off',
   ]),
   retryAtMs: time.nullable(),
-  team: z.boolean(),
 });
 export const aiIncompleteCheck = aiIncompleteStatus.extend({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
@@ -114,7 +133,6 @@ export const aiIncompleteChecks = z.strictObject({
 });
 export type AiIncompleteCheck = z.infer<typeof aiIncompleteCheck>;
 
-const confirmation = z.string().regex(/^[a-f0-9]{64}$/);
 const secret = z
   .string()
   .min(1)
@@ -123,7 +141,6 @@ const secret = z
 const positiveQuery = z.string().regex(/^[1-9][0-9]{0,14}$/);
 const currency = z.string().regex(/^[A-Z]{3}$/);
 export const aiIdParams = z.strictObject({ id });
-export const aiTaskParams = z.strictObject({ task: aiTask });
 export const aiItems = <T extends z.ZodType>(item: T) =>
   z.strictObject({ items: z.array(item) });
 export const createCredentialBody = z.strictObject({ name, secret });
@@ -151,7 +168,6 @@ export const createEndpointBody = destination.extend({
 });
 export const updateEndpointBody = createEndpointBody.extend({
   expectedVersion: version,
-  embeddingConfirmation: confirmation.optional(),
 });
 const endpointCheck = z.strictObject({
   status: setupStatus,
@@ -182,6 +198,10 @@ export const aiEndpointRead = aiEndpoint.extend({
   catchingUp: z.boolean().optional(),
   runtime: aiRuntime.nullable(),
 });
+const readiness = z.strictObject({
+  status: readinessStatus,
+  reason: z.enum([...aiReason.options, 'credential-unavailable']).nullable(),
+});
 export const aiEndpointTest = z.strictObject({
   endpointId: id,
   checkedAt: time,
@@ -189,17 +209,16 @@ export const aiEndpointTest = z.strictObject({
     auth: z.enum(['unverified', 'verified', 'not-applicable', 'rejected']),
   }),
   profiles: z.array(
-    endpointCheck.extend({
+    readiness.extend({
       revisionId: id,
-      status: modelStatus,
+      checkedAt: time.nullable(),
       modelVerified: z.boolean(),
     }),
   ),
 });
-const remote = z.strictObject({
+const onConnection = z.strictObject({
   kind: z.literal('remote'),
-  endpointId: id,
-  pinnedModelVersion: name.optional(),
+  connectionId: id,
 });
 const local = z.strictObject({
   kind: z.literal('local'),
@@ -217,41 +236,26 @@ const embeddingSettings = z.strictObject({
   unitRecipeId: name,
   topicRecipeId: name,
 });
-const subscriptionTarget = z.strictObject({
-  kind: z.literal('subscription'),
-  connectionId: z.literal('claude-team'),
-  bindingRevision: version,
-});
 const language = z.strictObject({
   name,
   model: name,
   kind: z.literal('language'),
-  target: z.union([
-    remote.omit({ pinnedModelVersion: true }),
-    subscriptionTarget,
-  ]),
+  target: onConnection,
   settings: languageSettings,
 });
-const embedding = z.strictObject({
-  name,
-  model: name,
-  kind: z.literal('embedding'),
-  target: z.union([remote, local]),
-  settings: embeddingSettings,
+export const createProfileBody = language;
+export const updateProfileBody = language.extend({ expectedRevisionId: id });
+// Targets saved before connections existed. They explain old results.
+const historicalRemote = destination.extend({
+  kind: z.literal('remote'),
+  endpointId: id,
+  pinnedModelVersion: name.optional(),
 });
-export const createProfileBody = z.discriminatedUnion('kind', [
-  language,
-  embedding,
-]);
-const profileGuard = {
-  expectedRevisionId: id,
-  embeddingConfirmation: confirmation.optional(),
-};
-export const updateProfileBody = z.discriminatedUnion('kind', [
-  language.extend(profileGuard),
-  embedding.extend(profileGuard),
-]);
-const remoteSnapshot = remote.extend(destination.shape);
+const historicalSubscription = z.strictObject({
+  kind: z.literal('subscription'),
+  connectionId: z.literal('claude-team'),
+  bindingRevision: version,
+});
 const revisionBase = {
   id,
   profileId: id,
@@ -263,12 +267,12 @@ const revisionBase = {
 export const aiRevision = z.union([
   z.strictObject({
     ...revisionBase,
-    target: remoteSnapshot,
+    target: z.union([onConnection, historicalRemote, historicalSubscription]),
     settings: languageSettings,
   }),
   z.strictObject({
     ...revisionBase,
-    target: z.union([remoteSnapshot, local]),
+    target: z.union([historicalRemote, local]),
     settings: embeddingSettings,
   }),
 ]);
@@ -280,31 +284,185 @@ export const aiHistory = z.strictObject({
   items: z.array(aiRevision),
   nextBeforeRevision: version.nullable(),
 });
-const readiness = z.strictObject({
-  status: readinessStatus,
-  reason: z.enum([...aiReason.options, 'credential-unavailable']).nullable(),
-});
-export const aiReadiness = readiness.extend({ task: aiTask });
-export const aiRoute = aiReadiness.extend({
-  profileId: id,
-  revisionId: id,
-  version,
-});
-export const aiReadinessRead = aiReadiness.extend({
-  runtime: aiRuntime.nullable(),
-});
-export const aiRouteRead = aiRoute.extend({
+const runtime = {
   catchingUp: z.boolean().optional(),
   runtime: aiRuntime.nullable(),
-  outputWarning: z
+};
+export const aiReadiness = z.union([
+  readiness.extend({ ...aiCheckStep.shape, ...runtime }),
+  readiness.extend({
+    check: z.literal('search'),
+    step: z.literal('embedding'),
+    ...runtime,
+  }),
+]);
+export const aiConfiguration = z.strictObject({
+  version,
+  enabled: z.boolean(),
+  mainProfileId: id.nullable(),
+  checks: z.array(
+    readiness.extend({
+      ...aiCheckStep.shape,
+      ...runtime,
+      profileId: id.nullable(),
+      followsMain: z.boolean(),
+      outputWarning: z
+        .strictObject({
+          limit: version,
+          needed: version,
+          reasoningCounts: z.boolean(),
+          truncatedCalls: time,
+        })
+        .nullable(),
+    }),
+  ),
+});
+export type AiConfiguration = z.infer<typeof aiConfiguration>;
+export const updateConfigurationBody = z.strictObject({
+  expectedVersion: version,
+  /** The model every following check uses. Null clears it and turns AI off. */
+  mainProfileId: id.nullable().optional(),
+  enabled: z.boolean().optional(),
+  /** A null profile makes the step follow the main model. */
+  checks: z
+    .array(aiCheckStep.extend({ profileId: id.nullable() }))
+    .max(aiCheckSteps.length)
+    .refine(
+      (items) =>
+        new Set(items.map(({ check, step }) => check + ':' + step)).size ===
+        items.length,
+    )
+    .optional(),
+});
+const connectionReason = z.enum([
+  'sign-in-required',
+  'account-changed',
+  'account-unverified',
+  'allowance-reached',
+  'not-responding',
+  'version-unsupported',
+  'isolation-unverified',
+  'key-rejected',
+  'review-required',
+  'storage-unavailable',
+]);
+export const aiConnection = z.strictObject({
+  id,
+  kind: name,
+  label: name,
+  endpointId: id.nullable(),
+  state: z.enum(['setup', 'active', 'disconnected']),
+  billing: z.enum(['pay-as-you-go', 'subscription', 'unknown']),
+  version,
+  /** Without a list, the owner types the names of its models. */
+  capabilities: z.strictObject({ listsModels: z.boolean() }),
+  /** The signed-in account. An API provider has none. */
+  account: name.nullable(),
+  /** Why no check can use it now, and when it is looked at again. */
+  reason: connectionReason.nullable(),
+  nextCheckAtMs: time.nullable(),
+  /** A send to review. It can end once the account has checked out again. */
+  review: z.strictObject({ call: id, ready: z.boolean() }).nullable(),
+  /** The attempt to sign in that is under way, or how the last one ended. */
+  signIn: z
     .strictObject({
-      limit: version,
-      needed: version,
-      reasoningCounts: z.boolean(),
-      truncatedCalls: time,
+      attempt: id,
+      state: z.enum([
+        'waiting',
+        'confirm',
+        'timed-out',
+        'failed',
+        'already-connected',
+      ]),
+      expiresAtMs: time.nullable(),
+      /** The different account that waits to be confirmed. */
+      account: name.nullable(),
+      reason: connectionReason.nullable(),
     })
     .nullable(),
 });
+export const createConnectionBody = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('claude-subscription'),
+    name: name.optional(),
+  }),
+  /** An address with a new key, a saved one, or none. */
+  destination
+    .extend({
+      kind: z.literal('api'),
+      name,
+      credentialId: id.nullable().optional(),
+      allowInsecureLoopback: z.boolean().optional(),
+      secret: secret.optional(),
+    })
+    .refine((body) => !body.secret || !body.credentialId),
+]);
+export const aiModelsQuery = z.strictObject({
+  connection: id.optional(),
+  after: z
+    .string()
+    .max(1024)
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .optional(),
+  limit: positiveQuery.refine((value) => Number(value) <= 100).optional(),
+});
+export const aiModels = z.strictObject({
+  items: z
+    .array(
+      z.strictObject({
+        connectionId: id,
+        id: name,
+        type: aiKind,
+        /** Reported by the provider, or typed by the owner. */
+        source: z.enum(['listed', 'typed']),
+      }),
+    )
+    .max(100),
+  next: z.string().nullable(),
+  /** When each list was read. Null means there is none for the current key. */
+  lists: z.array(
+    z.strictObject({ connectionId: id, checkedAtMs: time.nullable() }),
+  ),
+});
+export type AiModel = z.infer<typeof aiModels>['items'][number];
+export const connectionActionBody = z.discriminatedUnion('action', [
+  z.strictObject({
+    action: z.literal('edit-typed-models'),
+    expectedVersion: version,
+    models: z.array(name).max(100),
+  }),
+  z.strictObject({
+    action: z.literal('disconnect'),
+    expectedVersion: version,
+  }),
+  /** Only this connection changes, even when others use the same saved key. */
+  z.strictObject({
+    action: z.literal('replace-key'),
+    expectedVersion: version,
+    secret,
+  }),
+  /** Open a browser to sign in. Poll the connection to follow it. */
+  z.strictObject({
+    action: z.enum(['start-sign-in', 'sign-in-again']),
+    expectedVersion: version,
+  }),
+  z.strictObject({
+    action: z.enum(['confirm-account', 'cancel-sign-in']),
+    expectedVersion: version,
+    attempt: id,
+  }),
+  /** Look at the provider or account again. This sends no prompt. */
+  z.strictObject({
+    action: z.literal('recheck'),
+    expectedVersion: version,
+  }),
+  z.strictObject({
+    action: z.literal('review-hold'),
+    expectedVersion: version,
+    call: id,
+    acknowledge: z.literal(true),
+  }),
+]);
 export const aiProfile = z.strictObject({
   id,
   kind: aiKind,
@@ -313,25 +471,6 @@ export const aiProfile = z.strictObject({
     checkedAt: time.nullable(),
     modelVerified: z.boolean(),
   }),
-});
-export const aiExtendedRevision = z.union([
-  aiRevision,
-  z.strictObject({
-    ...revisionBase,
-    target: subscriptionTarget,
-    settings: languageSettings,
-  }),
-]);
-export const aiExtendedProfile = aiProfile.extend({
-  current: aiExtendedRevision,
-});
-export const aiExtendedHistory = aiHistory.extend({
-  items: z.array(aiExtendedRevision),
-});
-export const updateRouteBody = z.strictObject({
-  profileId: id,
-  expectedVersion: version,
-  embeddingConfirmation: confirmation.optional(),
 });
 export const aiSpace = z.strictObject({
   id,
@@ -365,7 +504,7 @@ export const aiUsageGroup = z.strictObject({
   reported: totals,
   estimated: totals,
   unknownCost: time,
-  team: z
+  subscription: z
     .strictObject({
       reservations: time,
       submissions: time,
@@ -378,19 +517,6 @@ export const aiUsageGroup = z.strictObject({
     .optional(),
   localZero: time,
 });
-export const aiEmbeddingConflict = z.strictObject({
-  code: z.literal('ai_embedding_confirmation_required'),
-  message: z.string(),
-  impact: z.strictObject({
-    kind: z.enum(['start-build', 'cancel-build']),
-    servingSpaceId: id.nullable(),
-    buildingSpaceId: id.nullable(),
-    profileId: id,
-    model: name,
-  }),
-  embeddingConfirmation: confirmation,
-});
-export type AiEmbeddingConflict = z.infer<typeof aiEmbeddingConflict>;
 const legacyDownload = z.strictObject({
   state: z.enum([
     'not-started',
@@ -468,89 +594,3 @@ export function projectAiEmbeddingsStatus(
 
 export type AiEmbeddingsStatus = z.infer<typeof aiEmbeddingsStatus>;
 export type AiTask = z.infer<typeof aiTask>;
-
-export const aiSubscriptionSelection = z.strictObject({
-  task: aiTask.exclude(['embedding']),
-  revisionId: id,
-  routeVersion: version,
-});
-const selections = z
-  .array(aiSubscriptionSelection)
-  .min(1)
-  .max(6)
-  .refine(
-    (items) => new Set(items.map((item) => item.task)).size === items.length,
-  );
-const expected = { expectedVersion: time };
-const scope = { binding: version, evidence: time, selections };
-export const aiSubscriptionAction = z.discriminatedUnion('action', [
-  z.strictObject({ ...expected, action: z.literal('check') }),
-  z.strictObject({ ...expected, action: z.literal('select'), model: name }),
-  z.strictObject({ ...expected, ...scope, action: z.literal('enable') }),
-  z.strictObject({
-    ...expected,
-    ...scope,
-    action: z.literal('resume'),
-    pauseGeneration: version,
-    acknowledgeHold: z.boolean().optional(),
-  }),
-  z.strictObject({ ...expected, action: z.literal('disable') }),
-  z.strictObject({ ...expected, action: z.literal('disconnect') }),
-]);
-export const aiSubscriptionState = z.strictObject({
-  catchingUp: z.boolean().optional(),
-  version: time,
-  evidence: time,
-  availability: z
-    .strictObject({
-      reason: z.enum(['session', 'quota', 'storage']),
-      nextCheckAt: time.nullable(),
-    })
-    .optional(),
-  status: z.enum([
-    'not-connected',
-    'dispatch-off',
-    'ready-to-enable',
-    'enabled',
-    'paused',
-  ]),
-  candidate: z
-    .strictObject({
-      label: name,
-      models: z.array(name),
-      code: name,
-      sdk: name,
-    })
-    .nullable(),
-  checkedAt: time.nullable(),
-  binding: z
-    .strictObject({
-      revision: version,
-      label: name,
-      model: name,
-      code: name,
-      sdk: name,
-    })
-    .nullable(),
-  enabled: z.array(aiSubscriptionSelection),
-  pause: z
-    .strictObject({
-      reason: z.enum(['runtime', 'pre-send', 'ambiguous', 'restart']),
-      generation: version,
-      at: time,
-      independentReview: z.boolean(),
-    })
-    .nullable(),
-  routes: z.array(
-    aiSubscriptionSelection.extend({
-      profileName: name,
-      compatible: z.array(z.string()),
-      unavailable: z.array(z.string()),
-      reason: z
-        .enum(['binding', 'isolation', 'controls', 'settings'])
-        .nullable(),
-    }),
-  ),
-});
-export type AiSubscriptionAction = z.infer<typeof aiSubscriptionAction>;
-export type AiSubscriptionState = z.infer<typeof aiSubscriptionState>;

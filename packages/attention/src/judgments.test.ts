@@ -135,6 +135,64 @@ test('unchanged accepted recipes survive the version bump without dispatch', asy
     await f.stop();
   }
 });
+test('losing and reconnecting the same model keeps every result', async () => {
+  const f = modelFixture({ rules: true });
+  try {
+    f.post(1, 'Request a launch date');
+    f.jobs.start();
+    await f.advance();
+    const result = f.matrix();
+    const judged = f.judged();
+    f.ai.disconnect('fixture');
+    await f.advance();
+    expect(f.judged()).toEqual(judged);
+    f.ai.choose('again', 'fake');
+    await f.advance();
+    expect(f.rules).toHaveBeenCalledOnce();
+    expect(f.matrix()).toEqual(result);
+    expect(f.judged()).toEqual(judged);
+  } finally {
+    await f.stop();
+  }
+});
+
+test('a different model answers a row at its next change, not all at once', async () => {
+  const f = modelFixture({ rules: true });
+  try {
+    const intro = f.post(1, 'Request a launch date');
+    f.jobs.start();
+    await f.advance();
+    const result = f.matrix()!;
+    f.ai.choose('replacement', 'other');
+    await f.advance();
+    expect(f.rules).toHaveBeenCalledOnce();
+    expect(f.judged()?.why?.matches).not.toEqual([]);
+    f.body(intro, 'Request a different launch date');
+    await f.advance();
+    expect(f.rules).toHaveBeenCalledTimes(2);
+    expect(f.matrix()?.routeIdentity).not.toBe(result.routeIdentity);
+  } finally {
+    await f.stop();
+  }
+});
+
+test('rows judged before there was a model are checked once one is chosen', async () => {
+  const f = modelFixture({ rules: true, model: null });
+  try {
+    f.post(1, 'Request a launch date');
+    f.jobs.start();
+    await f.advance();
+    expect(f.judged()?.why?.model[0]?.state).toBe('waiting for AI setup');
+    expect(f.rules).not.toHaveBeenCalled();
+    f.ai.choose('first', 'fake');
+    await f.advance();
+    expect(f.rules).toHaveBeenCalledOnce();
+    expect(f.judged()?.why?.model[0]?.state).toBe('ready');
+  } finally {
+    await f.stop();
+  }
+});
+
 test.each(evidenceChanges)(
   'late rules cannot publish replaced or withdrawn evidence: %s',
   async (change) => {

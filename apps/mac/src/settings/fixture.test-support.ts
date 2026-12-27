@@ -7,22 +7,15 @@ import {
 import { launch, launchId, summary } from './topics.test-support.js';
 import { createLiveViewsFixture } from './live-views.test-support.js';
 import {
-  aiTasks,
   appearanceKeys,
   motionStyle,
   slackCreateAppUrl,
   scratchFields,
   type ConfigRecordResponse,
-  type RouteOutput,
   type Source,
 } from '@accomplice/contract';
 import type { NativeClient } from '../connection/native.js';
-import {
-  anotherSpace,
-  embedding,
-  endpoint,
-  language,
-} from './ai.test-support.js';
+import { aiScenarios, createAiFixture } from './ai.test-support.js';
 
 export const sampleSlackReconciliation = {
   socket: 'connected',
@@ -48,18 +41,6 @@ export const sampleSlackReconciliation = {
   recovered: { count: 2, since: 1 },
 } satisfies NonNullable<Source['health']['reconciliation']>;
 
-export const unconnectedTeam = {
-  version: 0,
-  evidence: 0,
-  status: 'not-connected',
-  candidate: null,
-  checkedAt: null,
-  binding: null,
-  enabled: [],
-  pause: null,
-  routes: [],
-} as const;
-
 export function createSettingsFixture(
   query = new URLSearchParams(),
   waitForSave: (key: string) => Promise<boolean> = async () => true,
@@ -69,7 +50,6 @@ export function createSettingsFixture(
   const firstRun = query.has('firstRun');
   let fixtureSlack: Source | undefined;
   let syncRequests = 0;
-  let validated = !firstRun;
   const profile = emptyProfile();
   const person = {
     participantId: '5bd2f92f-9853-4608-897b-24ad841cc31e',
@@ -103,16 +83,11 @@ export function createSettingsFixture(
     speeds: { slide: 'normal', lift: 'normal', crossfade: 'normal' },
   });
 
-  const routes: RouteOutput<'listAiRoutes'>['items'] = aiTasks.map((task) => ({
-    task,
-    profileId: task === 'embedding' ? 'local' : 'fast',
-    revisionId: task === 'embedding' ? 'local:1' : 'fast:1',
-    version: 1,
-    status: firstRun && task !== 'embedding' ? 'needs-setup' : 'ready',
-    reason: firstRun && task !== 'embedding' ? 'unchecked' : null,
-    runtime: null,
-    outputWarning: null,
-  }));
+  const ai = createAiFixture(
+    aiScenarios.find((name) => name === query.get('ai')) ??
+      (firstRun ? 'empty' : 'connected'),
+    waitForSave,
+  );
   const menus = new Map<string, () => void>();
   let configReads = 0;
   let sourceReads = 0;
@@ -275,136 +250,14 @@ export function createSettingsFixture(
       };
       return json({ outcome: 'connected', source: fixtureSlack });
     }
-    if (
-      path === '/v1/ai/endpoints/anthropic-default/test' &&
-      init?.method === 'POST'
-    ) {
-      // A single fixture release must settle the action. A storage_unavailable
-      // reply would make the SDK retry and park at another waitForSave.
-      if (!(await waitForSave('test-endpoint')))
-        return failure('internal_error', 500);
-      validated = true;
-      return json({
-        endpointId: 'anthropic-default',
-        checkedAt: 1,
-        connection: {
-          status: 'valid',
-          auth: 'verified',
-          reason: null,
-          checkedAt: 1,
-        },
-        profiles: [
-          {
-            revisionId: 'fast:1',
-            status: 'valid',
-            reason: null,
-            checkedAt: 1,
-            modelVerified: true,
-          },
-        ],
-      });
-    }
-    if (path === '/v1/ai/routes')
-      return json({
-        items: routes.map((route) =>
-          validated && firstRun && route.task !== 'embedding'
-            ? { ...route, status: 'ready', reason: null }
-            : route,
-        ),
-      });
-    if (path.startsWith('/v1/ai/routes/') && init?.method === 'PUT') {
-      const route = routes.find(({ task }) => task === path.split('/').at(-1))!;
-      if (!(await waitForSave(route.task)))
-        return failure('ai_edit_conflict', 409);
-      route.profileId = JSON.parse(String(init.body)).profileId;
-      route.revisionId = route.profileId + ':1';
-      route.version++;
-      return json({
-        task: route.task,
-        profileId: route.profileId,
-        revisionId: route.revisionId,
-        version: route.version,
-        status: route.status,
-        reason: route.reason,
-      });
-    }
-    if (path === '/v1/ai/subscription') return json(unconnectedTeam);
-    if (path === '/v1/ai/profiles' || path === '/v1/ai/catalog/profiles')
-      return json({
-        items: [
-          language,
-          embedding,
-          anotherSpace,
-          {
-            ...anotherSpace,
-            id: 'remote',
-            current: {
-              ...anotherSpace.current,
-              id: 'remote:1',
-              profileId: 'remote',
-              name: 'Remote',
-              target: language.current.target,
-            },
-          },
-        ],
-      });
-    if (path === '/v1/ai/endpoints')
-      return json({
-        items: [
-          { ...endpoint, runtime: null },
-          {
-            ...endpoint,
-            id: 'local-gateway',
-            name: 'Local gateway',
-            protocol: 'openai-compatible',
-            runtime: null,
-          },
-        ],
-      });
-    if (path === '/v1/ai/credentials')
-      return json({
-        items: [
-          {
-            id: 'invented-provider',
-            name: 'Example provider',
-            version: 1,
-            keyPresent: true,
-            check: { status: 'valid', checkedAt: 1 },
-          },
-        ],
-      } satisfies RouteOutput<'listAiCredentials'>);
-    if (path === '/v1/ai/embeddings/status')
-      return json({
-        download: {
-          state: 'not-started',
-          bytesReceived: 0,
-          totalBytes: null,
-          reason: null,
-        },
-        serving: null,
-        pendingReason: 'no-serving-space',
-        rebuild: null,
-      });
-    if (path === '/v1/ai/usage')
-      return json({
-        items: [
-          {
-            id: 'grouping-judge',
-            calls: 10,
-            tokens: { input: 18, output: 12, cacheRead: 3, cacheWrite: 0 },
-            missing: { input: 0, output: 0, cacheRead: 0, cacheWrite: 10 },
-            reported: [{ amount: 100, currency: 'EUR' }],
-            estimated: [],
-            unknownCost: 1,
-            localZero: 1,
-          },
-        ],
-      });
+    const aiReply = await ai.fetch(url, init);
+    if (aiReply) return aiReply;
     return failure('not_found', 404);
   };
 
   return {
     native,
+    ai,
     fetch: fetchFixture,
     openNativeSettings: () => menus.get('open-settings')?.(),
     openNativeShortcuts: () => menus.get('open-shortcuts')?.(),

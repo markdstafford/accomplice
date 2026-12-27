@@ -15,6 +15,7 @@ import { buildApp } from '../../dist/app.js';
 import { DatabaseWorker } from '../../dist/database-client.js';
 import { ManagedSecrets } from '../../dist/managed-secrets.js';
 import { AiHttp } from '../../dist/ai-http.js';
+import { SendPermits } from '../../dist/ai-send-permits.js';
 import { attentionLive } from '../../dist/attention-live.js';
 import { PublicationPermit } from '../../dist/live/permit.js';
 import { LiveProviders } from '../../dist/live/providers.js';
@@ -137,7 +138,15 @@ process.once('message', async (input) => {
   );
   const settings = readSettings({});
   const reader = openCommittedReader(filename);
-  const ai = new AiHttp(worker, secrets, reader, undefined, permit);
+  const ai = new AiHttp(
+    worker,
+    secrets,
+    reader,
+    {},
+    new SendPermits(),
+    undefined,
+    permit,
+  );
   // Send each warning's code to the parent, which prints them if the test
   // fails, so a refused read names its cause (for example a view read refused
   // as an unsafe projection rather than a missed deadline).

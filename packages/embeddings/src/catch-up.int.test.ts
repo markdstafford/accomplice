@@ -6,7 +6,7 @@ import {
 import {
   localValidator,
   registerLocalTargetValidator,
-  selectRevision,
+  selectEmbedding,
 } from '@accomplice/ai';
 import { sql } from 'drizzle-orm';
 import { Inputs } from './inputs.js';
@@ -170,14 +170,10 @@ test.each([true, false])(
       expect(pending.size).toBe(24);
       const job = { id: 1, lastTriggerSeq: 1, attemptId: 'placeholder' };
       expect(
-        db.readCommitted(
-          (db) => selectRevision(db, job, 'embedding', B).revision?.id,
-        ),
+        db.readCommitted((db) => selectEmbedding(db, job, B).revision?.id),
       ).toBe('local:normalized-v2:local:2');
       expect(
-        db.readCommitted(
-          (db) => selectRevision(db, job, 'embedding', A).revision?.id,
-        ),
+        db.readCommitted((db) => selectEmbedding(db, job, A).revision?.id),
       ).toBe(available ? 'local:fixture-old' : undefined);
       const lookup = () =>
         similar(db, storage, { input: input(ids[0]!), kinds: ['unit'], k: 1 });

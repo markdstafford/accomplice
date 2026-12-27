@@ -16,13 +16,12 @@ import {
 import { slackTime } from '@accomplice/source-slack';
 import { conversationResponse } from '@accomplice/contract';
 import { expect, test } from 'vitest';
-import {
-  installGroupingRoute,
-  scriptedGrouping,
-} from '../grouping.test-support.js';
+import { scriptedGrouping } from '../grouping.test-support.js';
+import { configureAi, connectProvider } from '../ai-setup.test-support.js';
 import { waitFor } from '../wait-for.test-support.js';
 import { gapLogRecords } from './history-log.test-support.js';
 import {
+  generatedFixtureSdk,
   pair,
   syntheticHistory,
   fixture,
@@ -113,7 +112,6 @@ async function legacyConversationSeed(
       );
       writeSourceHealth(tx, sourceId, initialHealth(now), now);
       lockSourceIdentity(tx, sourceId);
-      if (grouping) installGroupingRoute(tx);
       return ['C0', 'C8'].map((identifier) => {
         const place = { sourceId, identifier };
         const sourceVersion = { kind: 'snapshot', sequence: 1 } as const;
@@ -1102,8 +1100,11 @@ test('the emitted writer routes judgment and serves a saved address with only ad
   const client = await f.restart({
     start: false,
     conversations: true,
-    groupingFetch: scriptedGrouping(() => calls++, true),
+    generatedProvider: scriptedGrouping(() => calls++, true),
   });
+  const sdk = generatedFixtureSdk(client);
+  const { profiles } = await connectProvider(sdk, { fast: 'scripted-model' });
+  await configureAi(sdk, { mainProfileId: profiles.fast!, enabled: true });
   const saved = await waitFor(
     async () => {
       const seed = query<{ seeded: number }>(

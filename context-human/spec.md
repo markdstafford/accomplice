@@ -155,9 +155,9 @@ Accomplice uses AI for a fixed set of **tasks**:
 
 Which provider and model does each task is **configuration** (ADR-006): **credentials** (references to
 secrets), **providers** (a subscription, or an address such as a provider's API or a company gateway),
-**profiles** (a model, its provider, and settings such as effort and thinking), and **routing** from
-each task to a profile. The user picks one model for all language tasks and can make exceptions. AI
-starts once the user has connected a provider, chosen a model, and turned it on.
+**profiles** (a model, its provider, and settings such as effort and thinking), and **routing**:
+each check uses the model chosen for it, or the main model if none is chosen. AI starts once the user
+has connected a provider, chosen a model, and turned it on.
 
 **Embeddings run locally**: Qwen3-Embedding-0.6B at full precision, through node-llama-cpp, on the
 Mac's GPU (ADR-007). Vectors are only compared with vectors from the same embedding profile. Switching

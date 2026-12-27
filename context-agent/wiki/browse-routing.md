@@ -162,6 +162,13 @@ them, and the failing jobs were not on slow runners. Mark paused the
 investigation and wants a real cause before changing the refusal rule.
 The next failure prints the fields above; read `reason`, `behind` and `recent` first.
 
+**It now reproduces locally (2026-12-26).** That one test alone, run repeatedly on a fast Mac,
+failed 14 of 80 times on `be0230b` and 3 of 52 on the #234 branch, always with the same line:
+`views_unsettled`, `importing: true`, `waitedForHandoff: false`, one dirty item, and
+`attention.judgment.changed` as the newest change after two `property.changed`. So a judgment that
+commits after the test's snapshot reopens the gap that was thought to stay closed, and during an
+import `ready` in `live/transport.ts` refuses at once instead of waiting for the handoff. Not fixed.
+
 Shards are planned from recorded durations since #182
 ([decision](../decisions/integration-shard-durations.md)), so these numbers move
 when the record is refreshed. `tools/verify/shards.mjs` keeps the two scale

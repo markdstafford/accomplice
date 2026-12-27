@@ -2,8 +2,8 @@ import { Jobs } from '@accomplice/jobs';
 import { ApplicationDatabase } from '@accomplice/store';
 import { expect, test, vi } from 'vitest';
 import { sql } from 'drizzle-orm';
-import { broker } from './ai-broker.js';
-import { installGroupingRoute } from './grouping.test-support.js';
+import { apiSender, chooseModel } from './ai-setup.test-support.js';
+import { unblockCheck } from './ai-writer.js';
 import { generatedReferenceFixture } from './sources/generated-references.test-support.js';
 import { AiDispatchWriter, AiJobs, type CallRequest } from './ai-jobs.js';
 
@@ -13,7 +13,7 @@ test('final AI admission parks a claimed job if the source closes after inspecti
     database.migrate();
     const jobs = new Jobs(database);
     vi.spyOn(jobs, 'ownsAttempt').mockReturnValue(true);
-    const writer = new AiDispatchWriter(database, jobs);
+    const writer = new AiDispatchWriter(database, jobs, unblockCheck(jobs));
     const request: CallRequest = {
       id: 'test-call',
       job: {
@@ -45,8 +45,8 @@ test('final AI admission parks a claimed job if the source closes after inspecti
         const result = writer.begin({
           request,
           observed: {
-            endpointVersion: 1,
-            credentialVersion: 1,
+            binding: 1,
+            generation: 1,
             keyPresent: true,
           },
         });
@@ -54,6 +54,7 @@ test('final AI admission parks a claimed job if the source closes after inspecti
           throw new Error('Expected blocked admission');
         return result;
       },
+      () => {},
     );
     expect(response).toEqual({ status: 'blocked', reason });
     expect(dispatchBlock).toHaveBeenCalledOnce();
@@ -85,51 +86,39 @@ test.each([
     }[] = [];
     let address: string;
     const f = generatedReferenceFixture((db, jobs) => {
-      db.transaction((tx) => {
-        installGroupingRoute(tx);
-        tx.db.run(
-          sql`UPDATE ai_routes SET profile_id = 'fast' WHERE task = 'conversation-summary'`,
-        );
-      });
-      const dispatch = new AiDispatchWriter(db, jobs);
+      chooseModel(db);
+      const dispatch = new AiDispatchWriter(db, jobs, unblockCheck(jobs));
       const ai = new AiJobs(
         db,
         jobs,
-        broker(
-          {
-            aiInspect: async (request) => dispatch.inspect(request),
-            aiBegin: async (request) => dispatch.begin(request),
-          },
-          { readAi: async () => null },
-          async (_url, init) => {
-            attempts.push({
-              payload: JSON.parse(String(init?.body)),
-              summary: f.read(address),
-              fts: f.fts(address),
-            });
-            return Response.json({
-              choices: [
-                {
-                  finish_reason: 'stop',
-                  message: {
-                    content: JSON.stringify({
-                      summary:
-                        attempts.length === 1
-                          ? invalid.replace('TARGET', f.destination)
-                          : 'Repaired [chosen label](ac-ref:r1)',
-                    }),
-                  },
+        apiSender(db, dispatch, async (_url, init) => {
+          attempts.push({
+            payload: JSON.parse(String(init?.body)),
+            summary: f.read(address),
+            fts: f.fts(address),
+          });
+          return Response.json({
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  content: JSON.stringify({
+                    summary:
+                      attempts.length === 1
+                        ? invalid.replace('TARGET', f.destination)
+                        : 'Repaired [chosen label](ac-ref:r1)',
+                  }),
                 },
-              ],
-            });
-          },
-        ),
+              },
+            ],
+          });
+        }),
         dispatch,
       );
       return async (job, task, prompt, schema, guards, payload) => {
         const result = await ai.generateStructured(
           job,
-          task,
+          task === 'conversation-summary' ? 'summary' : 'properties',
           prompt,
           schema,
           guards,
@@ -145,6 +134,7 @@ test.each([
             model: route.model,
             profileId: route.profileId,
             profileRevision: route.revisionNumber,
+            identity: route.identity,
           },
         };
       };

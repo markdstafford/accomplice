@@ -1,37 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import {
-  blockedRoute,
-  blockedSpace,
+  blockedCheck,
+  checkSteps,
   type BasisReference,
   type FailureDiagnostics,
   type InvalidOutputReason,
   type OutputDiagnostics,
-  dispatchTarget,
-  findPin,
   finishCall,
-  pinExecution,
+  languageSettingsRow,
+  omit,
   provenance,
   reconcileMissing,
-  rejectGeneration,
-  resolveTask,
+  rejectModel,
+  resolveCheck,
   revisionById,
-  selectRevision,
   startCall,
+  connectionForEndpoint,
   type Charge,
-  type Revision,
+  type ReadinessKey,
   type Task,
   type Tokens,
   type Reason,
   type Recipe,
-  type Binding,
-  type RuntimeCheck,
-  aiSubscriptionCalls,
-  rejectCallPlacement,
-  snapshot,
-  subscription,
-  subscriptionRecipes,
+  type SelectedModel,
+  type UsageCall,
 } from '@accomplice/ai';
 import {
+  blocked,
   continueWith,
   defer,
   DestinationWaitElapsed,
@@ -40,7 +35,6 @@ import {
   type JobContext,
   type JobEvent,
   type Jobs,
-  modelInputWait,
 } from '@accomplice/jobs';
 import type {
   ApplicationDatabase,
@@ -51,31 +45,13 @@ import {
   currentConversationBinding,
   currentConversationRow,
 } from '@accomplice/conversations';
-import { eq } from 'drizzle-orm';
-import {
-  currentSubscription,
-  subscriptionOwnerBlock,
-  teamTrialRank,
-  subscriptionInputWait,
-  possiblySent,
-  recordPreSendFailure,
-  recordTeamDispatch,
-  recordTeamMismatch,
-  markSubscriptionTrial,
-  teamSplitBudgetId,
-  teamSplitInputWait,
-  stopTeamSplitPlacement,
-  reserveSubscription,
-  settleSubscription,
-} from './ai-subscription.js';
 import { z } from 'zod';
-import {
-  AiRuntime,
-  callBasis,
-  rejectionCapacityWait,
-  type Admission,
-} from './ai-runtime.js';
-import { teamDestination } from './ai-check-retry.js';
+import { sendTarget, type SendTarget } from './ai-send-target.js';
+import { connectionWait, type Admission } from './ai-connection-health.js';
+import { aiOff, rejectionCapacityWait } from './ai-endpoint-health.js';
+import { inputWait } from './ai-input-budget.js';
+import { AiRuntime, callBasis } from './ai-runtime.js';
+import { closeSend, openSend, type Delivery } from './ai-send-ledger.js';
 
 type Job = JobContext['job'];
 type StatusEvidence = ReadonlyArray<{
@@ -85,25 +61,24 @@ type StatusEvidence = ReadonlyArray<{
 }>;
 type AiGuards = DomainGuards & {
   dispatchBlock?(db: ReadDatabase): string | undefined;
-  onTeamSplitStopped?(tx: DatabaseTransaction): void;
   statusEvidence?: StatusEvidence;
 };
-export type Inference =
-  | {
-      kind: 'language';
-      prompt: string;
-      jsonSchema: Record<string, unknown>;
-      outputLimit?: number;
-    }
-  | { kind: 'embedding'; inputs: string[] };
+export type Inference = {
+  kind: 'language';
+  prompt: string;
+  jsonSchema: Record<string, unknown>;
+  outputLimit?: number;
+};
 export type DispatchIdentity = {
   id: string;
   job: Job;
   task: Task;
   revisionId: string;
-  spaceId?: string;
   basis?: BasisReference & { input?: string };
+  /** The language step. A connection test has none. */
   recipe?: Recipe;
+  /** An offline run by the owner. It has no job to go back to. */
+  maintenance?: { input: string };
   owner?: {
     viewer: string;
     source: string;
@@ -113,96 +88,85 @@ export type DispatchIdentity = {
   probe?: { endpointId: string; generation: number; diagnostic?: string };
 };
 export type CallRequest = DispatchIdentity & { inference: Inference };
-type Missing = { id: string; version: number };
-export type CallInspection = {
-  revision: Revision;
-  endpointVersion: number;
-  nativeSchema: boolean | null;
-  credential?: { id: string; version: number; secretRef: string };
-  subscription?: {
-    binding: Binding;
-    generation: number;
-    check: RuntimeCheck;
-    recipe: Recipe;
-  };
-};
+type CredentialVersion = { id: string; version: number };
+/** What the caller prepared with. A change before sending starts it again. */
 type Observed = {
-  endpointVersion: number;
-  credentialVersion: number | null;
+  binding: number;
+  generation: number;
   keyPresent: boolean;
-  subscription?: { binding: number; generation: number; check: RuntimeCheck };
+  /** Larger than this connection accepts. */
+  tooLarge?: true;
 };
 export type BeginCall = { request: DispatchIdentity; observed: Observed };
 type Unusable =
-  | { status: 'withdrawn'; missing?: Missing }
   | { status: 'recheck' }
-  | { status: 'credential-unavailable'; credential?: Missing }
+  | { status: 'credential-unavailable'; credential?: CredentialVersion }
   | { status: 'restricted' }
   | { status: 'blocked'; reason: string }
   | { status: 'stopped' };
 export type CallObservation =
-  | Unusable
-  | { status: 'dispatch' }
-  | { status: 'inspect'; value: CallInspection };
-type TeamHandoff = 'confirmed' | 'not-sent' | 'indeterminate';
+  Unusable | { status: 'dispatch' } | { status: 'inspect'; value: SendTarget };
 export type CallResult =
   | Unusable
+  /** A permit was granted and not used. */
+  | { status: 'withdrawn'; unavailable?: boolean }
   | {
       status: 'response';
       finishedAtMs: number;
-      body: string | number[][] | null;
+      body: string | null;
       tokens: Tokens;
       charge?: Charge;
-      continuation?: boolean;
-      listPriceEligible?: boolean;
       diagnostics?: OutputDiagnostics;
-      subscriptionGeneration?: number;
-      teamHandoff?: TeamHandoff;
+      delivery: Delivery;
+      listPriceEligible?: true;
     }
   | {
       status: 'failure';
       finishedAtMs: number;
+      delivery: Delivery;
+      /** The account or billing path was not the approved one. */
+      review?: true;
       retryAfterMs?: number;
-      subscriptionGeneration?: number;
-      teamHandoff?: TeamHandoff;
-      subscriptionFailure?:
-        | 'quota'
-        | 'timeout'
-        | 'input-too-long'
-        | 'ambiguous'
-        | 'identity-or-billing'
-        | 'pre-send'
-        | 'withdrawn-before-send';
       diagnostics?: FailureDiagnostics;
-      rejected?: {
-        reason: Reason;
-        endpointVersion: number;
-        credentialVersion: number | null;
-      };
+      rejected?: { reason: Reason };
     };
 export type CallPort = (
   request: CallRequest,
   signal: AbortSignal,
 ) => Promise<CallResult>;
 
-function currentTarget(
-  db: Parameters<typeof dispatchTarget>[0],
+/** The model this request may use now, or why it has to wait or start again. */
+function approved(
+  db: ReadDatabase,
   request: DispatchIdentity,
-) {
-  const resolution = selectRevision(
-    db,
-    request.job,
-    request.task,
-    request.spaceId,
-  );
-  if (!resolution.revision || resolution.revision.id !== request.revisionId)
-    return;
+): SelectedModel | Unusable {
+  if (!request.recipe) return { status: 'stopped' };
+  const { selected, status, blocked } = resolveCheck(db, request.recipe);
+  if (status !== 'ready' || !selected)
+    return { status: 'blocked', reason: blocked };
+  return selected.revision.id === request.revisionId
+    ? selected
+    : { status: 'recheck' };
+}
+/** The usage record this request makes. */
+function usageOf(
+  { id, job, task, probe, maintenance }: DispatchIdentity,
+  { revision, endpoint }: Pick<SelectedModel, 'revision' | 'endpoint'>,
+): UsageCall {
   return {
-    resolution,
-    revision: resolution.revision,
-    target: dispatchTarget(db, resolution.revision),
+    id,
+    attemptId: job.attemptId,
+    task,
+    revision,
+    endpoint,
+    ...(probe
+      ? { attemptKind: 'probe', jobId: null }
+      : maintenance
+        ? { attemptKind: 'maintenance', jobId: null }
+        : { jobId: job.id }),
   };
 }
+type Reply = Extract<CallResult, { status: 'response' | 'failure' }>;
 
 export class AiDispatchWriter {
   readonly #failedSettlements = new Map<string, (() => void)[]>();
@@ -214,7 +178,6 @@ export class AiDispatchWriter {
       guards: AiGuards;
       request: CallRequest;
       admission: Admission | undefined;
-      teamGeneration: number | undefined;
       basisWait: string | undefined;
     }
   >();
@@ -222,20 +185,24 @@ export class AiDispatchWriter {
   constructor(
     private readonly database: ApplicationDatabase,
     private readonly jobs: Jobs,
+    readonly unblock: (tx: DatabaseTransaction) => (key: ReadinessKey) => void,
     private readonly readinessChanged?: (tx: DatabaseTransaction) => void,
     readonly workNow = Date.now,
-    private readonly teamRecoveryNeeded?: () => void,
+    connectionsChanged?: (tx: DatabaseTransaction) => void,
   ) {
-    this.runtime = new AiRuntime(jobs, workNow);
-    this.runtime.retries.teamTrialInterrupted = (tx) =>
-      this.database.afterCommit(tx, () => this.teamRecoveryNeeded?.());
+    this.runtime = new AiRuntime(
+      jobs,
+      workNow,
+      (id) => this.#requests.has(id),
+      connectionsChanged,
+    );
   }
 
   #retryStorageWrites() {
     if (this.#storageTimer) return;
     this.#storageTimer = setTimeout(() => {
       this.#storageTimer = undefined;
-      for (const [endpoint, pending] of this.#failedSettlements) {
+      for (const [connection, pending] of this.#failedSettlements) {
         while (pending.length) {
           try {
             pending[0]!();
@@ -245,8 +212,8 @@ export class AiDispatchWriter {
           }
         }
         if (!pending.length) {
-          this.#failedSettlements.delete(endpoint);
-          this.runtime.storageRecovered(endpoint);
+          this.#failedSettlements.delete(connection);
+          this.runtime.storageRecovered(connection);
         }
       }
       this.#storageDelay = this.#failedSettlements.size
@@ -264,20 +231,14 @@ export class AiDispatchWriter {
       | { tokens?: Tokens; charge?: Charge; diagnostics?: OutputDiagnostics }
       | undefined,
   ): CallResult {
-    const endpoint = admission.target.endpoint.id;
-    this.#queueStorageWrite(endpoint, () => {
+    const { connection } = admission.target;
+    this.#queueStorageWrite(connection.id, () => {
       this.database.transaction((tx) => {
         const revision = revisionById(tx.db, request.revisionId);
         if (!revision) return;
         finishCall(
           tx.db,
-          {
-            id: request.id,
-            task: request.task,
-            revision,
-            jobId: request.job.id,
-            attemptId: request.job.attemptId,
-          },
+          usageOf(request, admission.target),
           this.workNow(),
           'indeterminate',
           usage?.tokens,
@@ -287,102 +248,65 @@ export class AiDispatchWriter {
         this.runtime.recoverSettlement(tx, request, admission, revision);
       });
     });
-    return { status: 'blocked', reason: 'ai-endpoint-paused:' + endpoint };
+    return { status: 'blocked', reason: connectionWait(connection.id) };
   }
 
-  #queueStorageWrite(destination: string, write: () => void) {
-    this.runtime.failClosed(destination);
-    const pending = this.#failedSettlements.get(destination) ?? [];
+  #queueStorageWrite(connection: string, write: () => void) {
+    this.runtime.failClosed(connection);
+    const pending = this.#failedSettlements.get(connection) ?? [];
     pending.push(write);
-    this.#failedSettlements.set(destination, pending);
+    this.#failedSettlements.set(connection, pending);
     this.#retryStorageWrites();
   }
 
-  #parkFailedTeamSettlement(
-    request: DispatchIdentity,
-    generation: number,
-    usage:
-      | { tokens: Tokens; charge?: Charge; diagnostics?: OutputDiagnostics }
-      | undefined,
-  ): CallResult {
-    this.#queueStorageWrite(teamDestination, () =>
-      this.database.transaction((tx) => {
-        const revision = revisionById(tx.db, request.revisionId);
-        if (!revision) return;
-        finishCall(
-          tx.db,
-          {
-            id: request.id,
-            task: request.task,
-            revision,
-            jobId: request.job.id,
-            attemptId: request.job.attemptId,
-          },
-          this.workNow(),
-          'indeterminate',
-          usage?.tokens,
-          usage?.charge,
-          usage?.diagnostics,
-        );
-        settleSubscription(tx, request.id, Date.now(), 'ambiguous', undefined, {
-          handoff: usage ? 'confirmed' : 'indeterminate',
-        });
-        this.runtime.retries.finish(tx, request, {
-          kind: 'unanswered',
-          reason: 'storage',
-        });
-        recordPreSendFailure(tx, generation, Date.now());
-        this.database.afterCommit(tx, () => this.teamRecoveryNeeded?.());
-      }),
-    );
-    return { status: 'blocked', reason: blockedRoute(request.task) };
-  }
   async dispatch(
     request: CallRequest,
     signal: AbortSignal,
     guards: AiGuards,
     call: CallPort,
-    settle?: (result: CallResult, admission?: Admission) => CallResult,
-  ) {
+    settle: (result: Reply, admission: Admission) => void,
+  ): Promise<CallResult> {
     const state = {
       request,
       guards,
       admission: undefined as Admission | undefined,
-      teamGeneration: undefined as number | undefined,
       basisWait: undefined as string | undefined,
     };
     this.#requests.set(request.id, state);
     try {
       const result = await call(request, signal);
+      const { admission } = state;
+      // Without a permit there is nothing to settle.
+      if (!admission) return result;
       try {
-        return settle ? settle(result, state.admission) : result;
-      } catch (error) {
-        const identity: DispatchIdentity = {
-          id: request.id,
-          job: request.job,
-          task: request.task,
-          revisionId: request.revisionId,
-          ...(request.basis && { basis: request.basis }),
-        };
-        if (state.teamGeneration !== undefined) {
-          return this.#parkFailedTeamSettlement(
-            identity,
-            state.teamGeneration,
-            result.status === 'response'
-              ? {
-                  tokens: result.tokens,
-                  ...(result.charge && { charge: result.charge }),
-                  ...(result.diagnostics && {
-                    diagnostics: result.diagnostics,
-                  }),
-                }
-              : undefined,
-          );
+        if (result.status === 'response' || result.status === 'failure') {
+          settle(result, admission);
+          return result;
         }
-        if (state.admission && !request.probe && request.basis) {
+        this.database.transaction((tx) => {
+          const withdrawn = result.status === 'withdrawn';
+          if (withdrawn)
+            this.runtime.withdrawn(
+              tx,
+              request,
+              admission,
+              !!result.unavailable,
+            );
+          else this.runtime.interrupted(tx, request, admission);
+          finishCall(
+            tx.db,
+            usageOf(request, admission.target),
+            this.workNow(),
+            withdrawn ? 'failed' : 'indeterminate',
+          );
+        });
+        return result.status === 'withdrawn' ? { status: 'recheck' } : result;
+      } catch (error) {
+        const identity = omit(request, 'inference');
+        if (!request.probe && request.basis) {
           return this.#parkFailedSettlement(
             identity,
-            state.admission,
+            admission,
             result.status === 'response'
               ? {
                   tokens: result.tokens,
@@ -394,9 +318,7 @@ export class AiDispatchWriter {
               : undefined,
           );
         }
-        if (state.admission)
-          this.runtime.failClosed(state.admission.target.endpoint.id);
-        if (request.probe) this.runtime.failClosed(request.probe.endpointId);
+        this.runtime.failClosed(admission.target.connection.id);
         throw error;
       }
     } finally {
@@ -409,98 +331,131 @@ export class AiDispatchWriter {
               this.jobs.unblock(
                 tx,
                 rejectionCapacityWait(
-                  state.admission.target.endpoint.id,
+                  state.admission.target.connection.id,
                   request.inference.kind,
                 ),
               );
           });
         } catch {
           if (state.admission)
-            this.runtime.failClosed(state.admission.target.endpoint.id);
+            this.runtime.failClosed(state.admission.target.connection.id);
         }
       }
     }
   }
+  /** Save everything one answer or failure proved, in the caller's turn. */
+  settle(
+    tx: DatabaseTransaction,
+    admission: Admission,
+    request: CallRequest,
+    result: Reply,
+    outcome: {
+      usable: boolean;
+      invalid: InvalidOutputReason | undefined;
+      obsolete: boolean;
+      /** The caller still wants this result. */
+      current: boolean;
+    },
+  ) {
+    const { revision, connection } = admission.target;
+    const failed = result.status === 'failure' ? result : undefined;
+    // Close the send first, so that its question is free again. A review that
+    // the owner can see holds it.
+    closeSend(tx, request.id, result.delivery);
+    const settled = this.runtime.settle(
+      tx,
+      admission,
+      request,
+      revision,
+      this.workNow(),
+      { ...outcome, failure: failed?.diagnostics, review: failed?.review },
+    );
+    const usage = usageOf(request, admission.target);
+    if (result.status === 'response') {
+      finishCall(
+        tx.db,
+        usage,
+        result.finishedAtMs,
+        outcome.usable ? 'success' : 'invalid-output',
+        result.tokens,
+        result.charge,
+        {
+          ...result.diagnostics,
+          invalidOutputReason: outcome.invalid ?? null,
+        },
+        result.listPriceEligible,
+      );
+      return settled;
+    }
+    finishCall(
+      tx.db,
+      usage,
+      result.finishedAtMs,
+      'failed',
+      undefined,
+      undefined,
+      {
+        ...result.diagnostics,
+        ...settled.failure,
+        ...(settled.repeat && {
+          failureDetail: 'repeat-after-healthy-probe',
+        }),
+      },
+    );
+    if (
+      result.rejected &&
+      outcome.current &&
+      (request.maintenance || this.jobs.ownsAttempt(tx, request.job))
+    ) {
+      rejectModel(
+        tx,
+        revision.id,
+        connection.activeBinding!,
+        {
+          status: 'invalid',
+          reason: result.rejected.reason,
+          checkedAt: result.finishedAtMs,
+        },
+        this.unblock(tx),
+      );
+      this.readinessChanged?.(tx);
+    }
+    return settled;
+  }
+
+  #target(
+    db: ReadDatabase,
+    request: DispatchIdentity,
+  ): SelectedModel | Unusable {
+    if (!request.probe) return approved(db, request);
+    if (!languageSettingsRow(db).enabled)
+      return { status: 'blocked', reason: aiOff };
+    const probe = this.runtime.endpoints.probeTarget(db, request.probe);
+    return probe?.revision.id === request.revisionId
+      ? probe.target
+      : { status: 'recheck' };
+  }
+
   inspect(request: DispatchIdentity): CallObservation {
     return this.database.readCommitted((db) => {
-      const current = request.probe
-        ? this.runtime.probeTarget(db, request.probe)
-        : currentTarget(db, request);
-      if (!current) return { status: 'recheck' };
-      if (current.target.kind === 'withdrawn') return { status: 'withdrawn' };
-      if (current.target.kind === 'local') return { status: 'stopped' };
-      const held = request.basis && subscriptionInputWait(db, request.basis);
-      if (held) return { status: 'blocked', reason: held };
-      if (current.target.kind === 'subscription') {
-        if (this.runtime.storageSince(teamDestination) !== undefined)
-          return { status: 'blocked', reason: blockedRoute(request.task) };
-        const retry =
-          request.basis && this.runtime.retries.block(db, request.basis);
-        if (retry) return { status: 'blocked', reason: retry };
-        if (current.revision.id !== request.revisionId)
-          return { status: 'recheck' };
-        const stopped =
-          request.recipe === 'grouping-split' &&
-          request.basis &&
-          teamSplitInputWait(db, request.basis);
-        if (stopped) return { status: 'blocked', reason: stopped };
-        if (possiblySent(db, this.#requests))
-          return { status: 'blocked', reason: blockedRoute(request.task) };
-        const ready =
-          request.task !== 'embedding' &&
-          request.recipe &&
-          currentSubscription(
-            db,
-            request.task,
-            current.revision,
-            request.recipe,
-            true,
-          );
-        return ready
-          ? {
-              status: 'inspect',
-              value: {
-                revision: current.revision,
-                endpointVersion: 0,
-                nativeSchema: null,
-                subscription: ready,
-              },
-            }
-          : { status: 'blocked', reason: blockedRoute(request.task) };
-      }
-      if (current.revision.id !== request.revisionId)
-        return { status: 'recheck' };
+      const target = this.#target(db, request);
+      if ('status' in target) return target;
       const reason =
         !request.probe &&
-        this.runtime.block(db, current.target, request.basis, {
+        this.runtime.block(db, target, request.basis, {
           key: request.job.key,
           revisionId: request.revisionId,
         });
       if (reason) return { status: 'blocked', reason };
-      const { endpoint, credential, nativeSchema } = current.target;
-      return {
-        status: 'inspect',
-        value: {
-          revision: current.revision,
-          endpointVersion: endpoint.version,
-          nativeSchema,
-          ...(credential && {
-            credential: {
-              id: credential.id,
-              secretRef: credential.secretRef,
-              version: credential.version,
-            },
-          }),
-        },
-      };
+      return { status: 'inspect', value: sendTarget(db, target) };
     });
   }
   begin({ request, observed }: BeginCall): CallObservation {
     return this.database.transaction((tx) => {
-      if (!this.jobs.ownsAttempt(tx, request.job)) return { status: 'stopped' };
-      const state = this.#requests.get(request.id);
-      if (!state || state.admission || state.teamGeneration !== undefined)
+      if (!request.maintenance && !this.jobs.ownsAttempt(tx, request.job))
         return { status: 'stopped' };
+      const state = this.#requests.get(request.id);
+      if (!state || state.admission) return { status: 'stopped' };
       const { guards } = state;
       if (
         !this.database.read(
@@ -517,170 +472,22 @@ export class AiDispatchWriter {
       );
       if (blockedReason) return { status: 'blocked', reason: blockedReason };
 
-      const probe =
-        request.probe && this.runtime.probeTarget(tx.db, request.probe);
-      const current = request.probe ? probe : currentTarget(tx.db, request);
-      if (!current) return { status: 'recheck' };
-      const { target, revision } = current;
-      if (revision.id !== request.revisionId) return { status: 'recheck' };
-      if (target.kind === 'withdrawn') return { status: 'withdrawn' };
-      if (target.kind === 'local') return { status: 'stopped' };
-      const basis = state.request.basis;
-      const held = basis && subscriptionInputWait(tx.db, basis);
-      if (held) return { status: 'blocked', reason: held };
-      if (target.kind === 'subscription') {
-        if (this.runtime.storageSince(teamDestination) !== undefined)
-          return { status: 'blocked', reason: blockedRoute(request.task) };
-        const retry = basis && this.runtime.retries.block(tx.db, basis);
-        if (retry) return { status: 'blocked', reason: retry };
-        if (possiblySent(tx.db, this.#requests))
-          return { status: 'blocked', reason: blockedRoute(request.task) };
-        const task = request.task;
-        const recipe = state.request.recipe;
-        const seen = observed.subscription;
-        if (
-          task === 'embedding' ||
-          !recipe ||
-          !seen ||
-          !basis?.input ||
-          state.request.inference.kind !== 'language'
-        )
-          return { status: 'blocked', reason: blockedRoute(task) };
-        const ready = currentSubscription(tx.db, task, revision, recipe, true);
-        if (
-          !ready ||
-          ready.generation !== seen.generation ||
-          ready.binding.revision !== seen.binding ||
-          JSON.stringify(ready.check) !== JSON.stringify(seen.check)
-        )
-          return { status: 'blocked', reason: blockedRoute(task) };
-        const team = subscription(tx.db);
-        if (team.availability?.stage === 'trial') {
-          const rank = teamTrialRank(
-            team,
-            state.request.owner?.address ?? basis.logicalKey,
-            this.runtime.retries.basis(tx.db, basis)?.phase ?? 0,
-          );
-          // Prefer eligible unaffected work already in preparation. Do not
-          // wait for an unseen or unauthorized carrier or preempt a trial.
-          const fresh =
-            rank > 0 &&
-            [...this.#requests.values()].find((other) => {
-              if (
-                other === state ||
-                other.teamGeneration !== undefined ||
-                !other.request.recipe ||
-                other.request.task === 'embedding' ||
-                !other.request.basis ||
-                !this.jobs.ownsAttempt(tx, other.request.job)
-              )
-                return false;
-              const retry = this.runtime.retries.basis(
-                tx.db,
-                other.request.basis,
-              );
-              if (
-                this.runtime.retries.block(tx.db, other.request.basis) ||
-                teamTrialRank(
-                  team,
-                  other.request.owner?.address ??
-                    other.request.basis.logicalKey,
-                  retry?.phase ?? 0,
-                ) >= rank
-              )
-                return false;
-              const target = currentTarget(tx.db, other.request);
-              return (
-                target?.target.kind === 'subscription' &&
-                !!currentSubscription(
-                  tx.db,
-                  other.request.task,
-                  target.revision,
-                  other.request.recipe,
-                  true,
-                ) &&
-                other.guards.accessIntact(tx.db) &&
-                other.guards.notSuperseded(tx.db) &&
-                other.guards.inputsUnchanged(tx.db) &&
-                !other.guards.dispatchBlock?.(tx.db)
-              );
-            });
-          if (fresh) {
-            this.runtime.retries.parkBeforeSend(
-              tx,
-              state.request,
-              teamDestination,
-              String(ready.binding.revision),
-              ready.generation,
-              'session',
-            );
-            const reason = 'ai-input-in-flight:' + fresh.request.id;
-            fresh.basisWait = reason;
-            return { status: 'blocked', reason };
-          }
-        }
-        const row = snapshot(tx.db).routes.find(
-          (route) => route.task === task,
-        )!;
-        const budgetId =
-          recipe === 'grouping-split'
-            ? teamSplitBudgetId(basis.input)
-            : basis.id;
-        const wait = reserveSubscription(
-          tx,
-          {
-            id: request.id,
-            recipe,
-            basis: budgetId,
-            input: basis.input,
-            binding: ready.binding.revision,
-            generation: ready.generation,
-            status: 'possible',
-          },
-          { id: budgetId, logicalKey: basis.logicalKey },
-          request.job.key,
-          { task, revisionId: revision.id, routeVersion: row.version },
-        );
-        if (wait) return { status: 'blocked', reason: wait };
-        this.runtime.retries.start(
-          tx,
-          state.request,
-          teamDestination,
-          String(ready.binding.revision),
-          ready.generation,
-        );
-        markSubscriptionTrial(tx, request.id);
-        this.database.afterCommit(tx, () => {
-          state.teamGeneration = ready.generation;
-        });
-        const now = Date.now();
-        pinExecution(tx.db, request.job, task, revision.id, now);
-        startCall(
-          tx.db,
-          {
-            id: request.id,
-            jobId: request.job.id,
-            attemptId: request.job.attemptId,
-            task,
-            revision,
-          },
-          now,
-        );
-        return { status: 'dispatch' };
-      }
+      const target = this.#target(tx.db, request);
+      if ('status' in target) return target;
+      const { connection, credential } = target;
       if (
-        target.endpoint.version !== observed.endpointVersion ||
-        (target.credential?.version ?? null) !== observed.credentialVersion
+        connection.activeBinding !== observed.binding ||
+        connection.generation !== observed.generation
       )
         return { status: 'recheck' };
       const reason =
-        !probe &&
+        !request.probe &&
         this.runtime.block(tx.db, target, state.request.basis, {
           key: request.job.key,
           revisionId: request.revisionId,
         });
       if (reason) return { status: 'blocked', reason };
-      if (!probe) {
+      if (!request.probe) {
         const activeBasis =
           state.request.basis &&
           [...this.#requests.values()].find(
@@ -696,49 +503,55 @@ export class AiDispatchWriter {
         const inFlight = [...this.#requests.values()].filter(
           (other) =>
             other !== state &&
-            other.admission?.target.endpoint.id === target.endpoint.id &&
-            other.request.inference.kind === state.request.inference.kind,
+            other.admission?.target.connection.id === connection.id,
         ).length;
-        const full = this.runtime.streakFull(
-          tx.db,
-          target,
-          state.request.inference.kind,
-          inFlight,
-        );
+        const full = this.runtime.full(tx.db, target, inFlight);
         if (full) return { status: 'blocked', reason: full };
       }
       const now = Date.now();
-      if (!target.endpoint.allowInsecureLoopback && !observed.keyPresent) {
-        const missing = target.credential && {
-          id: target.credential.id,
-          version: target.credential.version,
-        };
-        if ('resolution' in current && !current.resolution.pinned && missing) {
-          reconcileMissing(tx, missing.id, missing.version, now, (task) =>
-            this.jobs.unblock(tx, blockedRoute(task)),
+      if (!observed.keyPresent) {
+        if (credential) {
+          reconcileMissing(
+            tx,
+            credential.id,
+            credential.version,
+            now,
+            this.unblock(tx),
           );
           this.readinessChanged?.(tx);
         }
-        return { status: 'withdrawn', ...(missing && { missing }) };
+        return request.recipe
+          ? { status: 'blocked', reason: blockedCheck(request.recipe) }
+          : { status: 'recheck' };
       }
-      if (probe && !this.runtime.beginProbe(tx, probe, this.workNow(), request))
-        return { status: 'recheck' };
+      if (observed.tooLarge) {
+        const { basis } = state.request;
+        this.runtime.retries.tooLong(tx, state.request, connection);
+        return {
+          status: 'blocked',
+          reason: inputWait(basis?.logicalKey ?? request.id),
+        };
+      }
+      if (request.probe) {
+        const probe = this.runtime.endpoints.probeTarget(tx.db, request.probe);
+        if (
+          !probe ||
+          !this.runtime.endpoints.beginProbe(tx, probe, this.workNow(), request)
+        )
+          return { status: 'recheck' };
+      }
       const admission = this.runtime.reserve(tx, state.request, target);
-      if (!probe)
-        pinExecution(tx.db, request.job, request.task, revision.id, now);
-      startCall(
-        tx.db,
-        {
-          id: request.id,
-          ...(probe
-            ? { attemptKind: 'probe' as const, jobId: null }
-            : { jobId: request.job.id }),
-          attemptId: request.job.attemptId,
-          task: request.task,
-          revision,
-        },
-        now,
-      );
+      const { basis } = state.request;
+      openSend(tx, {
+        id: request.id,
+        connectionId: connection.id,
+        binding: connection.activeBinding!,
+        generation: admission.generation,
+        basis: basis?.id ?? request.id,
+        input: basis?.input ?? request.maintenance?.input ?? request.id,
+        recipe: request.recipe ?? 'probe',
+      });
+      startCall(tx.db, usageOf(request, target), now);
       this.database.afterCommit(tx, () => {
         state.admission = admission;
       });
@@ -747,10 +560,9 @@ export class AiDispatchWriter {
   }
 }
 
-const apiTiming = { waitMs: 150_000, headroomMs: 65_000, guardMs: 60_000 };
-const teamTiming = { waitMs: 180_000, headroomMs: 115_000, guardMs: 110_000 };
+/** Room for the longest answer that any connection may take. */
+const timing = { waitMs: 180_000, headroomMs: 115_000, guardMs: 110_000 };
 
-const staleWithdrawal = Symbol('stale-withdrawal');
 const staleAuthorization = Symbol('stale-authorization');
 export class AiJobs {
   constructor(
@@ -758,7 +570,6 @@ export class AiJobs {
     private readonly jobs: Jobs,
     private readonly call: CallPort,
     private readonly dispatch: AiDispatchWriter,
-    private readonly readinessChanged?: (tx: DatabaseTransaction) => void,
     private readonly log?: (event: JobEvent) => void,
   ) {
     dispatch.runtime.register((ctx, request, guards) =>
@@ -785,7 +596,6 @@ export class AiJobs {
         'embedding',
         revisionId,
         { kind: 'embedding', inputs: [] },
-        undefined,
         inputVersion,
       ),
       owner: { viewer: binding.viewer, source: binding.sourceId, evidence },
@@ -806,8 +616,12 @@ export class AiJobs {
 
   async #runProbe(ctx: JobContext, request: CallRequest, guards: DomainGuards) {
     const revision = ctx.read((db) => revisionById(db, request.revisionId));
-    if (revision?.target.kind !== 'remote') return;
-    const destination = this.#destination(revision.target.endpointId);
+    if (!revision || !request.probe) return;
+    const connection = ctx.read((db) =>
+      connectionForEndpoint(db, request.probe!.endpointId),
+    );
+    if (!connection) return;
+    const destination = this.#destination(connection.id);
     return ctx
       .call(
         destination,
@@ -817,43 +631,27 @@ export class AiJobs {
             signal,
             guards,
             this.call,
-            (result) => {
-              if (result.status !== 'response' && result.status !== 'failure')
-                return result;
+            (result, admission) => {
               let valid = false;
               if (
                 result.status === 'response' &&
                 !result.diagnostics?.invalidOutputReason
               ) {
-                if (request.inference.kind === 'embedding')
-                  valid = Array.isArray(result.body);
-                else {
-                  try {
-                    valid = z
-                      .strictObject({ ok: z.literal(true) })
-                      .safeParse(
-                        JSON.parse(
-                          typeof result.body === 'string'
-                            ? result.body
-                            : 'null',
-                        ),
-                      ).success;
-                  } catch {
-                    /* Never persist provider text. */
-                  }
+                try {
+                  valid = z
+                    .strictObject({ ok: z.literal(true) })
+                    .safeParse(JSON.parse(result.body ?? 'null')).success;
+                } catch {
+                  /* Never persist provider text. */
                 }
               }
               this.database.transaction((tx) => {
                 finishCall(
                   tx.db,
-                  {
-                    id: request.id,
-                    jobId: null,
-                    attemptKind: 'probe',
-                    attemptId: request.job.attemptId,
-                    task: request.task,
+                  usageOf(request, {
                     revision,
-                  },
+                    endpoint: admission.target.endpoint,
+                  }),
                   result.finishedAtMs,
                   result.status === 'failure'
                     ? 'failed'
@@ -872,8 +670,9 @@ export class AiJobs {
                       }
                     : result.diagnostics,
                 );
+                closeSend(tx, request.id, result.delivery);
                 if (!signal.aborted && this.jobs.ownsAttempt(tx, request.job))
-                  this.dispatch.runtime.finishProbe(
+                  this.dispatch.runtime.endpoints.finishProbe(
                     tx,
                     request.probe!,
                     revision.id,
@@ -893,12 +692,15 @@ export class AiJobs {
                     : undefined,
                 );
               });
-              return result;
             },
           ),
-        apiTiming,
+        timing,
       )
-      .then(() => undefined)
+      .then((result) =>
+        result.status === 'blocked' && result.reason === aiOff
+          ? blocked(aiOff)
+          : undefined,
+      )
       .catch((error) => {
         if (!(error instanceof DestinationWaitElapsed)) throw error;
         return defer(error.until);
@@ -929,8 +731,8 @@ export class AiJobs {
     );
   }
 
-  #destination(endpointId: string) {
-    const destination = 'ai:' + endpointId;
+  #destination(connectionId: string) {
+    const destination = 'ai:' + connectionId;
     this.jobs.ensureDestination(destination, {
       burst: 2,
       ratePerSecond: 2,
@@ -941,20 +743,19 @@ export class AiJobs {
 
   generateStructured<T>(
     ctx: JobContext,
-    task: Exclude<Task, 'embedding'>,
+    recipe: Recipe,
     input: string,
     schema: z.ZodType<T>,
     guards: AiGuards,
     payload: unknown,
     validate: (value: T) => boolean = () => true,
     outputLimit?: number,
-    recipe: Recipe = subscriptionRecipes[task][0]!,
   ) {
     const jsonSchema = z.toJSONSchema(schema, { target: 'draft-7' });
     delete jsonSchema.$schema;
     return this.#run(
       ctx,
-      task,
+      recipe,
       {
         kind: 'language',
         prompt: input,
@@ -962,7 +763,7 @@ export class AiJobs {
         ...(outputLimit !== undefined && { outputLimit }),
       },
       (body) => {
-        if (typeof body !== 'string') return;
+        if (body === null) return;
         try {
           const result = schema.safeParse(JSON.parse(body));
           if (result.success && validate(result.data))
@@ -974,41 +775,18 @@ export class AiJobs {
       guards,
       payload,
       1,
-      undefined,
-      recipe,
-    );
-  }
-  embed(
-    ctx: JobContext,
-    inputs: string[],
-    guards: AiGuards,
-    payload: unknown,
-    target?: { spaceId: string; revisionId: string },
-  ) {
-    return this.#run(
-      ctx,
-      'embedding',
-      { kind: 'embedding', inputs },
-      (body) => (Array.isArray(body) ? { value: body } : undefined),
-      guards,
-      payload,
-      0,
-      target,
     );
   }
   async #run<T>(
     ctx: JobContext,
-    task: Task,
+    recipe: Recipe,
     inference: Inference,
-    parse: (body: string | number[][] | null) => { value: T } | undefined,
+    parse: (body: string | null) => { value: T } | undefined,
     guards: AiGuards,
     payload: unknown,
     repairs: number,
-    embeddingTarget?: { spaceId: string; revisionId: string },
-    recipe?: Recipe,
   ) {
-    const spaceId = embeddingTarget?.spaceId;
-    const blockedReason = spaceId ? blockedSpace(spaceId) : blockedRoute(task);
+    const { task } = checkSteps[recipe];
     let invalid = 0;
     // Bounded rechecks cover edits while queued for admission or reading Keychain.
     for (let rechecks = 0; rechecks < 8;) {
@@ -1025,58 +803,15 @@ export class AiJobs {
       }
       if (admission.reason)
         return { kind: 'blocked', reason: admission.reason } as const;
-      const resolved = ctx.read((db) => {
-        const selected = selectRevision(db, ctx.job, task, spaceId);
-        if (selected.revision || spaceId || task === 'embedding')
-          return selected;
-        const entry = snapshot(db);
-        const route = entry.routes.find((item) => item.task === task);
-        const revision = entry.revisions.find(
-          (item) =>
-            item.id ===
-            entry.profiles.find((p) => p.id === route?.profileId)
-              ?.currentRevisionId,
-        );
-        return revision?.target.kind === 'subscription' &&
-          entry.team.previouslyEnabled.some(
-            (prior) =>
-              prior.task === task &&
-              prior.revisionId === revision.id &&
-              prior.routeVersion === route?.version,
-          )
-          ? { ...selected, revision }
-          : selected;
-      });
-      if (!resolved.revision)
-        return { kind: 'blocked', reason: blockedReason } as const;
-      const revision = resolved.revision;
-      if (embeddingTarget && revision.id !== embeddingTarget.revisionId)
-        return this.#refreshSelection(ctx, guards, payload);
-      if (revision.target.kind === 'local')
-        return { kind: 'blocked', reason: blockedReason } as const;
-      const team = revision.target.kind === 'subscription';
-      const teamSplit = team && recipe === 'grouping-split';
-      if (team && (task === 'embedding' || !recipe || !ctx.protectPublication))
-        return { kind: 'blocked', reason: blockedReason } as const;
-      if (
-        team &&
-        resolved.pinned &&
-        ctx.read((db) => {
-          const state = snapshot(db);
-          const route = state.routes.find((r) => r.task === task);
-          return (
-            state.profiles.find((p) => p.id === route?.profileId)
-              ?.currentRevisionId !== revision.id
-          );
-        })
-      )
-        return this.#refreshSelection(ctx, guards, payload, true);
+      const choice = ctx.read((db) => resolveCheck(db, recipe));
+      const { selected, blocked: blockedReason } = choice;
+      if (!selected) return { kind: 'blocked', reason: blockedReason } as const;
+      const { revision, connection } = selected;
       const basis = callBasis(
         ctx.job,
         task,
         revision.id,
         inference,
-        spaceId,
         guards.inputFingerprint,
         recipe === 'grouping-split' ? guards.inputFingerprint : undefined,
       );
@@ -1097,7 +832,7 @@ export class AiJobs {
           typeof payload.address !== 'string'
         )
           return;
-        if (task === 'grouping-judge' || task === 'embedding') return;
+        if (task === 'grouping-judge') return;
         if (binding && currentConversationRow(db, binding, payload.address))
           return {
             viewer: binding.viewer,
@@ -1111,95 +846,49 @@ export class AiJobs {
         task,
         revisionId: revision.id,
         basis,
+        recipe,
         ...(owner && { owner }),
-        ...(recipe && { recipe }),
-        ...(spaceId && { spaceId }),
       };
-      this.database.transaction((tx) => {
-        if (
+      const whileCurrent = (
+        write: (tx: DatabaseTransaction) => string | undefined | void,
+      ) =>
+        this.database.transaction((tx) =>
           this.jobs.ownsAttempt(tx, ctx.job) &&
           guards.accessIntact(tx.db) &&
           guards.notSuperseded(tx.db) &&
           guards.inputsUnchanged(tx.db)
-        ) {
-          const target = dispatchTarget(tx.db, revision);
-          if (target.kind === 'remote' || target.kind === 'subscription')
-            this.dispatch.runtime.retries.observeExecution(
-              tx,
-              identity,
-              target.kind === 'remote' ? target.endpoint.id : teamDestination,
-            );
-        }
-      });
-      const parkProvider = (reason: string) => {
-        if (
-          !reason.startsWith('ai-endpoint-paused:') &&
-          !(team && reason === blockedReason)
-        )
-          return reason;
-        return this.database.transaction((tx) => {
-          if (
-            !this.jobs.ownsAttempt(tx, ctx.job) ||
-            !guards.accessIntact(tx.db) ||
-            !guards.notSuperseded(tx.db) ||
-            !guards.inputsUnchanged(tx.db)
-          )
-            return reason;
-          if (team) {
-            const state = subscription(tx.db);
-            const ownerBlock = subscriptionOwnerBlock(state);
-            if (!state.binding || (!state.availability && !ownerBlock))
-              return reason;
-            const parked = this.dispatch.runtime.retries.parkBeforeSend(
-              tx,
-              identity,
-              teamDestination,
-              String(state.binding.revision),
-              state.generation,
-              ownerBlock ?? state.availability?.reason ?? 'session',
-            );
-            // A deliberate disable still wakes through the route on Enable.
-            // The retry row remains only as status and slot evidence meanwhile.
-            return state.disabled && !state.pause ? reason : (parked ?? reason);
-          }
-          return (
-            this.dispatch.runtime.parkPaused(tx, identity, revision) ?? reason
-          );
-        });
-      };
-      const runtimeBlock = ctx.read((db) => {
-        const held = subscriptionInputWait(db, basis);
-        if (held) return held;
-        const target = dispatchTarget(db, revision);
-        if (target.kind === 'subscription') {
-          const state = subscription(db);
-          if (
-            state.pause ||
-            subscriptionOwnerBlock(state) ||
-            state.availability?.stage === 'inspect'
-          )
-            return blockedReason;
-          return this.dispatch.runtime.retries.block(db, basis);
-        }
-        if (target.kind === 'remote')
-          return this.dispatch.runtime.block(db, target, basis, {
-            key: ctx.job.key,
-            revisionId: revision.id,
-          });
-      });
+            ? write(tx)
+            : undefined,
+        );
+      const { retries } = this.dispatch.runtime;
+      if (choice.status !== 'ready') {
+        // Say that this check waits for the switch. Turning AI on wakes it.
+        if (choice.status === 'off')
+          whileCurrent((tx) => retries.parkOff(tx, identity, connection));
+        return { kind: 'blocked', reason: blockedReason } as const;
+      }
+      whileCurrent((tx) =>
+        retries.observeExecution(tx, identity, connection.id),
+      );
+      const parkProvider = (reason: string) =>
+        reason === connectionWait(connection.id) ||
+        reason === inputWait(basis.logicalKey)
+          ? (whileCurrent((tx) =>
+              this.dispatch.runtime.park(tx, identity, connection.id, reason),
+            ) ?? reason)
+          : reason;
+      const runtimeBlock = ctx.read((db) =>
+        this.dispatch.runtime.block(db, selected, basis, {
+          key: ctx.job.key,
+          revisionId: revision.id,
+        }),
+      );
       if (runtimeBlock)
         return { kind: 'blocked', reason: parkProvider(runtimeBlock) } as const;
-      const destination = this.#destination(
-        revision.target.kind === 'remote'
-          ? revision.target.endpointId
-          : 'subscription:claude-team',
-      );
+      const destination = this.#destination(connection.id);
       const repairing =
         invalid > 0 ||
-        ctx.read(
-          (db) =>
-            this.dispatch.runtime.retries.basis(db, basis)?.mode === 'repair',
-        );
+        ctx.read((db) => retries.basis(db, basis)?.mode === 'repair');
       const response = await ctx
         .call(
           destination,
@@ -1207,17 +896,16 @@ export class AiJobs {
             let parsed: { value: T } | undefined;
             let invalidReason: InvalidOutputReason | undefined;
             let settledReason: string | undefined;
-            const request = {
+            const request: CallRequest = {
               ...identity,
-              inference:
-                inference.kind === 'language' && repairing
-                  ? {
-                      ...inference,
-                      prompt:
-                        inference.prompt +
-                        '\nReturn only a complete JSON value matching the requested schema.',
-                    }
-                  : inference,
+              inference: repairing
+                ? {
+                    ...inference,
+                    prompt:
+                      inference.prompt +
+                      '\nReturn only a complete JSON value matching the requested schema.',
+                  }
+                : inference,
             };
             const result = await this.dispatch.dispatch(
               request,
@@ -1225,365 +913,48 @@ export class AiJobs {
               guards,
               this.call,
               (result, admission) => {
-                if (result.status !== 'response' && result.status !== 'failure')
-                  return result;
                 if (result.status === 'response') {
                   invalidReason =
                     result.diagnostics?.invalidOutputReason ?? undefined;
                   if (!invalidReason) parsed = parse(result.body);
                   if (!parsed && !invalidReason)
                     invalidReason =
-                      typeof result.body === 'string' && !result.body.trim()
+                      result.body !== null && !result.body.trim()
                         ? 'empty'
                         : 'schema-mismatch';
                 }
                 this.database.transaction((tx) => {
-                  const call = {
-                    id: request.id,
-                    jobId: ctx.job.id,
-                    attemptId: ctx.job.attemptId,
-                    task,
-                    revision,
-                  };
-                  const accepted = !!parsed;
-                  const wasTrial =
-                    team &&
-                    subscription(tx.db).availability?.trialCall === request.id;
-                  if (team) {
-                    const reserved = tx.db
-                      .select()
-                      .from(aiSubscriptionCalls)
-                      .where(eq(aiSubscriptionCalls.id, request.id))
-                      .get();
-                    if (
-                      !reserved &&
-                      !(
-                        result.status === 'failure' &&
-                        [
-                          'pre-send',
-                          'withdrawn-before-send',
-                          'identity-or-billing',
-                          'input-too-long',
-                        ].includes(result.subscriptionFailure ?? '')
-                      )
-                    )
-                      throw new Error(
-                        'Subscription response without admission',
-                      );
-                    if (
-                      !reserved &&
-                      result.status === 'failure' &&
-                      result.subscriptionGeneration !== undefined &&
-                      result.subscriptionFailure === 'pre-send'
-                    )
-                      recordPreSendFailure(
-                        tx,
-                        result.subscriptionGeneration,
-                        Date.now(),
-                      );
-                    if (
-                      !reserved &&
-                      result.status === 'failure' &&
-                      result.subscriptionFailure === 'identity-or-billing' &&
-                      result.subscriptionGeneration !== undefined
-                    )
-                      recordTeamMismatch(
-                        tx,
-                        result.subscriptionGeneration,
-                        Date.now(),
-                      );
-                    const configured = snapshot(tx.db);
-                    const selection = configured.routes.find(
-                      (item) => item.task === task,
-                    );
-                    const workCurrent =
-                      guards.accessIntact(tx.db) &&
-                      guards.notSuperseded(tx.db) &&
-                      guards.inputsUnchanged(tx.db) &&
-                      configured.profiles.find(
-                        (profile) => profile.id === selection?.profileId,
-                      )?.currentRevisionId === revision.id;
-                    const ownerBlock = subscriptionOwnerBlock(
-                      subscription(tx.db),
-                    );
-                    const current =
-                      result.status === 'response' &&
-                      reserved?.status === 'possible' &&
-                      subscription(tx.db).generation === reserved.generation &&
-                      task !== 'embedding' &&
-                      recipe &&
-                      currentSubscription(tx.db, task, revision, recipe) &&
-                      !signal.aborted &&
-                      this.jobs.ownsAttempt(tx, request.job) &&
-                      this.database.read(
-                        (db) =>
-                          guards.accessIntact(db) &&
-                          guards.notSuperseded(db) &&
-                          guards.inputsUnchanged(db),
-                      );
-                    if (reserved)
-                      settleSubscription(
-                        tx,
-                        request.id,
-                        Date.now(),
-                        result.status === 'response'
-                          ? current || !ownerBlock
-                            ? 'settled'
-                            : 'ambiguous'
-                          : result.subscriptionFailure === 'input-too-long'
-                            ? 'withdrawn-before-send'
-                            : result.subscriptionFailure === 'timeout'
-                              ? 'ambiguous'
-                              : (result.subscriptionFailure ?? 'ambiguous'),
-                        current &&
-                          invalidReason &&
-                          (teamSplit ||
-                            !['empty', 'schema-mismatch'].includes(
-                              invalidReason,
-                            ))
-                          ? invalidReason
-                          : undefined,
-                        {
-                          handoff:
-                            result.teamHandoff ??
-                            (result.status === 'response'
-                              ? 'confirmed'
-                              : result.subscriptionFailure ===
-                                    'withdrawn-before-send' ||
-                                  result.subscriptionFailure === 'pre-send'
-                                ? 'not-sent'
-                                : 'indeterminate'),
-                          continuation:
-                            result.status === 'response'
-                              ? (result.continuation ?? null)
-                              : null,
-                        },
-                      );
-                    const retries = this.dispatch.runtime.retries;
-                    if (
-                      workCurrent &&
-                      reserved &&
-                      !signal.aborted &&
-                      (result.status === 'response' ||
-                        ((result.subscriptionFailure === 'ambiguous' ||
-                          result.subscriptionFailure === 'timeout') &&
-                          result.teamHandoff !== 'not-sent'))
-                    )
-                      recordTeamDispatch(
-                        tx,
-                        reserved.generation,
-                        request.owner?.address ?? basis.logicalKey,
-                        Date.now(),
-                        result.status === 'response',
-                      );
-                    if (!workCurrent)
-                      retries.finish(tx, request, { kind: 'retired' });
-                    else if (
-                      reserved?.status === 'possible' &&
-                      result.teamHandoff !== 'not-sent' &&
-                      (ownerBlock ||
-                        (result.status === 'failure' &&
-                          result.subscriptionFailure === 'identity-or-billing'))
-                    ) {
-                      retries.finish(tx, request, {
-                        kind: 'unanswered',
-                        reason: ownerBlock ?? 'team-review',
-                      });
-                      const teamState = subscription(tx.db);
-                      settledReason =
-                        teamState.disabled && !teamState.pause
-                          ? blockedReason
-                          : modelInputWait(basis.logicalKey);
-                    } else if (result.status === 'failure') {
-                      const kind = result.subscriptionFailure;
-                      if (
-                        kind === 'input-too-long' &&
-                        !reserved &&
-                        result.subscriptionGeneration !== undefined
-                      ) {
-                        retries.start(
-                          tx,
-                          request,
-                          teamDestination,
-                          String(subscription(tx.db).binding?.revision),
-                          result.subscriptionGeneration,
-                        );
-                        retries.finish(tx, request, {
-                          kind: 'stopped',
-                          reason: 'input-too-long',
-                        });
-                        settledReason = modelInputWait(basis.logicalKey);
-                      } else if (
-                        reserved &&
-                        ['ambiguous', 'timeout', 'quota'].includes(
-                          kind ?? '',
-                        ) &&
-                        result.teamHandoff !== 'not-sent'
-                      ) {
-                        retries.finish(tx, request, {
-                          kind: 'unanswered',
-                          reason:
-                            kind === 'quota'
-                              ? 'quota'
-                              : kind === 'timeout'
-                                ? 'timeout'
-                                : 'connection',
-                        });
-                        settledReason = modelInputWait(basis.logicalKey);
-                      } else if (reserved) retries.unused(tx, request);
-                    } else if (current) {
-                      const unusable = invalidReason;
-                      if (
-                        unusable &&
-                        (teamSplit ||
-                          unusable === 'refusal' ||
-                          unusable === 'truncated' ||
-                          invalid > 0)
-                      )
-                        retries.finish(tx, request, {
-                          kind: 'stopped',
-                          reason:
-                            unusable === 'refusal' || unusable === 'truncated'
-                              ? unusable
-                              : 'unreadable',
-                        });
-                      else
-                        retries.finish(
-                          tx,
-                          request,
-                          unusable
-                            ? { kind: 'repair', reason: 'unreadable' }
-                            : { kind: 'ready' },
-                        );
-                    }
-                    if (!current) {
-                      parsed = undefined;
-                      settledReason ??= blockedReason;
-                    } else if (
-                      invalidReason &&
-                      (teamSplit ||
-                        !['empty', 'schema-mismatch'].includes(invalidReason))
-                    ) {
-                      if (teamSplit) guards.onTeamSplitStopped?.(tx);
-                      settledReason = modelInputWait(basis.logicalKey);
-                    }
-                  }
-                  const settled =
-                    admission &&
-                    this.dispatch.runtime.settle(
-                      tx,
-                      admission,
-                      request,
-                      revision,
-                      this.dispatch.workNow(),
-                      {
-                        usable: !!parsed,
-                        failure:
-                          result.status === 'failure'
-                            ? result.diagnostics
-                            : undefined,
-                        invalid: invalidReason,
-                        obsolete:
-                          !guards.accessIntact(tx.db) ||
-                          !guards.notSuperseded(tx.db),
-                      },
-                    );
-                  // Team settlement can park without a remote admission.
-                  settledReason ??= settled?.reason;
-                  if (team) {
-                    const availability = subscription(tx.db).availability;
-                    if (availability?.stage === 'inspect')
-                      this.#logOutcome(tx, request, 'team-session-wait');
-                    else if (
-                      !availability &&
-                      result.status === 'response' &&
-                      wasTrial
-                    ) {
-                      this.dispatch.runtime.retries.wake(tx, teamDestination);
-                      for (const selection of subscription(tx.db).grant
-                        ?.selections ?? [])
-                        this.jobs.unblock(tx, blockedRoute(selection.task));
-                    }
-                  }
+                  const settled = this.dispatch.settle(
+                    tx,
+                    admission,
+                    request,
+                    result,
+                    {
+                      usable: !!parsed,
+                      invalid: invalidReason,
+                      obsolete:
+                        !guards.accessIntact(tx.db) ||
+                        !guards.notSuperseded(tx.db),
+                      current: !signal.aborted,
+                    },
+                  );
+                  settledReason = settled.reason;
                   this.#logOutcome(
                     tx,
                     request,
-                    settledReason?.startsWith('ai-endpoint-paused:')
+                    settledReason === connectionWait(connection.id)
                       ? 'endpoint-paused'
                       : settledReason?.startsWith('ai-failed-input:')
                         ? 'input-stopped'
                         : result.status === 'failure'
                           ? 'failed'
-                          : accepted
+                          : parsed
                             ? 'success'
                             : 'invalid-output',
-                    settled?.failure ??
-                      (result.status === 'failure'
-                        ? result.diagnostics
-                        : undefined),
+                    settled.failure,
                     invalidReason,
                   );
-                  if (result.status === 'response') {
-                    finishCall(
-                      tx.db,
-                      call,
-                      result.finishedAtMs,
-                      accepted ? 'success' : 'invalid-output',
-                      result.tokens,
-                      result.charge,
-                      {
-                        ...result.diagnostics,
-                        invalidOutputReason: invalidReason ?? null,
-                      },
-                      result.listPriceEligible === true,
-                    );
-                  } else {
-                    finishCall(
-                      tx.db,
-                      call,
-                      result.finishedAtMs,
-                      result.subscriptionFailure === 'ambiguous' ||
-                        result.subscriptionFailure === 'timeout' ||
-                        result.subscriptionFailure === 'identity-or-billing'
-                        ? 'indeterminate'
-                        : 'failed',
-                      undefined,
-                      undefined,
-                      {
-                        ...result.diagnostics,
-                        ...settled?.failure,
-                        ...(result.subscriptionFailure && {
-                          providerErrorCode:
-                            'claude-team-' + result.subscriptionFailure,
-                        }),
-                        ...(settled?.repeat && {
-                          failureDetail: 'repeat-after-healthy-probe',
-                        }),
-                      },
-                    );
-                    if (
-                      result.rejected &&
-                      !signal.aborted &&
-                      this.jobs.ownsAttempt(tx, request.job)
-                    ) {
-                      rejectGeneration(
-                        tx,
-                        revision.id,
-                        result.rejected.endpointVersion,
-                        result.rejected.credentialVersion,
-                        {
-                          status: 'invalid',
-                          reason: result.rejected.reason,
-                          checkedAt: result.finishedAtMs,
-                        },
-                        (current) =>
-                          this.jobs.unblock(tx, blockedRoute(current)),
-                      );
-                      this.readinessChanged?.(tx);
-                    }
-                  }
                 });
-                return result;
               },
             );
             if (settledReason)
@@ -1595,15 +966,16 @@ export class AiJobs {
                 throw new ProviderRetryAfter(result.retryAfterMs);
               throw new Error('AI inference failed');
             }
+            // The writer has already turned a withdrawn permit into a recheck.
+            if (result.status === 'withdrawn')
+              return { status: 'recheck' } as const;
             if (result.status !== 'response') return result;
             return {
               status: 'checked' as const,
               parsed,
-              generation: result.subscriptionGeneration,
-              callId: request.id,
             };
           },
-          team ? teamTiming : apiTiming,
+          timing,
         )
         .catch((error) => {
           if (!(error instanceof DestinationWaitElapsed)) throw error;
@@ -1617,17 +989,15 @@ export class AiJobs {
       }
       if (response.status === 'credential-unavailable') {
         // An observation of an obsolete Keychain generation cannot park the
-        // current route, even when its overall readiness stayed 'ready'.
+        // current choice, even when its overall readiness stayed 'ready'.
         const changed = ctx.read((db) => {
-          const current = selectRevision(db, ctx.job, task, spaceId).revision;
-          if (!current) return false;
-          if (current.id !== revision.id) return true;
-          const target = dispatchTarget(db, current);
+          const current = resolveCheck(db, recipe).selected;
           return (
-            response.credential &&
-            target.kind === 'remote' &&
-            (target.credential?.id !== response.credential.id ||
-              target.credential.version !== response.credential.version)
+            !!current &&
+            (current.revision.id !== revision.id ||
+              (response.credential &&
+                (current.credential?.id !== response.credential.id ||
+                  current.credential.version !== response.credential.version)))
           );
         });
         if (changed) {
@@ -1636,23 +1006,11 @@ export class AiJobs {
         }
         return { kind: 'blocked', reason: blockedReason } as const;
       }
-      if (response.status === 'blocked') {
-        if (
-          response.reason.startsWith('ai-failed-input:') &&
-          !spaceId &&
-          ctx.read((db) => {
-            const retry = this.dispatch.runtime.retries.basis(db, basis);
-            if (retry && retry.state !== 'stopped') return false;
-            const current = resolveTask(db, task).revision;
-            return !!current && current.id !== revision.id;
-          })
-        )
-          return this.#refreshSelection(ctx, guards, payload);
+      if (response.status === 'blocked')
         return {
           kind: 'blocked',
           reason: parkProvider(response.reason),
         } as const;
-      }
       if (response.status === 'stopped') throw new Error('AI claim stopped');
       if (response.status === 'restricted') {
         if (this.#finishRestricted(ctx, guards))
@@ -1660,98 +1018,31 @@ export class AiJobs {
         rechecks++;
         continue;
       }
-      if (response.status === 'withdrawn') {
-        const previous = ctx.read((db) => findPin(db, ctx.job));
-        if (!previous)
-          return { kind: 'blocked', reason: blockedReason } as const;
-        try {
-          ctx.commitIfCurrent(guards, (tx) => {
-            const pinned = revisionById(tx.db, previous.revisionId);
-            if (!pinned) throw new Error('Missing pinned revision');
-            const target = dispatchTarget(tx.db, pinned);
-            if (target.kind !== 'withdrawn') {
-              const missing = response.missing;
-              if (
-                target.kind !== 'remote' ||
-                !missing ||
-                target.credential?.id !== missing.id ||
-                target.credential.version !== missing.version
-              )
-                throw staleWithdrawal;
-              reconcileMissing(
-                tx,
-                missing.id,
-                missing.version,
-                Date.now(),
-                (current) => this.jobs.unblock(tx, blockedRoute(current)),
-              );
-              this.readinessChanged?.(tx);
-            }
-            tx.recordChange({
-              kind: 'ai.job.handoff',
-              subjectKind: 'ai-task',
-              subjectId: task,
-              data: { task, revisionId: pinned.id },
-            });
-            return continueWith(payload);
-          });
-          return { kind: 'finished' } as const;
-        } catch (error) {
-          if (error !== staleWithdrawal) throw error;
-          rechecks++;
-          continue;
-        }
-      }
       if (response.parsed) {
-        if (
-          team &&
-          task !== 'embedding' &&
-          recipe &&
-          response.generation !== undefined
-        ) {
-          const generation = response.generation;
-          ctx.protectPublication?.((db) => {
-            const current = currentSubscription(db, task, revision, recipe);
-            return current?.generation === generation
-              ? undefined
-              : blockedReason;
-          });
-        } else if (team)
-          return { kind: 'blocked', reason: blockedReason } as const;
+        // An answer from a connection the owner has since replaced is dropped.
+        // The edit that replaced it wakes this step.
+        ctx.protectPublication?.((db) => {
+          const current = resolveCheck(db, recipe).selected;
+          if (
+            current?.revision.id !== revision.id ||
+            current.connection.activeBinding !== connection.activeBinding
+          )
+            return blockedReason;
+          return current.connection.pause
+            ? connectionWait(connection.id)
+            : undefined;
+        });
         return {
           kind: 'result',
           value: response.parsed.value,
-          ...(teamSplit && {
-            rejectPlacement(tx: DatabaseTransaction) {
-              rejectCallPlacement(tx.db, response.callId);
-              stopTeamSplitPlacement(tx, basis.input);
-              guards.onTeamSplitStopped?.(tx);
-            },
-          }),
-          provenance: provenance(task, revision),
+          provenance: provenance(task, selected),
         } as const;
       }
       if (invalid++ >= repairs) throw new Error('AI output validation failed');
     }
-    // Every recheck saw a changed capture; let a fresh execution reselect
-    // rather than deferring an old target or pin by the clock.
-    return this.#refreshSelection(ctx, guards, payload);
-  }
-  #refreshSelection(
-    ctx: JobContext,
-    guards: DomainGuards,
-    payload: unknown,
-    teamRouteChanged = false,
-  ) {
-    ctx.commitIfCurrent(guards, (tx, { stale }) => {
-      if (
-        teamRouteChanged &&
-        !stale &&
-        this.dispatch.runtime.retries.continueRoute(tx, ctx.job, payload)
-      )
-        return;
-      return continueWith(payload);
-    });
+    // Every recheck saw a changed capture. Let a fresh execution choose again
+    // rather than deferring an old choice by the clock.
+    ctx.commitIfCurrent(guards, () => continueWith(payload));
     return { kind: 'finished' } as const;
   }
   #finishRestricted(ctx: JobContext, guards: DomainGuards): boolean {

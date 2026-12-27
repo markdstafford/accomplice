@@ -285,6 +285,73 @@ test.each(
   },
 );
 
+/** Fails the next API answer, so that its provider is tested next. */
+const failures = {
+  'a test of a paused provider': () => new Response('{}', { status: 503 }),
+  'a test after a timeout': (): Response => {
+    throw new DOMException('synthetic', 'TimeoutError');
+  },
+};
+test.each(
+  (Object.keys(failures) as (keyof typeof failures)[]).flatMap((test) =>
+    (['its turn', 'the key', 'the send'] as const).map(
+      (stage) => [test, stage] as const,
+    ),
+  ),
+)(
+  '%s does not go out when Off arrives as it waits for %s',
+  async (name, at) => {
+    const barrier = sendBarrier(at === 'the key' ? 'prepare' : 'send');
+    const { s, a, key } = await three({ adapters: barrier.hold });
+    const { api } = s.answers;
+    let fail: (() => Response) | undefined = failures[name];
+    s.answers.api = async (check) => {
+      const response = fail;
+      fail = undefined;
+      if (!response) return api(check);
+      // The answer comes once the provider is as busy as this test needs.
+      await busy;
+      return response();
+    };
+    const turn = Promise.withResolvers<void>();
+    let busy: Promise<unknown> = Promise.resolve();
+    s.ask(steps.key, 'one');
+    if (at === 'its turn') {
+      const start = Promise.withResolvers<void>();
+      busy = start.promise;
+      await s.turn();
+      const signal = new AbortController().signal;
+      for (let i = 0; i < 2; i++)
+        void s.jobs.callDestination('ai:' + key, signal, () => turn.promise);
+      start.resolve();
+      await s.turn(20_000);
+    } else {
+      await s.turn(0);
+      barrier.close();
+      await s.turn(20_000);
+      await barrier.arrived();
+    }
+    expect(s.sent).toHaveLength(1);
+    await s.configure({ enabled: false });
+    turn.resolve();
+    barrier.open();
+    await s.turn(24 * 3_600_000);
+    expect(s.probes).toEqual([]);
+    expect(s.sent).toHaveLength(1);
+    // What the owner asks for sends no prompt, and still works.
+    for (const id of [a, key])
+      expect((await s.act(id, 'recheck')).status).toBe(200);
+    expect(s.probes).toEqual([]);
+
+    await s.configure({ enabled: true });
+    await s.turn(60_000);
+    expect(s.probes).toHaveLength(1);
+    expect(s.sent).toHaveLength(2);
+    expect(s.published).toEqual(['one']);
+    expectNothingOpen(s);
+  },
+);
+
 test('confirming the same account again leaves every choice working', async () => {
   const all = await three();
   const { s, a } = all;

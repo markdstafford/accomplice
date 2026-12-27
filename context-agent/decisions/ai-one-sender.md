@@ -15,6 +15,9 @@ inside `ai-adapters.ts`.
 - An edit withdraws open permits before the owner gets a reply. The adapter takes its permit in the
   same turn as it sends, so after a reply to Off, a new model or a disconnect, nothing more leaves. A
   withdrawn send is recorded as not sent.
+- The writer checks the switch for every prompt, including the tests of a paused provider and after a
+  timeout. Those wait on `ai-off`. Reading a model list or looking at an account sends no prompt, so
+  the owner can do both while AI is off.
 - One ledger (`ai_subscription_calls`) holds unsettled sends for every provider, by connection and
   by input. A question that may be with a provider is not asked again through another one.
 - An unowned send closes only its own connection. `AiRuntime.settleUnowned` closes it at startup

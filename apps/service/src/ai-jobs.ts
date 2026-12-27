@@ -7,6 +7,7 @@ import {
   type InvalidOutputReason,
   type OutputDiagnostics,
   finishCall,
+  languageSettingsRow,
   omit,
   provenance,
   reconcileMissing,
@@ -25,6 +26,7 @@ import {
   type UsageCall,
 } from '@accomplice/ai';
 import {
+  blocked,
   continueWith,
   defer,
   DestinationWaitElapsed,
@@ -46,7 +48,7 @@ import {
 import { z } from 'zod';
 import { sendTarget, type SendTarget } from './ai-send-target.js';
 import { connectionWait, type Admission } from './ai-connection-health.js';
-import { rejectionCapacityWait } from './ai-endpoint-health.js';
+import { aiOff, rejectionCapacityWait } from './ai-endpoint-health.js';
 import { inputWait } from './ai-input-budget.js';
 import { AiRuntime, callBasis } from './ai-runtime.js';
 import { closeSend, openSend, type Delivery } from './ai-send-ledger.js';
@@ -426,6 +428,8 @@ export class AiDispatchWriter {
     request: DispatchIdentity,
   ): SelectedModel | Unusable {
     if (!request.probe) return approved(db, request);
+    if (!languageSettingsRow(db).enabled)
+      return { status: 'blocked', reason: aiOff };
     const probe = this.runtime.endpoints.probeTarget(db, request.probe);
     return probe?.revision.id === request.revisionId
       ? probe.target
@@ -692,7 +696,11 @@ export class AiJobs {
           ),
         timing,
       )
-      .then(() => undefined)
+      .then((result) =>
+        result.status === 'blocked' && result.reason === aiOff
+          ? blocked(aiOff)
+          : undefined,
+      )
       .catch((error) => {
         if (!(error instanceof DestinationWaitElapsed)) throw error;
         return defer(error.until);

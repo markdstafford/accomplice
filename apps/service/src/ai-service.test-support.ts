@@ -500,11 +500,16 @@ export const everyStep = Object.keys(checkSteps) as Recipe[];
 export const expectNothingOpen = (s: AiService) =>
   expect(s.ledger().filter(({ status }) => status === 'possible')).toEqual([]);
 
-/** Holds each send after its permit is saved and before it is used. */
-export function sendBarrier() {
+/** Holds each send after its permit is saved, or as it starts to prepare. */
+export function sendBarrier(stage: 'send' | 'prepare' = 'send') {
   let arrived = Promise.withResolvers<void>();
   let release = Promise.withResolvers<void>();
   let closed = false;
+  const wait = async (reached: typeof stage) => {
+    if (!closed || reached !== stage) return;
+    arrived.resolve();
+    await release.promise;
+  };
   const hold = (adapters: Adapters): Adapters =>
     Object.fromEntries(
       Object.entries(adapters).map(([kind, adapter]) => [
@@ -512,15 +517,13 @@ export function sendBarrier() {
         {
           ...adapter,
           async prepare(...args: Parameters<typeof adapter.prepare>) {
+            await wait('prepare');
             const ready = await adapter.prepare(...args);
             if ('status' in ready) return ready;
             return {
               ...ready,
               async send(permit: Parameters<typeof ready.send>[0]) {
-                if (closed) {
-                  arrived.resolve();
-                  await release.promise;
-                }
+                await wait('send');
                 return ready.send(permit);
               },
             };

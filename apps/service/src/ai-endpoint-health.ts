@@ -16,6 +16,7 @@ import {
 } from '@accomplice/ai';
 import { and, eq, sql } from 'drizzle-orm';
 import {
+  blocked,
   defer,
   type Disposition,
   type DomainGuards,
@@ -58,6 +59,8 @@ export const rejectionCapacityWait = (id: string, operation: Operation) =>
   'ai-rejection-capacity:' + id + ':' + operation;
 /** Connection tests wait here while AI is off. */
 export const aiOff = 'ai-off';
+const off = (ctx: JobContext) =>
+  ctx.read((db) => !languageSettingsRow(db).enabled);
 const initialDelay = 15_000;
 const probeTimeout = 10_000;
 const cancellationHorizon = 5_000;
@@ -149,7 +152,19 @@ export class EndpointHealth implements ConnectionHealth {
       : undefined;
   }
   begin() {}
-  withdrawn() {}
+  /** Nothing was sent, so a look into a timeout is still to be made. */
+  withdrawn(tx: DatabaseTransaction, _admission: Admission, call: string) {
+    tx.db
+      .update(aiTimeoutDiagnostics)
+      .set({ state: 'pending', callId: null })
+      .where(
+        and(
+          eq(aiTimeoutDiagnostics.callId, call),
+          eq(aiTimeoutDiagnostics.state, 'admitted'),
+        ),
+      )
+      .run();
+  }
   interrupted() {}
 
   answered(tx: DatabaseTransaction, admission: Admission) {
@@ -635,8 +650,7 @@ export class EndpointHealth implements ConnectionHealth {
           ctx.commitIfCurrent(guards, () => {});
           return;
         }
-        if (ctx.read((db) => !languageSettingsRow(db).enabled))
-          return { kind: 'blocked', reason: aiOff };
+        if (off(ctx)) return blocked(aiOff);
         const probe = {
           endpointId: ctx.read((db) => {
             const revision = revisionById(db, round.revision);
@@ -671,6 +685,7 @@ export class EndpointHealth implements ConnectionHealth {
           guards,
         );
         if (result) return result;
+        if (off(ctx)) return blocked(aiOff);
         ctx.commitIfCurrent(guards, (tx) =>
           this.#endDiagnostic(tx, id, 'interrupted'),
         );
@@ -712,8 +727,7 @@ export class EndpointHealth implements ConnectionHealth {
           captured.nextCheckAtMs > this.now()
         )
           return defer(captured.nextCheckAtMs);
-        if (ctx.read((db) => !languageSettingsRow(db).enabled))
-          return { kind: 'blocked', reason: aiOff };
+        if (off(ctx)) return blocked(aiOff);
         const target = ctx.read((db) => this.probeTarget(db, probe));
         if (!target) {
           ctx.commitIfCurrent(guards, (tx) => this.#retire(tx, captured));

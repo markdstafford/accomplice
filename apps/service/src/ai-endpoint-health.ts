@@ -533,19 +533,14 @@ export class EndpointHealth implements ConnectionHealth {
     if (!usable) {
       row.delayMs = Math.min(300_000, row.delayMs * 2);
       row.lastFailureMs = now;
-      if (failure?.failureClass === 'unauthorized') {
-        row.failureClass = 'unauthorized';
-        row.nextCheckAtMs = null;
-      } else {
-        // This was a new key's test, and it was not the key that failed.
-        if (row.failureClass === 'unauthorized') {
-          row.failureClass = stopClass(failure);
-          row.httpStatus = failure?.httpStatus ?? null;
-          row.providerErrorCode = failure?.providerErrorCode ?? null;
-        }
-        row.nextCheckAtMs =
-          now + Math.max(row.delayMs, failure?.retryAfterMs ?? 0);
-      }
+      // The stop says what the latest test met, not what first caused it.
+      row.failureClass = stopClass(failure);
+      row.httpStatus = failure?.httpStatus ?? null;
+      row.providerErrorCode = failure?.providerErrorCode ?? null;
+      row.nextCheckAtMs =
+        row.failureClass === 'unauthorized'
+          ? null
+          : now + Math.max(row.delayMs, failure?.retryAfterMs ?? 0);
       row.state = 'paused';
       writeRuntime(tx, row);
       this.schedule(tx, row);

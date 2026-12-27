@@ -370,6 +370,50 @@ test('Try now tests an API provider at once, but not before it allows', async ()
   expect(s.probes).toHaveLength(2);
 });
 
+test('a stop follows its latest failed test, and so does Try now', async () => {
+  const { s, id } = await one('api');
+  const { api } = s.answers;
+  s.answers.api = answer(503);
+  s.ask('summary', 'one');
+  await s.turn();
+  await s.act(id, 'recheck');
+  await s.turn();
+  expect(s.connection(id).reason).toBe('server-error');
+  // By now the usual delay is as long as the one the provider asks for.
+  s.answers.api = answer(429, undefined, { 'retry-after': '60' });
+  await s.act(id, 'recheck');
+  await s.turn();
+  expect(s.probes).toHaveLength(2);
+  const limited = s.connection(id);
+  expect(limited).toMatchObject({ reason: 'rate-limited', health: retrying });
+  s.answers.api = api;
+  await s.act(id, 'recheck');
+  await s.turn(55_000);
+  expect(s.probes).toHaveLength(2);
+  expect(s.connection(id).nextCheckAtMs).toBe(limited.nextCheckAtMs);
+  await s.turn(10_000);
+  expect(s.probes).toHaveLength(3);
+  await s.turn(5000);
+  expect(s.connection(id).health).toBeNull();
+  expect(s.published).toEqual(['one']);
+});
+
+test('a check held by a rejected request recovers after its stop changes', async () => {
+  const { s, id } = await one('api');
+  const { api } = s.answers;
+  s.answers.api = answer(408);
+  s.ask('summary', 'one');
+  await s.turn();
+  expect(s.connection(id).reason).toBe('provider-rejected');
+  s.answers.api = answer(503);
+  await s.turn(20_000);
+  expect(s.connection(id).reason).toBe('server-error');
+  s.answers.api = api;
+  await s.turn(60_000);
+  expect(s.connection(id).health).toBeNull();
+  expect(s.published).toEqual(['one']);
+});
+
 test('Try now never tests a provider that limits requests, however short its delay', async () => {
   const { s, id } = await one('api');
   const { api } = s.answers;

@@ -737,7 +737,7 @@ test('usage separates currencies and costs and uses the start-time half-open int
 }, 15_000);
 
 test('a new model answers a question that is waiting to be asked again', async () => {
-  const server = await launch('seed-ai'),
+  const server = await launch('seed-ai', false, false, undefined, true),
     { client } = server;
   await connect(client, providerKey);
   await server.state({ mode: 'fail-once' });
@@ -749,8 +749,11 @@ test('a new model answers a question that is waiting to be asked again', async (
   await configureAi(client, { mainProfileId: stronger.id });
   await server.state({ mode: 'ok' });
   await vi.waitFor(
-    () => expect(job()).toMatchObject({ state: 'done', attempts: 1 }),
-    { timeout: 18_000 },
+    async () => {
+      await server.state({ advance: 1000 });
+      expect(job()).toMatchObject({ state: 'done', attempts: 1 });
+    },
+    { timeout: 6000 },
   );
   const models = (await server.state()).calls.flatMap(({ model }) =>
     model ? [model] : [],
@@ -764,7 +767,7 @@ test('a new model answers a question that is waiting to be asked again', async (
     revisionId: stronger.current.id,
   });
   await server.stop();
-}, 25_000);
+});
 
 test('a withdrawn retry survives a parked successor and restart before replacement setup', async () => {
   let server = await launch('seed-ai');
@@ -1036,7 +1039,7 @@ test('two profile edits preserve all three immutable revisions and their origina
 }, 15_000);
 
 test('the emitted writer keeps inference quota paused after a successful configuration check and across restart', async () => {
-  let server = await launch('seed-ai');
+  let server = await launch('seed-ai', false, false, undefined, true);
   await connect(server.client, providerKey);
   await server.state({ mode: 'quota' });
   await chooseModels(server.client);
@@ -1069,13 +1072,16 @@ test('the emitted writer keeps inference quota paused after a successful configu
     (await server.state()).calls.filter(({ model }) => model),
   ).toHaveLength(1);
   await server.stop();
-  server = await launch('resume-ai');
+  server = await launch('resume-ai', false, false, undefined, true);
   expect((await server.client.listAiEndpoints({})).items[0]?.runtime).toEqual(
     endpoint.runtime,
   );
   await vi.waitFor(
-    () => expect(job()).toMatchObject({ state: 'done', attempts: 1 }),
-    { timeout: 18_000, interval: 100 },
+    async () => {
+      await server.state({ advance: 1000 });
+      expect(job()).toMatchObject({ state: 'done', attempts: 1 });
+    },
+    { timeout: 6000 },
   );
   expect(
     (await server.client.listAiEndpoints({})).items[0]?.runtime,
@@ -1109,7 +1115,7 @@ test('the emitted writer keeps inference quota paused after a successful configu
     },
   ]);
   await server.stop();
-}, 26_000);
+});
 
 function fixtureLoad() {
   return db((db) =>

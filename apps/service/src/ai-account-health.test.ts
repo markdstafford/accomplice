@@ -126,6 +126,64 @@ test('a used-up allowance is waited out, and one check tries the account first',
   ]);
 });
 
+const unreadable = { kind: 'complete', text: 'no' } as const;
+
+test('a check that owes a second try keeps it through a used-up allowance', async () => {
+  const { s, id } = await account();
+  const limit = Promise.withResolvers<{ kind: 'quota' }>();
+  const answer = Promise.withResolvers<typeof unreadable>();
+  s.answers.claude = (_to, check) =>
+    check === 'limit' ? limit.promise : answer.promise;
+  s.ask('summary', 'limit');
+  s.ask('summary', 'one');
+  await s.turn();
+  limit.resolve({ kind: 'quota' });
+  await s.turn(0);
+  answer.resolve(unreadable);
+  await s.turn(0);
+  expect(s.connection(id)).toMatchObject({ reason: 'allowance-reached' });
+  s.answers.claude = (_to, check) => (check === 'one' ? unreadable : complete);
+  await s.turn(3_600_000);
+  // The second try is used once. After that the question waits for a day.
+  expect(checks(s).filter((check) => check === 'one')).toHaveLength(2);
+  expect(s.published).toEqual(['limit']);
+  s.answers.claude = () => complete;
+  await s.turn(24 * 3_600_000);
+  expect(s.published).toEqual(['limit', 'one']);
+});
+
+test('a second try that meets a new outage does not keep its place', async () => {
+  const { s, id } = await account();
+  s.answers.claude = () => lost;
+  for (const check of ['one', 'two']) s.ask('summary', check);
+  await s.turn();
+  expect(s.connection(id)).toMatchObject({ reason: 'not-responding' });
+  const answers = new Map(
+    ['one', 'two'].map((check) => [
+      check,
+      Promise.withResolvers<typeof unreadable | { kind: 'quota' }>(),
+    ]),
+  );
+  s.answers.claude = (_to, check) => answers.get(check)?.promise ?? complete;
+  s.sent.length = 0;
+  s.ask('summary', 'fresh');
+  s.matches(id, 'seat');
+  await s.act(id, 'recheck');
+  await s.turn(60_000);
+  expect(checks(s).sort()).toEqual(['fresh', 'one', 'two']);
+  answers.get('one')!.resolve({ kind: 'quota' });
+  await s.turn(0);
+  answers.get('two')!.resolve(unreadable);
+  await s.turn(0);
+  s.answers.claude = () => complete;
+  for (const check of ['three', 'four', 'five']) s.ask('summary', check);
+  await s.turn(3_600_000);
+  expect(s.published.sort()).toEqual(
+    ['fresh', 'one', 'two', 'three', 'four', 'five'].sort(),
+  );
+  expect(s.retries()).toEqual([]);
+});
+
 test('a different account sends nothing until the first one is back', async () => {
   const { s, id } = await account();
   s.matches(id, 'somebody-else');

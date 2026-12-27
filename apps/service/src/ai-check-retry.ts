@@ -346,12 +346,15 @@ export class AiCheckRetries {
       admitted &&
       !(admitted.state === 'inline' && admitted.reason === 'attempts-used-up')
     ) {
-      if (admitted.state === 'released') {
+      // A second try that was about to go out waits as well, and stays owed.
+      if (admitted.state === 'released' || admitted.state === 'inline') {
+        const now = this.now();
         this.#save(tx, {
           ...admitted,
           state: 'waiting',
           batch: false,
-          changedAt: this.now(),
+          dueAt: admitted.dueAt ?? now,
+          changedAt: now,
         });
         this.wake(tx, admitted.destination);
       }

@@ -292,11 +292,18 @@ export function AiSettings({
           tabIndex={0}
         >
           {!connections ? (
-            <p role="status">
-              {connectionQuery.isError
-                ? 'Subscriptions are unavailable.'
-                : 'Loading subscriptions…'}
-            </p>
+            <>
+              <p role="status">
+                {connectionQuery.isError
+                  ? 'Subscriptions are unavailable.'
+                  : 'Loading subscriptions…'}
+              </p>
+              {connectionQuery.isError && (
+                <Button onClick={() => void connectionQuery.refetch()}>
+                  Retry
+                </Button>
+              )}
+            </>
           ) : section === 'Routing' ? (
             <>
               <Routing

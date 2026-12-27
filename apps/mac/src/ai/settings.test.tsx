@@ -478,6 +478,20 @@ test('a failed refresh keeps the page and what was typed', async () => {
   expect(text()).not.toContain('unavailable');
 });
 
+test('subscriptions that never loaded can be tried again', async () => {
+  let failing = true;
+  await open('connected', (path) =>
+    failing && path === 'connections'
+      ? refuse('storage_unavailable', 503)
+      : undefined,
+  );
+  expect(text()).toContain('Subscriptions are unavailable.');
+  expect(button('Main model')).toBeUndefined();
+  failing = false;
+  await click('Retry');
+  expect(button('Main model').textContent).toBe('Fast · ' + accounts.first);
+});
+
 test('setup is ready only once AI is on', async () => {
   const { ai, ready } = await open('off', undefined, true);
   expect(

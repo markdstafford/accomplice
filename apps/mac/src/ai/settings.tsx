@@ -217,10 +217,14 @@ function Page({
       <SettingsHeading title="Model" />
       <MainModel data={data} fields={fields} choices={choices} />
       {connected && (
-        <p role="status">
-          {enabled
-            ? 'AI is on.' + waitingConversations(data.waitingConversations)
-            : 'AI is off. Nothing is sent to your providers.'}
+        <p>
+          {/* The count changes too often to be announced. */}
+          <span role="status">
+            {enabled
+              ? 'AI is on.'
+              : 'AI is off. Nothing is sent to your providers.'}
+          </span>
+          {enabled && waitingConversations(data.waitingConversations)}
         </p>
       )}
       {mainProfile && (

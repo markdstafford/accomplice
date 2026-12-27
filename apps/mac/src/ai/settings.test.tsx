@@ -407,6 +407,18 @@ test('a warning and its entry share the status, the action and what is under way
   expect(document.activeElement).toBe(input);
 });
 
+test('the count of waiting conversations is shown but not announced', async () => {
+  await open('multiple-stops');
+  expect(text()).toContain(
+    'AI is on. 1,250 conversations are waiting to be checked.',
+  );
+  const announced = [...document.querySelectorAll('[role="status"]')].map(
+    ({ textContent }) => textContent,
+  );
+  expect(announced).toContain('AI is on.');
+  expect(announced.join()).not.toContain('1,250');
+});
+
 test('a stopped provider leaves AI on, and shows while AI is off too', async () => {
   await open('off-with-stop');
   expect(warnings()).toHaveLength(1);

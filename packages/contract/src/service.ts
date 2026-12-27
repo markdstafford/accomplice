@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { aiEmbeddingConflict } from './ai/index.js';
 
 export const identifier = z
   .string()
@@ -69,7 +68,7 @@ export const ordinaryError = z.strictObject({
   message: z.string(),
 });
 export const errorResponse = z.strictObject({
-  error: z.union([ordinaryError, aiEmbeddingConflict]),
+  error: ordinaryError,
 });
 
 export type ConfigNamespaceParams = z.infer<typeof configNamespaceParams>;

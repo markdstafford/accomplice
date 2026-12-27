@@ -22,7 +22,6 @@ import {
   routes,
   validateError,
   type ErrorCode,
-  type AiEmbeddingConflict,
   type OperationId,
   type RouteDefinition,
   type RouteInput,
@@ -39,7 +38,6 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: ErrorCode,
-    readonly embedding?: AiEmbeddingConflict,
   ) {
     super(`API request failed (${status} ${code})`);
     this.name = 'ApiError';
@@ -317,11 +315,7 @@ export function createTransport(options: ClientOptions) {
   ): ApiError {
     try {
       const { error } = validateError(route, status, body);
-      return new ApiError(
-        status,
-        error.code,
-        error.code === 'ai_embedding_confirmation_required' ? error : undefined,
-      );
+      return new ApiError(status, error.code);
     } catch {
       throw new InvalidReplyError();
     }
@@ -387,7 +381,6 @@ export function createTransport(options: ClientOptions) {
                 route.action !== 'receipt' ||
                 id === 'createAiCredential' ||
                 id === 'updateAiCredential' ||
-                id === 'updateAiSubscription' ||
                 id === 'submitSlackTokens' ||
                 id === 'notifySlackClientOpen' ||
                 // The attention controller must recheck session and access

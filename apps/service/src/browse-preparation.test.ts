@@ -21,6 +21,7 @@ import {
   browseRoutingCertified,
 } from '@accomplice/conversations';
 import { ApplicationDatabase, readViewReadFence } from '@accomplice/store';
+import { chooseModel } from './ai-setup.test-support.js';
 import {
   installedBrowseAllowed,
   persistPreparationBlocker,
@@ -356,17 +357,13 @@ test('restore refuses to discard an evidence gate written after migration', asyn
   ).rejects.toThrow('authority_changed');
 });
 
-test('restore refuses to discard Team consent written after migration', async () => {
+test('restore refuses to discard AI setup written after migration', async () => {
   const { home, path, hold, authority } = legacyStore(36);
   hold();
   await prepareBrowseRouting({ accountHome: home });
   const db = new ApplicationDatabase(path);
   try {
-    db.transaction(({ db: tx }) =>
-      tx.run(
-        sql`INSERT INTO ai_subscription (id, state) VALUES ('claude-team', '{"version":1,"evidence":1}')`,
-      ),
-    );
+    chooseModel(db);
     expect(db.readCommitted(readViewReadFence)).toEqual(authority);
   } finally {
     db.close();

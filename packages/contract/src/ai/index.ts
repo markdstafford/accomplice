@@ -332,6 +332,18 @@ export const updateConfigurationBody = z.strictObject({
     )
     .optional(),
 });
+const connectionReason = z.enum([
+  'sign-in-required',
+  'account-changed',
+  'account-unverified',
+  'allowance-reached',
+  'not-responding',
+  'version-unsupported',
+  'isolation-unverified',
+  'key-rejected',
+  'review-required',
+  'storage-unavailable',
+]);
 export const aiConnection = z.strictObject({
   id,
   kind: name,
@@ -343,23 +355,27 @@ export const aiConnection = z.strictObject({
   /** The signed-in account. An API provider has none. */
   account: name.nullable(),
   /** Why no check can use it now, and when it is looked at again. */
-  reason: z
-    .enum([
-      'sign-in-required',
-      'account-changed',
-      'account-unverified',
-      'allowance-reached',
-      'not-responding',
-      'version-unsupported',
-      'isolation-unverified',
-      'key-rejected',
-      'review-required',
-      'storage-unavailable',
-    ])
-    .nullable(),
+  reason: connectionReason.nullable(),
   nextCheckAtMs: time.nullable(),
   /** A send to review. It can end once the account has checked out again. */
   review: z.strictObject({ call: id, ready: z.boolean() }).nullable(),
+  /** The attempt to sign in that is under way, or how the last one ended. */
+  signIn: z
+    .strictObject({
+      attempt: id,
+      state: z.enum([
+        'waiting',
+        'confirm',
+        'timed-out',
+        'failed',
+        'already-connected',
+      ]),
+      expiresAtMs: time.nullable(),
+      /** The different account that waits to be confirmed. */
+      account: name.nullable(),
+      reason: connectionReason.nullable(),
+    })
+    .nullable(),
 });
 export const createConnectionBody = z.strictObject({
   kind: z.literal('claude-subscription'),
@@ -374,6 +390,16 @@ export const connectionActionBody = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('disconnect'),
     expectedVersion: version,
+  }),
+  /** Open a browser to sign in. Poll the connection to follow it. */
+  z.strictObject({
+    action: z.enum(['start-sign-in', 'sign-in-again']),
+    expectedVersion: version,
+  }),
+  z.strictObject({
+    action: z.enum(['confirm-account', 'cancel-sign-in']),
+    expectedVersion: version,
+    attempt: id,
   }),
   /** Look at the provider or account again. This sends no prompt. */
   z.strictObject({

@@ -15,6 +15,7 @@ export * from './claude.js';
 export * from './connections.js';
 export * from './omit.js';
 export * from './sessions.js';
+export * from './sign-ins.js';
 export * from './routing.js';
 export * from './schema/connections.js';
 export * from './usage.js';

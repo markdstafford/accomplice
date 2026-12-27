@@ -2254,6 +2254,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "sign_in": {
+          "name": "sign_in",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "lists_models": {
           "name": "lists_models",
           "type": "integer",

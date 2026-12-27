@@ -19,6 +19,7 @@ CREATE TABLE `ai_connections` (
 	`availability` text,
 	`next_check_at_ms` integer,
 	`trial_call` text,
+	`sign_in` text,
 	`lists_models` integer DEFAULT true NOT NULL,
 	`catalog_version` integer DEFAULT 0 NOT NULL,
 	`catalog_checked_at_ms` integer,

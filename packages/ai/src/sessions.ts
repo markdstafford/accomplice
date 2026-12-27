@@ -2,11 +2,9 @@ import { and, eq } from 'drizzle-orm';
 import type { AiReader, AiWriter } from './configuration.js';
 import { ConfigError } from './config.js';
 import {
-  activateBinding,
   activeBinding,
   connectionById,
   connectionModels,
-  connectionsInUse,
   saveCatalog,
   saveUnlisted,
   type Connection,
@@ -133,14 +131,8 @@ export function observeSession(
   seen: SessionObservation,
   now: number,
 ) {
-  const connection = connectionById(db, id);
-  if (!connection || connection.state === 'disconnected') return;
-  if (connection.state === 'setup') {
-    if (seen.kind === 'matching') connect(db, connection, seen.value, now);
-    else if (seen.kind === 'incompatible')
-      pause(db, connection, seen.reason, now);
-    return;
-  }
+  const connection = current(db, id);
+  if (!connection) return;
   if (seen.kind === 'unavailable') {
     // Several calls can meet one outage. Only a look that was due proves more.
     const waiting =
@@ -170,32 +162,8 @@ export function observeSession(
       trialCall: null,
     });
 }
-function connect(
-  db: AiWriter,
-  connection: Connection,
-  { identity, label, models }: SessionAccount,
-  now: number,
-) {
-  const taken = connectionsInUse(db).some((other) => {
-    const evidence = activeBinding(db, other)?.evidence;
-    return (
-      other.kind === connection.kind &&
-      !!evidence &&
-      'identity' in evidence &&
-      evidence.identity === identity
-    );
-  });
-  if (taken) throw new ConfigError('ai_account_connected');
-  activateBinding(db, connection.id, {
-    kind: 'account',
-    identity,
-    label,
-    login: connection.id,
-  });
-  saveModels(db, connectionById(db, connection.id)!, models, now);
-}
 /** Keep the saved list as it is while the account offers the same models. */
-function saveModels(
+export function saveModels(
   db: AiWriter,
   connection: Connection,
   models: readonly string[] | null,

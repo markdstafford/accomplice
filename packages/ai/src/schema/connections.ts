@@ -15,6 +15,7 @@ import type { BindingEvidence } from '../connections.js';
 import type { LanguageCapabilities } from '../models.js';
 import { aiEndpoints, aiProfiles } from '../schema.js';
 import type { Availability, ConnectionPause } from '../sessions.js';
+import type { SignIn } from '../sign-ins.js';
 
 export const connectionStates = ['setup', 'active', 'disconnected'] as const;
 export const billingModes = [
@@ -47,6 +48,8 @@ export const aiConnections = sqliteTable(
     availability: text({ mode: 'json' }).$type<Availability>(),
     nextCheckAtMs: integer('next_check_at_ms'),
     trialCall: text('trial_call'),
+    /** The attempt to sign in that is under way, or how the last one ended. */
+    signIn: text('sign_in', { mode: 'json' }).$type<SignIn>(),
     listsModels: integer('lists_models', { mode: 'boolean' })
       .notNull()
       .default(true),

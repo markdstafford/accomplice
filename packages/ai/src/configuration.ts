@@ -40,6 +40,12 @@ import {
   observeSession,
   type SessionObservation,
 } from './sessions.js';
+import {
+  abandonSignIns,
+  cancelSignIn,
+  confirmSignIn,
+  startSignIn,
+} from './sign-ins.js';
 import { validateSettings } from './models.js';
 import { omit } from './omit.js';
 import {
@@ -115,6 +121,17 @@ export type Edit =
   | { kind: 'disconnect'; id: string; expectedVersion: number }
   /** A place for an account. It sends nothing until an account is verified. */
   | { kind: 'subscription'; id: string; provider: string; label: string }
+  | {
+      /** Signing in happens afterwards, in a browser. */
+      kind:
+        | 'start-sign-in'
+        | 'sign-in-again'
+        | 'confirm-account'
+        | 'cancel-sign-in';
+      id: string;
+      expectedVersion: number;
+      attempt: string;
+    }
   | { kind: 'recheck'; id: string; expectedVersion: number }
   | { kind: 'review-hold'; id: string; expectedVersion: number; call: string }
   | {
@@ -146,6 +163,7 @@ function editable(connection: Connection) {
     'availability',
     'nextCheckAtMs',
     'trialCall',
+    'signIn',
   );
 }
 /** Everything an edit can depend on. An edit commits only if it is unchanged. */
@@ -275,7 +293,7 @@ export function safeConnection(
   storageSince?: StorageSince,
 ) {
   const { id, kind, label, endpointId, state, billing, version } = row;
-  const { pause } = row;
+  const { pause, signIn } = row;
   const evidence = activeBinding(db, row)?.evidence;
   const health = connectionHealth(db, row, storageSince);
   return {
@@ -293,6 +311,13 @@ export function safeConnection(
       pause?.call === undefined
         ? null
         : { call: pause.call, ready: pause.matchedAt !== undefined },
+    signIn: signIn && {
+      attempt: signIn.attempt,
+      state: signIn.state,
+      expiresAtMs: signIn.state === 'waiting' ? signIn.expiresAt : null,
+      account: signIn.account?.label ?? null,
+      reason: signIn.reason ?? null,
+    },
   };
 }
 function safeProfile(db: AiReader, revision: Revision) {
@@ -688,6 +713,10 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
     }
     case 'typed-models':
     case 'disconnect':
+    case 'start-sign-in':
+    case 'sign-in-again':
+    case 'confirm-account':
+    case 'cancel-sign-in':
     case 'review-hold':
       agree(
         required(find(current.connections, raw.id)).version,
@@ -704,11 +733,12 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
       const { endpointId, kind, id } = connection;
       if (endpointId !== null)
         listed.push(required(find(current.endpoints, endpointId)));
-      else
-        session = {
-          kind,
-          login: loginOf(db, required(connectionById(db, id))),
-        };
+      else {
+        const login = loginOf(db, required(connectionById(db, id)));
+        // Only signing in can add an account.
+        if (!login) throw new ConfigError('invalid_config');
+        session = { kind, login };
+      }
       break;
     }
     case 'configuration':
@@ -842,6 +872,7 @@ export function refreshLocalChecks(
 
 export function recoverAi(tx: AiTransaction, now: number, unblock: Unblock) {
   const before = readinessState(tx.db);
+  abandonSignIns(tx.db);
   for (const r of currentRevisions(tx.db, 'embedding'))
     saveLocalCheck(tx.db, r, now);
   tx.db
@@ -921,6 +952,13 @@ export function applyEdit(
       endpointId: null,
       billing: 'subscription',
     });
+  if (edit.kind === 'start-sign-in')
+    startSignIn(db, edit.id, edit.attempt, 'setup', now);
+  if (edit.kind === 'sign-in-again')
+    startSignIn(db, edit.id, edit.attempt, 'active', now);
+  if (edit.kind === 'confirm-account')
+    confirmSignIn(db, edit.id, edit.attempt, now);
+  if (edit.kind === 'cancel-sign-in') cancelSignIn(db, edit.id, edit.attempt);
   if (edit.kind === 'recheck' && plan.session)
     observeSession(db, edit.id, required(observed), now);
   if (edit.kind === 'review-hold') endReview(db, edit.id, edit.call);
@@ -939,6 +977,10 @@ export function applyEdit(
     case 'typed-models':
     case 'disconnect':
     case 'subscription':
+    case 'start-sign-in':
+    case 'sign-in-again':
+    case 'confirm-account':
+    case 'cancel-sign-in':
     case 'recheck':
     case 'review-hold':
       return safeConnection(db, required(connectionById(db, edit.id)));

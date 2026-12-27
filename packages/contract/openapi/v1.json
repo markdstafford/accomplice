@@ -20788,6 +20788,86 @@
                       "type": "null"
                     }
                   ]
+                },
+                "signIn": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "attempt": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "waiting",
+                            "confirm",
+                            "timed-out",
+                            "failed",
+                            "already-connected"
+                          ]
+                        },
+                        "expiresAtMs": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "account": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reason": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "sign-in-required",
+                                "account-changed",
+                                "account-unverified",
+                                "allowance-reached",
+                                "not-responding",
+                                "version-unsupported",
+                                "isolation-unverified",
+                                "key-rejected",
+                                "review-required",
+                                "storage-unavailable"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "attempt",
+                        "state",
+                        "expiresAtMs",
+                        "account",
+                        "reason"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -20801,7 +20881,8 @@
                 "account",
                 "reason",
                 "nextCheckAtMs",
-                "review"
+                "review",
+                "signIn"
               ],
               "additionalProperties": false
             }
@@ -21087,6 +21168,86 @@
                 "type": "null"
               }
             ]
+          },
+          "signIn": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "attempt": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "waiting",
+                      "confirm",
+                      "timed-out",
+                      "failed",
+                      "already-connected"
+                    ]
+                  },
+                  "expiresAtMs": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "account": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "sign-in-required",
+                          "account-changed",
+                          "account-unverified",
+                          "allowance-reached",
+                          "not-responding",
+                          "version-unsupported",
+                          "isolation-unverified",
+                          "key-rejected",
+                          "review-required",
+                          "storage-unavailable"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "attempt",
+                  "state",
+                  "expiresAtMs",
+                  "account",
+                  "reason"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -21100,7 +21261,8 @@
           "account",
           "reason",
           "nextCheckAtMs",
-          "review"
+          "review",
+          "signIn"
         ],
         "additionalProperties": false
       },
@@ -21453,6 +21615,86 @@
                 "type": "null"
               }
             ]
+          },
+          "signIn": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "attempt": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "waiting",
+                      "confirm",
+                      "timed-out",
+                      "failed",
+                      "already-connected"
+                    ]
+                  },
+                  "expiresAtMs": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "account": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "sign-in-required",
+                          "account-changed",
+                          "account-unverified",
+                          "allowance-reached",
+                          "not-responding",
+                          "version-unsupported",
+                          "isolation-unverified",
+                          "key-rejected",
+                          "review-required",
+                          "storage-unavailable"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "attempt",
+                  "state",
+                  "expiresAtMs",
+                  "account",
+                  "reason"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -21466,7 +21708,8 @@
           "account",
           "reason",
           "nextCheckAtMs",
-          "review"
+          "review",
+          "signIn"
         ],
         "additionalProperties": false
       },
@@ -21730,6 +21973,55 @@
             "required": [
               "action",
               "expectedVersion"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "start-sign-in",
+                  "sign-in-again"
+                ]
+              },
+              "expectedVersion": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "action",
+              "expectedVersion"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "confirm-account",
+                  "cancel-sign-in"
+                ]
+              },
+              "expectedVersion": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "attempt": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+              }
+            },
+            "required": [
+              "action",
+              "expectedVersion",
+              "attempt"
             ],
             "additionalProperties": false
           },

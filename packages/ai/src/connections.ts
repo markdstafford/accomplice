@@ -87,10 +87,10 @@ export function activeBinding(db: AiReader, connection: Connection) {
         .where(eq(aiSubscriptionBindings.id, connection.activeBinding))
         .get();
 }
-/** The private sign-in a connection uses. Its first one takes its own name. */
+/** The private sign-in a connection uses. One in setup has none. */
 export function loginOf(db: AiReader, connection: Connection) {
   const evidence = activeBinding(db, connection)?.evidence;
-  return evidence && 'login' in evidence ? evidence.login : connection.id;
+  return evidence && 'login' in evidence ? evidence.login : undefined;
 }
 export const connectionModels = (db: AiReader, connectionId: string) =>
   db
@@ -173,6 +173,7 @@ export function activateBinding(
       availability: null,
       nextCheckAtMs: null,
       trialCall: null,
+      signIn: null,
     })
     .where(eq(aiConnections.id, connectionId))
     .run();
@@ -435,6 +436,7 @@ export function disconnect(db: AiWriter, connectionId: string) {
       availability: null,
       nextCheckAtMs: null,
       trialCall: null,
+      signIn: null,
     })
     .where(eq(aiConnections.id, connectionId))
     .run();

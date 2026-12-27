@@ -309,6 +309,6 @@ The app and its tests may be broken between stages. No stage keeps an old settin
 - [x] **Stage 4: Settings**
   - The connection, model and configuration APIs in full; the existing Settings pages on them; typed model names; the approved wording.
   - **Result**: Every visible string matches the wording table or existing copy. Grouping is one row that sets all its steps, and Attention is one row. A failed refresh keeps the earlier list. Mac and browser tests cover the new controls.
-- [ ] **Stage 5: Finish**
+- [x] **Stage 5: Finish**
   - Remove what is left of the old names and routes, update `context-agent/wiki/ai.md`, `code-map.md` and the `claude-team-*` decision records, and run the full checks.
   - **Result**: A scan finds no active `claude-team` identifiers, singleton state or unused old routes. `pnpm verify` passes for every group that can run, and the full integration set passes.

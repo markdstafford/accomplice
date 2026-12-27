@@ -258,9 +258,9 @@ split without a link; a related link needs its own verified support.
 An over-budget scan starts at the first unchecked message, with a pinned
 reviewed overlap anchor and up to two context-only messages. It keeps omitted
 messages with the original outcome. An unsupported partial partition does
-not consume progress or redispatch the same input. An answered window or cut
-recheck that comes back with the same revision reuses its answer. Changed evidence can wake
-that pending window. Each result fences only the captured read set, so a
+not consume progress or redispatch the same input. A cut recheck that comes
+back with the same revision reuses its answer. So does a window, but only the last answered
+window is remembered. Changed evidence can wake that pending window. Each result fences only the captured read set, so a
 tail append stays unchecked without invalidating work already in flight.
 
 A unit that has no serving vector holds its own `pending_vectors` similarity

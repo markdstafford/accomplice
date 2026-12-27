@@ -149,7 +149,7 @@ export function Usage({
                             !!row.subscription.missingEstimate &&
                             ` (${row.subscription.missingEstimate} unknown)`}
                         </p>
-                        <p>Actual Team debit: Unknown</p>
+                        <p>Actual subscription charge: Unknown</p>
                       </>
                     ) : (
                       '—'

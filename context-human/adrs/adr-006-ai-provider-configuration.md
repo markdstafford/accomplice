@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-26
+last_updated: 2026-12-27
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -64,10 +64,8 @@ AI use is configured as data in the service, in four linked records:
   mid-rebuild is embedded into both. If the user switches again before the rebuild finishes (from B to
   C while A is serving), A keeps serving, C becomes the space being built, and late results for B are
   discarded and never count toward C's coverage.
-- **Routing**: a table from each task to a profile. Every task must route to a profile of the right
-  kind (language or embedding). The user picks one model for every language task, and can pick a
-  different one for a group of tasks, such as summaries and outcomes. The embedding route points to the
-  local profile (ADR-007).
+- **Routing**: each check uses the model chosen for it, or the main model if none is chosen. The
+  embedding route points to the local profile (ADR-007).
 
 Every provider implements **one interface**, which covers signing in, listing models, limits, and
 recognizing the account. The code that sends, retries, records, and shows model calls uses only that

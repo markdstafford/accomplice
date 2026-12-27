@@ -203,7 +203,7 @@ export function IncompleteChecks({
   )
     return null;
   return (
-    <section aria-label="Incomplete checks">
+    <>
       <SettingsHeading title="Incomplete checks" />
       {checks.isError ? (
         <>
@@ -240,7 +240,9 @@ export function IncompleteChecks({
                           Open conversation
                         </Button>
                       </td>
-                      <td>{checkLabel[item.check]}</td>
+                      <td>
+                        <p>{checkLabel[item.check]}</p>
+                      </td>
                       <td>
                         <CheckStatus row={item} />
                       </td>
@@ -301,6 +303,6 @@ export function IncompleteChecks({
           />
         </Dialog>
       )}
-    </section>
+    </>
   );
 }

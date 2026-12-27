@@ -1735,6 +1735,29 @@ test.each([
         await fits(scenario);
         await audit(page);
       }
+      await openAi(page, scheme, 'incomplete-checks');
+      const table = page.getByRole('table', { name: 'Incomplete checks' });
+      await table.waitFor();
+      const { gaps, lines } = await table.evaluate((node) => ({
+        gaps: [...document.querySelectorAll('.ac-ui-settings-heading')].map(
+          (heading) => getComputedStyle(heading).marginBlockStart,
+        ),
+        lines: [...node.querySelectorAll('tbody tr:first-child td')].map(
+          (cell) => {
+            const text = document.createRange();
+            text.selectNodeContents(
+              document.createTreeWalker(cell, NodeFilter.SHOW_TEXT).nextNode()!,
+            );
+            return text.getBoundingClientRect().top;
+          },
+        ),
+      }));
+      expect(gaps.length).toBeGreaterThan(3);
+      expect(new Set(gaps).size, 'space above each heading').toBe(1);
+      // The columns stack in a narrow window.
+      if (width === 1000)
+        expect(Math.max(...lines) - Math.min(...lines)).toBeLessThan(1);
+
       // The warning opens the editor in its entry.
       await openAi(page, scheme, 'multiple-stops');
       await keyboardClick(button(page, 'Replace key…').first());

@@ -122,9 +122,12 @@
   access rules as the list of incomplete checks. Without the detail nothing is counted. Work with
   neither a saved check nor a conversation, such as grouping while no model is chosen, proves no
   access and is left out. If the count fails, the read succeeds without it.
-- Creating an API connection saves it even when its key is refused or its address doesn't answer.
-  The connect form then disconnects it and keeps what was typed, so a failed try leaves nothing
-  behind. `replace-key` overwrites the old key either way.
+- `AiHttp.mutate` checks a new key before it saves anything. For `replace-key` and a new API connection,
+  a key the provider rejects is refused with `ai_key_rejected`, and one it can't check with
+  `ai_provider_unanswered`. The old key, its status, binding and hint stay as they were, permits already
+  given still send, and the staged slot is collected as unused. A refusal leaves no receipt, so the
+  same request checks the key again. The credential and endpoint edits that first run still uses save
+  what they are given.
 - An `https` address needs a key: without one the connection never becomes active. Only literal
   loopback over `http` works without a key.
 - `recheck` is also Try now. For a paused API provider it asks for the test at once, unless the

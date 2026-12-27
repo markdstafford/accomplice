@@ -21987,7 +21987,9 @@
               "code": {
                 "type": "string",
                 "enum": [
-                  "ai_action_unsupported"
+                  "ai_action_unsupported",
+                  "ai_key_rejected",
+                  "ai_provider_unanswered"
                 ]
               },
               "message": {
@@ -22863,7 +22865,9 @@
               "code": {
                 "type": "string",
                 "enum": [
-                  "ai_action_unsupported"
+                  "ai_action_unsupported",
+                  "ai_key_rejected",
+                  "ai_provider_unanswered"
                 ]
               },
               "message": {

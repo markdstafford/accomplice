@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import type { Edit } from '@accomplice/ai';
+import { snapshot, type Edit } from '@accomplice/ai';
 import {
   aiService,
   haiku,
+  sendBarrier,
   sonnet,
   type AiService,
 } from './ai-service.test-support.js';
@@ -154,6 +155,83 @@ test('a key cannot be replaced from an old copy or on a subscription', async () 
   expect(await s.edit(stale, 'second')).toMatchObject({ status: 409 });
   expect(await names(s, key)).toEqual(['api-model', 'other-model']);
 });
+
+const unauthorized = () => new Response('{}', { status: 401 });
+const down = () => new Response('{}', { status: 503 });
+test.each([
+  ['refuses', unauthorized, 'ai_key_rejected'],
+  ['cannot check', down, 'ai_provider_unanswered'],
+] as const)(
+  'a new key that the provider %s leaves the old one in use',
+  async (_, answer, code) => {
+    const barrier = sendBarrier();
+    const s = (service = aiService({ adapters: barrier.hold }));
+    const id = await provider(s, 'One', 'working-key-with-an-ending-4f2a');
+    await s.configure({
+      main: await s.profile(id, 'api-model'),
+      enabled: true,
+    });
+    const { models } = s.answers;
+    s.jobs.start();
+    barrier.close();
+    s.ask('summary', 'one');
+    await s.turn();
+    await barrier.arrived();
+    const state = () => ({
+      connection: s.connection(id),
+      saved: s.db.read((db) => {
+        const { endpoints, credentials } = snapshot(db);
+        return { endpoints, credentials };
+      }),
+    });
+    const before = state();
+    s.answers.models = (key) =>
+      key === 'Bearer another-key-with-an-ending-9b1c' ? answer() : models(key);
+    const edit = replace(s, id);
+    const again = () =>
+      s.edit(edit, 'another-key-with-an-ending-9b1c', 'one-request');
+    // Nothing was saved, so asking again checks the key again.
+    for (const reply of [await again(), await again()])
+      expect(reply).toMatchObject({ status: 422, body: { error: { code } } });
+    expect(state()).toEqual(before);
+    expect(s.writer.metadata.garbage('slot', '')).not.toBeNull();
+
+    // What was already allowed to leave still does, and so does the next one.
+    barrier.open();
+    await s.turn();
+    s.ask('summary', 'two');
+    await s.turn();
+    expect(s.published).toEqual(['one', 'two']);
+    expect(s.sentWith).toEqual(
+      Array(2).fill('Bearer working-key-with-an-ending-4f2a'),
+    );
+
+    // The same request works once the provider takes the key.
+    s.answers.models = models;
+    expect(await again()).toMatchObject({ status: 200 });
+    expect(await again()).toMatchObject({ status: 200 });
+    expect(s.connection(id)).toMatchObject({
+      version: before.connection.version + 1,
+      keyEnding: '9b1c',
+    });
+    s.ask('summary', 'three');
+    await s.turn();
+    expect(s.sentWith.at(-1)).toBe('Bearer another-key-with-an-ending-9b1c');
+  },
+);
+
+test.each([
+  [unauthorized, 'ai_key_rejected'],
+  [down, 'ai_provider_unanswered'],
+] as const)(
+  'an API provider that was never verified is not saved',
+  async (answer, code) => {
+    const s = (service = aiService());
+    s.answers.models = answer;
+    await expect(provider(s, 'One', 'first')).rejects.toThrow(code);
+    expect(s.writer.read({ kind: 'connections' }).body).toEqual({ items: [] });
+  },
+);
 
 test('typed names are refused where the provider lists its models', async () => {
   const s = (service = aiService());

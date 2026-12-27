@@ -400,6 +400,16 @@ export class AiHttp {
           return checkProvider(check, key, this.fetchPort);
         }),
       );
+      // A key that was not accepted is never saved, so it cannot take the
+      // place of one that works. The staged slot is collected as unused.
+      if (edit.kind === 'replace-key' || edit.kind === 'api')
+        for (const { connection } of results)
+          if (connection.status === 'invalid')
+            return errorReply(
+              connection.auth === 'rejected'
+                ? 'ai_key_rejected'
+                : 'ai_provider_unanswered',
+            );
       const { session } = prepared;
       const observed =
         session &&

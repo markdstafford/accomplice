@@ -72,7 +72,11 @@ export function useProviders({
   const note = (id: string, failure?: string) =>
     setFailures((last) => ({ ...last, [id]: failure }));
   /** The updated connection, or nothing when it could not be changed. */
-  async function run(connection: Connection, action: ConnectionAction) {
+  async function run(
+    connection: Connection,
+    action: ConnectionAction,
+    who?: string,
+  ) {
     const { id } = connection;
     setBusy((last) => [...last, id]);
     note(id);
@@ -81,7 +85,7 @@ export function useProviders({
       await refresh();
       return changed;
     } catch (error) {
-      note(id, failureText(error));
+      note(id, failureText(error, who ? { who } : {}));
       await refresh();
       return isConflict(error) ? ('conflict' as const) : undefined;
     } finally {
@@ -98,7 +102,10 @@ export function useProviders({
       ].find((node) => node.dataset.provider === id),
     );
   function edit(next?: Editing) {
-    if (next) setCompany(undefined);
+    if (next) {
+      setCompany(undefined);
+      note(next.id);
+    }
     setEditing(next);
     if (next && next.id === editing?.id && next.what === editing.what)
       focusEditor();
@@ -388,7 +395,6 @@ function Entry({
   const { editing, editor, edit, run, note } = providers;
   const what = editing?.id === id ? editing.what : undefined;
   const busy = providers.busy.includes(id);
-  const [refusedKey, setRefusedKey] = useState<string>();
   const [asking, setAsking] = useState<{ stamp: string; changed: boolean }>();
   const stop = providerStop(connection, names, now);
   const subscription = isSubscription(connection);
@@ -406,20 +412,12 @@ function Entry({
   const stamp = version + ':' + configurationVersion;
   function close() {
     edit(undefined);
-    setRefusedKey(undefined);
+    note(id);
     providers.focusEntry(id);
   }
   const open = (next: Editing['what']) => edit({ id, what: next });
-  async function saveKey(secret: string) {
-    setRefusedKey(undefined);
-    const changed = await run(connection, { action: 'replace-key', secret });
-    if (!changed || changed === 'conflict') return;
-    if (changed.reason === 'key-rejected')
-      setRefusedKey(`${short} didn't accept this key.`);
-    else close();
-  }
   async function save(action: ConnectionAction) {
-    const changed = await run(connection, action);
+    const changed = await run(connection, action, short);
     if (changed && changed !== 'conflict') close();
   }
   async function disconnect() {
@@ -524,7 +522,9 @@ function Entry({
         </>
       )}
       {result && <p role="status">{result}</p>}
-      {providers.failures[id] && <p role="status">{providers.failures[id]}</p>}
+      {what !== 'key' && providers.failures[id] && (
+        <p role="status">{providers.failures[id]}</p>
+      )}
       {what && (
         <Inline key={what} editor={editor}>
           {what === 'models' ? (
@@ -539,8 +539,8 @@ function Entry({
           ) : what === 'key' ? (
             <NewKey
               busy={busy}
-              error={refusedKey}
-              save={(secret) => void saveKey(secret)}
+              error={providers.failures[id]}
+              save={(secret) => void save({ action: 'replace-key', secret })}
               cancel={close}
             />
           ) : (

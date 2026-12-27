@@ -10,6 +10,7 @@ import {
   createAiFixture,
   rejectedKey,
   silentAddress,
+  silentKey,
   type AiScenario,
 } from '../settings/ai.test-support.js';
 import { AiSettings } from './settings.js';
@@ -490,6 +491,32 @@ test('a refused key keeps the form and leaves no provider behind', async () => {
     'Pay as you go · Key ending 91c0',
   );
   expect(button('Connect a provider…')).toBeDefined();
+});
+
+test('a new key that is not accepted leaves the provider as it was', async () => {
+  const { ai } = await open('catalog-paged');
+  const name = 'OpenRouter API key';
+  const before = structuredClone(ai.connections);
+  await pick('Actions for ' + name, 'Replace key…');
+  const input = () => entry(name).querySelector('input')!;
+  for (const [key, message] of [
+    [rejectedKey, "OpenRouter didn't accept this key."],
+    [
+      silentKey,
+      "OpenRouter isn't answering. Check your connection, then try again.",
+    ],
+  ] as const) {
+    await fill(input(), key);
+    await submit('Replace key');
+    expect(entry(name).textContent.split(message)).toHaveLength(2);
+    expect(entry(name).textContent).toContain('Key ending 91c0');
+    expect(ai.connections).toEqual(before);
+    expect(warnings()).toEqual([]);
+  }
+  await fill(input(), 'invented-key-5b1d');
+  await submit('Replace key');
+  expect(entry(name).textContent).toContain('Key ending 5b1d');
+  expect(entry(name).querySelector('input')).toBeNull();
 });
 
 test('another address keeps its rules, and asks for models it cannot list', async () => {

@@ -134,8 +134,17 @@ export const isConflict = (error: unknown) =>
 export const settingsChanged =
   'Settings changed. Review the current values before trying again.';
 export const couldNotSave = 'Could not save. Try again.';
-export function failureText(error: unknown) {
+export const isKeyRejected = (error: unknown) =>
+  error instanceof ApiError && error.code === 'ai_key_rejected';
+export function failureText(
+  error: unknown,
+  /** Whose key it was, and what to look at when they don't answer. */
+  { who = 'This provider', where = 'your connection' } = {},
+) {
   if (isConflict(error)) return settingsChanged;
+  if (isKeyRejected(error)) return `${who} didn't accept this key.`;
+  if (error instanceof ApiError && error.code === 'ai_provider_unanswered')
+    return `${who} isn't answering. Check ${where}, then try again.`;
   if (error instanceof ApiError && error.code === 'ai_account_connected')
     return 'This account is already connected.';
   return error instanceof TransportError || error instanceof InvalidReplyError

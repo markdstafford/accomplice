@@ -54,6 +54,8 @@ const many = ['aster', 'birch', 'cobalt', 'delta', 'ember', 'flint'].flatMap(
 );
 /** Keys and addresses that this service treats specially. */
 export const rejectedKey = 'rejected';
+/** The provider does not answer when it is asked about this one. */
+export const silentKey = 'unanswered';
 export const silentAddress = 'https://silent.example.com';
 const ownerActs = new Set<Connection['reason']>([
   'sign-in-required',
@@ -495,9 +497,8 @@ export function createAiFixture(
           connection.reason = null;
         break;
       case 'replace-key': {
-        const refused = body.secret === rejectedKey;
         connection.state = 'active';
-        connection.reason = refused ? 'key-rejected' : null;
+        connection.reason = null;
         connection.keyEnding = body.secret.slice(-4);
         break;
       }
@@ -577,9 +578,6 @@ export function createAiFixture(
       connection.capabilities.listsModels = false;
       models.set(connection.id, []);
     }
-    if (secret === rejectedKey) connection.reason = 'key-rejected';
-    else if (baseAddress === silentAddress)
-      connection.reason = 'connection-unchecked';
     return connection;
   }
 
@@ -742,14 +740,24 @@ export function createAiFixture(
       const base = '/v1/ai';
       if (!url.pathname.startsWith(base + '/')) return;
       const method = init?.method ?? 'GET';
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+        : undefined;
+      const failure = (code: string, status: number) =>
+        Response.json({ error: { code, message: 'Invented' } }, { status });
+      // Nothing is saved unless the provider accepts the key.
+      if (url.pathname.startsWith(base + '/connections')) {
+        if (body?.secret === rejectedKey)
+          return failure('ai_key_rejected', 422);
+        if (body?.secret === silentKey || body?.baseAddress === silentAddress)
+          return failure('ai_provider_unanswered', 422);
+      }
       const value = await reply(
         method,
         url.pathname.slice(base.length),
         url.searchParams,
-        (init?.body ? JSON.parse(String(init.body)) : undefined) as never,
+        body as never,
       );
-      const failure = (code: string, status: number) =>
-        Response.json({ error: { code, message: 'Invented' } }, { status });
       if (value === undefined) return failure('ai_edit_conflict', 409);
       if (value === null) return failure('internal_error', 500);
       const created =

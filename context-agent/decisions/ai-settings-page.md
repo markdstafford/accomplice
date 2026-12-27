@@ -13,8 +13,9 @@ warning and count from the contract and keeps only drafts.
   of them. Steps that already differ (set by something else) show as "Different models".
 - A choice reuses a profile with the same model, connection and no settings before it makes one. A
   profile made for a save that failed is used again on retry.
-- A new API connection that comes back refused or unanswered is disconnected again. The service
-  saves it before it checks, and an entry that never worked is no use to anyone.
+- A key is saved only once its provider accepts it, both for a new connection and for a replacement.
+  The service already has the answer before it saves, so it refuses instead, and a working key is
+  never lost to a mistyped one.
 - A choice the page made of the main model's own profile is still a choice. It stays when the main
   model changes.
 
@@ -22,4 +23,6 @@ warning and count from the contract and keeps only drafts.
 when first run is rebuilt from this page's pieces.
 
 **Rejected:**
-- A dry-run check before saving a connection: a new endpoint for something one more call undoes.
+- Save a refused key and mark it: the old key is gone, and every check that used it stops.
+- Create a connection and disconnect it when its key is refused: more code, and an entry that never
+  worked is no use to anyone.

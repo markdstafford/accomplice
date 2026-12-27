@@ -12,7 +12,7 @@ import {
 } from '@accomplice/ui';
 import { useRef, useState, type FormEvent } from 'react';
 import type { Connection } from './labels.js';
-import { changeConnection, failureText } from './use-ai.js';
+import { changeConnection, failureText, isKeyRejected } from './use-ai.js';
 
 type NewConnection = Extract<
   RouteInput<'createAiConnection', 'body'>,
@@ -102,6 +102,7 @@ export function ConnectForm({
   const cancelled = useRef(false);
   const signIn = way === 'Subscription';
   const other = company === 'Another address';
+  const who = other ? name.trim() : company;
   const http = other && /^http:\/\//i.test(address.trim());
   const waiting = candidate?.signIn?.state === 'waiting';
   const blocked = busy || waiting;
@@ -124,7 +125,6 @@ export function ConnectForm({
       stay();
       await changeConnection(client, candidate, { action: 'disconnect' });
     }
-    const who = other ? name.trim() : company;
     const created = await client.createAiConnection({
       body: {
         kind: 'api',
@@ -135,23 +135,10 @@ export function ConnectForm({
           : { secret }),
       },
     });
-    const { reason } = created;
-    const failed =
-      reason === 'key-rejected' || reason === 'connection-unchecked';
-    if (failed || cancelled.current) {
-      // The service saves it either way. One that never worked is no use.
+    if (cancelled.current)
       await changeConnection(client, created, { action: 'disconnect' });
-      if (reason === 'key-rejected')
-        setRefused({ key: `${who} didn't accept this key.` });
-      else if (failed)
-        setRefused({
-          form: `${who} isn't answering. Check ${other ? 'the address' : 'your connection'}, then try again.`,
-        });
-      await refresh();
-      return;
-    }
     await refresh();
-    done(created);
+    if (!cancelled.current) done(created);
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -162,12 +149,14 @@ export function ConnectForm({
     try {
       await (signIn ? startSignIn() : connect(String(secret ?? '')));
     } catch (error) {
-      setRefused({
-        form:
-          other && error instanceof ApiError && error.status < 409
-            ? 'Enter a full address that starts with https://.'
-            : failureText(error),
-      });
+      const text =
+        other && error instanceof ApiError && error.status < 409
+          ? 'Enter a full address that starts with https://.'
+          : failureText(error, {
+              who,
+              ...(other && { where: 'the address' }),
+            });
+      setRefused({ [isKeyRejected(error) ? 'key' : 'form']: text });
       await refresh();
     } finally {
       setBusy(false);

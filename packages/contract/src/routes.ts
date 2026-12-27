@@ -84,6 +84,8 @@ export const errors = {
   ai_edit_conflict: [409, 'AI configuration changed; reload and try again'],
   ai_account_connected: [409, 'This account is already connected.'],
   ai_action_unsupported: [422, 'This provider does not support that action'],
+  ai_key_rejected: [422, 'The provider did not accept this key'],
+  ai_provider_unanswered: [422, 'The provider is not answering'],
   payload_too_large: [413, 'Payload too large'],
   unknown_namespace: [404, 'Unknown configuration namespace'],
   storage_unavailable: [503, 'Storage unavailable'],
@@ -161,6 +163,12 @@ const aiEditErrors = [
   'ai_edit_conflict',
   'ai_account_connected',
   'ai_action_unsupported',
+] as const;
+/** Nothing is saved unless the provider accepts the key. */
+const aiKeyErrors = [
+  ...aiEditErrors,
+  'ai_key_rejected',
+  'ai_provider_unanswered',
 ] as const;
 
 const noContent = { schema: z.undefined(), mediaType: '' };
@@ -392,7 +400,7 @@ export const routes = {
     path: '/v1/ai/connections',
     action: 'receipt',
     body: ai.createConnectionBody,
-    errors: aiEditErrors,
+    errors: aiKeyErrors,
     responses: { 201: json(ai.aiConnection) },
   }),
   changeAiConnection: endpoint({
@@ -402,7 +410,7 @@ export const routes = {
     action: 'receipt',
     params: ai.aiIdParams,
     body: ai.connectionActionBody,
-    errors: aiEditErrors,
+    errors: aiKeyErrors,
     // 202 when something still has to happen. Poll the list to follow it.
     responses: { 200: json(ai.aiConnection), 202: json(ai.aiConnection) },
   }),

@@ -911,7 +911,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   process. `ai-fixture.ts` is test-only composition.
 - `ai-service.test-support.ts` (`aiService()`) runs the queue, HTTP edits, adapters and writer in one
   process with a fake clock. Use it for anything about connections: `ai-connections.test.ts` covers
-  several at once and permits, `ai-account-health.test.ts` one account's health and recovery.
+  several at once and permits, `ai-account-health.test.ts` one account's health and recovery,
+  `ai-upgrade.test.ts` the work that waited in the release before.
   `ai-process.int.test.ts` uses it to check shared pauses and probe backoff at
   1,000 parked keys and streak recovery after five distinct bare 400s. The
   private fixture clock changes scheduling, not usage timestamps or Slack access.

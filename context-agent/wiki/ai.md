@@ -241,3 +241,6 @@ Nothing sends with these. They read old data, and new code must not add to them.
 - `historicalIdentity` in `packages/ai/src/routing.ts`: lets an old result count for the same model.
 - Migration 0049 and its test: move old bindings and calls to the disconnected connection
   `claude-team-history`, and rewrite the saved reasons `team-permission` and `team-review`.
+  It also returns every parked language job to `pending` unless a saved retry will wake it.
+  `ai-upgrade.test.ts` parks one job on each wait the earlier release could save and expects an answer
+  to all of them. Search jobs keep their waits, which end with their own model.

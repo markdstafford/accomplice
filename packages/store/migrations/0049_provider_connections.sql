@@ -202,23 +202,26 @@ WITH unresolved AS (
 UPDATE ai_input_budgets SET reservations = max(0, reservations - released.sends)
 FROM released WHERE ai_input_budgets.id = released.basis;
 --> statement-breakpoint
--- Work that waited for old setup or for a review looks again at its current input.
--- It then waits for its own step, so nothing is sent from a saved request.
+-- Work that waited for old setup, for a review, for an endpoint to recover or for a
+-- new model looks again at its current input. It then waits for its own step, so
+-- nothing is sent from a saved request. A saved retry keeps its place and its time.
 UPDATE jobs SET state = 'pending', blocked_reason = NULL
 WHERE state = 'blocked' AND (
   (blocked_reason LIKE 'needs-setup:route:%' AND blocked_reason <> 'needs-setup:route:embedding')
   OR blocked_reason LIKE 'ai-subscription-hold:%'
-  OR blocked_reason IN (
-    SELECT 'ai-failed-input:' || b.logical_key FROM ai_subscription_calls c
-    JOIN ai_input_budgets b ON b.id = c.basis
-    WHERE c.status IN ('possible', 'held')
-      AND NOT EXISTS (SELECT 1 FROM ai_check_retry r WHERE r.logical_key = b.logical_key)
-  )
+  OR (type <> 'embed' AND (
+    blocked_reason LIKE 'ai-endpoint-paused:%'
+    OR (blocked_reason LIKE 'ai-failed-input:%' AND NOT EXISTS (
+      SELECT 1 FROM ai_check_retry r WHERE r.state <> 'inline'
+        AND 'ai-failed-input:' || r.logical_key = jobs.blocked_reason
+    ))
+  ))
 ) AND NOT EXISTS (
   SELECT 1 FROM jobs other WHERE other.key = jobs.key AND other.state = 'pending'
 );
 --> statement-breakpoint
 DELETE FROM job_wakes WHERE reason LIKE 'ai-subscription-hold:%'
+  OR reason LIKE 'ai-endpoint-paused:%'
   OR (reason LIKE 'needs-setup:route:%' AND reason <> 'needs-setup:route:embedding');
 --> statement-breakpoint
 UPDATE ai_subscription_calls SET status = 'settled',

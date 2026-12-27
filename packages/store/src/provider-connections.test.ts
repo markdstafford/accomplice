@@ -53,10 +53,11 @@ const job = (
   state: 'blocked' | 'running' | 'dead',
   reason: string | null,
   payload = '{}',
+  type = 'fixture',
 ) => sql`INSERT INTO jobs (id,type,key,payload,state,priority_class,base_priority,
     run_after,first_triggered_at,max_wait_until,last_trigger_seq,not_before,created_at,
     updated_at,execution_mode,blocked_reason,current_attempt_id,lease_expires_at)
-  VALUES (${id}, 'fixture', ${'key:' + id}, ${payload}, ${state}, 'normal', 0,
+  VALUES (${id}, ${type}, ${'key:' + id}, ${payload}, ${state}, 'normal', 0,
     0, 0, 0, 1, 0, 0, 0, 'handler', ${reason},
     ${state === 'running' ? 'attempt' : null}, ${state === 'running' ? 9e12 : null})`;
 const budget = (id: string) => sql`INSERT INTO ai_input_budgets
@@ -126,6 +127,14 @@ test('an earlier installation opens with AI off, no models, and its history and 
       'ai-failed-input:logical:cut',
       '{"kind":"split","cut":3}',
     ),
+    job(9, 'blocked', 'ai-endpoint-paused:anthropic-default'),
+    job(10, 'blocked', 'ai-failed-input:logical:done'),
+    job(11, 'blocked', 'ai-failed-input:logical:without-a-budget'),
+    // Search follows its own model, and none of this touches it.
+    job(12, 'blocked', 'ai-endpoint-paused:anthropic-default', '{}', 'embed'),
+    job(13, 'blocked', 'ai-failed-input:logical:search', '{}', 'embed'),
+    sql`INSERT INTO job_wakes (reason,seq,ready_at)
+      VALUES ('ai-endpoint-paused:anthropic-default',1,0), ('ai-failed-input:logical:done',2,0)`,
     retry('sending', 3, { state: 'sending', phase: 3 }),
     retry('permission', 4, {
       state: 'waiting',
@@ -298,6 +307,24 @@ test('an earlier installation opens with AI off, no models, and its history and 
       reason: 'ai-failed-input:logical:cut',
       lease: null,
     },
+    { id: 9, state: 'pending', reason: null, lease: null },
+    { id: 10, state: 'pending', reason: null, lease: null },
+    { id: 11, state: 'pending', reason: null, lease: null },
+    {
+      id: 12,
+      state: 'blocked',
+      reason: 'ai-endpoint-paused:anthropic-default',
+      lease: null,
+    },
+    {
+      id: 13,
+      state: 'blocked',
+      reason: 'ai-failed-input:logical:search',
+      lease: null,
+    },
+  ]);
+  expect(all(sql`SELECT reason FROM job_wakes`)).toEqual([
+    { reason: 'ai-failed-input:logical:done' },
   ]);
   expect(all(sql`SELECT job_id FROM ai_job_resolutions`)).toEqual([
     { job_id: 6 },

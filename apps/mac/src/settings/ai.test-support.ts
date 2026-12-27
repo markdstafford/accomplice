@@ -595,19 +595,17 @@ export function createAiFixture(
             items: connections.map((c) =>
               described(c, query.get('detail') === 'settings'),
             ),
+            ...(query.get('detail') === 'settings' &&
+              waiting.conversations !== undefined && {
+                waitingConversations: waiting.conversations,
+              }),
           };
         case 'endpoints':
           return { items: endpoints };
         case 'credentials':
           return { items: credentials };
         case 'configuration':
-          return {
-            ...configuration(),
-            ...(query.get('detail') === 'settings' &&
-              waiting.conversations !== undefined && {
-                waitingConversations: waiting.conversations,
-              }),
-          };
+          return configuration();
         case 'readiness':
           return {
             items: [

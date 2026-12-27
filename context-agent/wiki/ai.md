@@ -117,11 +117,14 @@
   `connectionStop` in `configuration.ts` picks the reason. A stop that needs the owner comes before
   a storage write or an outage. `connection-unchecked` is an address or key that was saved but could
   not be verified; nothing looks at it again until the owner does.
-- `listAiConnections` and `getAiConfiguration` take `detail=settings` for `waitingChecks` and
-  `waitingConversations`. `countWaiting` in `ai-incomplete-checks.ts` counts them with the same
+- `listAiConnections` takes `detail=settings` for `waitingChecks` on each connection and
+  `waitingConversations` beside them, both from one count. `countWaiting` in `ai-incomplete-checks.ts` counts them with the same
   access rules as the list of incomplete checks. Without the detail nothing is counted. Work with
   neither a saved check nor a conversation, such as grouping while no model is chosen, proves no
   access and is left out. If the count fails, the read succeeds without it.
+  The count holds the publication permit, so it has to stay quick: about 30 ms for 6,000 waiting
+  checks over 5,000 conversations and 30,000 messages. Its `CROSS JOIN` fixes the join order. Without
+  it SQLite took 930 ms.
 - `AiHttp.mutate` checks a new key before it saves anything. For `replace-key` and a new API connection,
   a key the provider rejects is refused with `ai_key_rejected`, and one it can't check with
   `ai_provider_unanswered`. The old key, its status, binding and hint stay as they were, permits already

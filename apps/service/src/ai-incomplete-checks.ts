@@ -153,8 +153,10 @@ export function countWaiting(db: ReadDatabase) {
         ELSE c.address IS NOT NULL AND ${visibleConversation(sql`r.source`)} END
     UNION ALL
     SELECT j.key, 0, substr(j.blocked_reason, ${blockedCheckPrefix.length + 1}), c.address
+    -- CROSS keeps the few blocked jobs outside. The other way round, SQLite
+    -- reads all of them again for every conversation.
     FROM jobs j
-    JOIN conversation_projected_rows c ON c.viewer = ${binding.viewer}
+    CROSS JOIN conversation_projected_rows c ON c.viewer = ${binding.viewer}
       AND c.address = json_extract(j.payload, '$.address')
     WHERE j.state = 'blocked' AND j.blocked_reason IN (
         SELECT value FROM json_each(${JSON.stringify(recipes.map(blockedCheck))}))

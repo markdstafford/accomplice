@@ -297,15 +297,13 @@ export const aiReadiness = z.union([
   }),
 ]);
 /** Settings also asks how much work is waiting. Other readers don't. */
-export const aiSettingsQuery = z.strictObject({
+export const aiConnectionsQuery = z.strictObject({
   detail: z.literal('settings').optional(),
 });
 export const aiConfiguration = z.strictObject({
   version,
   enabled: z.boolean(),
   mainProfileId: id.nullable(),
-  /** Only for `detail=settings`. Missing when it could not be counted. */
-  waitingConversations: time.optional(),
   checks: z.array(
     readiness.extend({
       ...aiCheckStep.shape,
@@ -406,6 +404,10 @@ export const aiConnection = z.strictObject({
       reason: connectionReason.nullable(),
     })
     .nullable(),
+});
+export const aiConnections = aiItems(aiConnection).extend({
+  /** Only for `detail=settings`. Missing when it could not be counted. */
+  waitingConversations: time.optional(),
 });
 export const createConnectionBody = z.discriminatedUnion('kind', [
   z.strictObject({

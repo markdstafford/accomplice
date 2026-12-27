@@ -209,7 +209,7 @@ function Page({
   children: ReactNode;
 }) {
   const { configuration, connections, profiles, endpoints } = data;
-  const { enabled, checks, waitingConversations: waiting } = configuration;
+  const { enabled, checks } = configuration;
   const providers = useProviders({ client, connections, refresh });
   const choices = useChoices(client, data, refresh);
   const { saving, notes, messages } = choices;
@@ -337,7 +337,7 @@ function Page({
       {connected && (
         <p role="status">
           {enabled
-            ? 'AI is on.' + waitingConversations(waiting)
+            ? 'AI is on.' + waitingConversations(data.waitingConversations)
             : 'AI is off. Nothing is sent to your providers.'}
         </p>
       )}

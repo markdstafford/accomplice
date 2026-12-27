@@ -303,9 +303,9 @@ export class AiHttp {
     }
     return this.db.aiRead(query);
   }
-  /** The same read for Settings, with how much work is waiting. */
-  async readForSettings(kind: 'configuration' | 'connections') {
-    const reply = await this.read({ kind });
+  /** The connections for Settings, with how much work is waiting. */
+  async connectionsForSettings() {
+    const reply = await this.read({ kind: 'connections' });
     if (reply.status !== 200) return reply;
     const count = () => this.reader.readCommitted(countWaiting);
     let waiting: ReturnType<typeof countWaiting>;
@@ -315,14 +315,6 @@ export class AiHttp {
       // The page says less without the counts, but it still works.
       return reply;
     }
-    if (kind === 'configuration')
-      return {
-        ...reply,
-        body: {
-          ...(reply.body as object),
-          waitingConversations: waiting.conversations,
-        },
-      };
     const { items } = reply.body as { items: { id: string }[] };
     return {
       ...reply,
@@ -331,6 +323,7 @@ export class AiHttp {
           ...item,
           waitingChecks: waiting.checks.get(item.id) ?? 0,
         })),
+        waitingConversations: waiting.conversations,
       },
     };
   }
@@ -512,10 +505,7 @@ export function aiHandlers(
     );
   }
   return {
-    getAiConfiguration: ({ query }: Input<'getAiConfiguration'>) =>
-      query.detail
-        ? get().readForSettings('configuration')
-        : get().read({ kind: 'configuration' }),
+    getAiConfiguration: () => get().read({ kind: 'configuration' }),
     updateAiConfiguration: (input: Input<'updateAiConfiguration'>) => {
       const { expectedVersion, mainProfileId, enabled, checks } = input.body;
       return mutate('updateAiConfiguration', input, {
@@ -532,7 +522,7 @@ export function aiHandlers(
     },
     listAiConnections: ({ query }: Input<'listAiConnections'>) =>
       query.detail
-        ? get().readForSettings('connections')
+        ? get().connectionsForSettings()
         : get().read({ kind: 'connections' }),
     changeAiConnection: (input: Input<'changeAiConnection'>) =>
       mutate(

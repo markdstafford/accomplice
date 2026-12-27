@@ -3244,17 +3244,7 @@
     "/v1/ai/configuration": {
       "get": {
         "operationId": "getAiConfiguration",
-        "parameters": [
-          {
-            "name": "detail",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "const": "settings"
-            }
-          }
-        ],
+        "parameters": [],
         "responses": {
           "200": {
             "description": "Operation reply",
@@ -21320,6 +21310,11 @@
               ],
               "additionalProperties": false
             }
+          },
+          "waitingConversations": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -23327,11 +23322,6 @@
               }
             ]
           },
-          "waitingConversations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
           "checks": {
             "type": "array",
             "items": {
@@ -23708,11 +23698,6 @@
                 "type": "null"
               }
             ]
-          },
-          "waitingConversations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "checks": {
             "type": "array",

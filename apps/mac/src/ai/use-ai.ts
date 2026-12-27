@@ -12,16 +12,16 @@ import type { Connection } from './labels.js';
 import type { Catalog } from './providers.js';
 
 async function readSettings(client: RestClient, signal: AbortSignal) {
-  const query = { detail: 'settings' } as const;
   const [configuration, connections, profiles, endpoints] = await Promise.all([
-    client.getAiConfiguration({ query, signal }),
-    client.listAiConnections({ query, signal }),
+    client.getAiConfiguration({ signal }),
+    client.listAiConnections({ query: { detail: 'settings' }, signal }),
     client.listAiProfiles({ signal }),
     client.listAiEndpoints({ signal }),
   ]);
   return {
     configuration,
     connections: connections.items,
+    waitingConversations: connections.waitingConversations,
     profiles: profiles.items,
     endpoints: endpoints.items,
   };

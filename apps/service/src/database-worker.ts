@@ -239,7 +239,10 @@ async function start({
     db.changeLog.subscribe(() => send({ type: 'head' }));
     const metadata = new SecretMetadata(db, memorySecretBoot);
     registerSourceChanges(db);
-    const aiFixture = jobFixture === 'seed-ai' || jobFixture === 'resume-ai';
+    const aiFixture =
+      jobFixture === 'seed-ai' ||
+      jobFixture === 'seed-ai-steps' ||
+      jobFixture === 'resume-ai';
     const fixtureClock =
       composition === 'development' &&
       ((enableFixtureClock && (conversationFixture || aiFixture)) ||
@@ -1143,9 +1146,12 @@ async function start({
       (await import('./ai-fixture.js')).registerAiFixture(
         jobs,
         calls,
-        jobFixture === 'seed-ai'
-          ? ((composition === 'development' ? aiFixtureCount : undefined) ?? 1)
-          : 0,
+        jobFixture === 'seed-ai-steps'
+          ? 'every-step'
+          : jobFixture === 'seed-ai'
+            ? ((composition === 'development' ? aiFixtureCount : undefined) ??
+              1)
+            : 0,
       );
     if (
       composition === 'development' &&

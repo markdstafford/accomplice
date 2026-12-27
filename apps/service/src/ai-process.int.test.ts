@@ -13,15 +13,20 @@ import {
   recheck,
   seedSource as seedDatabase,
   setUpSummary,
+  signIn,
 } from './claude-service.test-support.js';
 import { configureAi, connectProvider } from './ai-setup.test-support.js';
 import type { ConversationFixture } from './database-protocol.js';
 import { waitFor } from './wait-for.test-support.js';
 import { createClient } from '@accomplice/sdk';
-import { aiCheckSteps, aiTasks } from '@accomplice/contract';
+import {
+  aiCheckSteps,
+  aiTasks,
+  type OnboardingStep,
+} from '@accomplice/contract';
 import { ApplicationDatabase } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
-import { tasks, defaultLocal, identityKey } from '@accomplice/ai';
+import { tasks, defaultLocal, identityKey, recipes } from '@accomplice/ai';
 
 const providerKey = 'accomplice-test-key-68ba2ed9';
 const rotatedKey = 'accomplice-rotated-key-1c980532';
@@ -45,7 +50,7 @@ afterEach(async () => {
   rmSync(directory, { recursive: true, force: true });
 });
 async function launch(
-  fixture?: 'seed-ai' | 'resume-ai',
+  fixture?: 'seed-ai' | 'seed-ai-steps' | 'resume-ai',
   guardPublisher = false,
   transfer = false,
   count?: number,
@@ -1485,6 +1490,64 @@ test('a Claude send interrupted by a restart is asked again without using up an 
   );
   await after.stop();
 }, 30_000);
+
+test('after first-run setup, nothing is sent for any step while AI is off', async () => {
+  let server = await launch(undefined, false, false, undefined, true);
+  const { client } = server;
+  const { profile } = await signIn(client);
+  await connect(client, providerKey);
+  const { stronger } = await chooseModels(client, false);
+  await configureAi(client, {
+    mainProfileId: profile.id,
+    enabled: true,
+    checks: [{ check: 'summary', step: 'summary', profileId: stronger.id }],
+  });
+  const step = (step: OnboardingStep, action: 'complete' | 'skip') =>
+    client.actOnboardingStep({ params: { step }, body: { action } });
+  await step('welcome', 'complete');
+  for (const name of ['choose-source', 'manager', 'vips'] as const)
+    await step(name, 'skip');
+  expect(
+    (await client.getOnboarding()).steps.find(({ id }) => id === 'ai-setup'),
+  ).toMatchObject({ status: 'completed' });
+  await step('owned-topics', 'skip');
+  const finished = await client.actOnboardingStep({
+    params: { step: 'owned-topics' },
+    body: { action: 'finish' },
+  });
+  expect(finished.finishedAt).not.toBeNull();
+  await turn(server, false);
+  await server.stop();
+
+  server = await launch('seed-ai-steps', false, false, undefined, true);
+  const waiting = () =>
+    db((db) =>
+      db
+        .prepare(
+          "SELECT state FROM jobs WHERE type = 'fixture.grouping-judge' ORDER BY id",
+        )
+        .pluck()
+        .all(),
+    );
+  await vi.waitFor(() =>
+    expect(waiting()).toEqual(recipes.map(() => 'blocked')),
+  );
+  await server.state({ advance: 24 * 3_600_000 });
+  const quiet = await server.state();
+  expect(quiet.claudeCalls).toEqual([]);
+  expect(quiet.calls.filter(({ model }) => model)).toEqual([]);
+
+  await turn(server, true);
+  await vi.waitFor(() => expect(waiting()).toEqual(recipes.map(() => 'done')), {
+    timeout: 6000,
+  });
+  const sent = await server.state();
+  expect(sent.claudeCalls).toHaveLength(recipes.length - 1);
+  expect(
+    sent.calls.filter(({ model }) => model).map(({ model }) => model),
+  ).toEqual(['claude-sonnet-4-6']);
+  await server.stop();
+}, 20_000);
 
 test.each([
   ['prepare-barrier', 'preparing'],

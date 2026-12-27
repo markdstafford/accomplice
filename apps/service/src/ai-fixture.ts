@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { Jobs, DomainGuards } from '@accomplice/jobs';
 import { z } from 'zod';
+import { recipes, type Recipe } from '@accomplice/ai';
 import type { AiJobs } from './ai-jobs.js';
 
 const type = 'fixture.grouping-judge';
@@ -9,10 +10,22 @@ const guards: DomainGuards = {
   notSuperseded: () => true,
   inputsUnchanged: () => true,
 };
-export function registerAiFixture(jobs: Jobs, ai: AiJobs, count: number) {
+/** Asks `count` questions, or one for each step. */
+export function registerAiFixture(
+  jobs: Jobs,
+  ai: AiJobs,
+  count: number | 'every-step',
+) {
   const keyFor = (id: string) => type + ':' + id;
-  if (!Number.isInteger(count) || count < 0 || count > 1000)
+  if (
+    count !== 'every-step' &&
+    (!Number.isInteger(count) || count < 0 || count > 1000)
+  )
     throw new RangeError('Invalid synthetic AI fixture count');
+  const ids =
+    count === 'every-step'
+      ? recipes
+      : Array.from({ length: count }, (_, i) => (i ? String(i + 1) : 'one'));
   jobs.defineJobType({
     type,
     payload: z.strictObject({ id: z.string() }),
@@ -25,7 +38,7 @@ export function registerAiFixture(jobs: Jobs, ai: AiJobs, count: number) {
     async handler(ctx, payload) {
       const result = await ai.generateStructured(
         ctx,
-        'grouping-pair',
+        count === 'every-step' ? (payload.id as Recipe) : 'grouping-pair',
         'Synthetic fixture: do these two items belong together?',
         z.strictObject({ same: z.boolean() }),
         guards,
@@ -47,14 +60,12 @@ export function registerAiFixture(jobs: Jobs, ai: AiJobs, count: number) {
     tx.db.run(
       sql`CREATE TABLE IF NOT EXISTS fixture_ai_triggers (id TEXT PRIMARY KEY)`,
     );
-    for (let index = 0; index < count; index++) {
-      const id = index === 0 ? 'one' : String(index + 1);
+    for (const id of ids)
       if (
         tx.db.run(
           sql`INSERT INTO fixture_ai_triggers VALUES (${id}) ON CONFLICT DO NOTHING`,
         ).changes
       )
         jobs.enqueue(tx, { type, key: keyFor(id), payload: { id } });
-    }
   });
 }

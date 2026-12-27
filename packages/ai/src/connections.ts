@@ -283,6 +283,12 @@ export function saveTypedModels(
     'typed',
     now,
   );
+  // An edit made from the earlier names must not replace these. A background
+  // refresh is not an edit, so it leaves the version alone.
+  db.update(aiConnections)
+    .set({ version: connection.version + 1 })
+    .where(eq(aiConnections.id, connectionId))
+    .run();
 }
 /** The provider has no model list. Keep the names the owner typed. */
 export function saveUnlisted(

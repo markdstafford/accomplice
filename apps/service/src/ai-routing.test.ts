@@ -384,7 +384,25 @@ test('a provider without a model list uses the names the owner typed', async () 
     ['typed', 'typed'],
   ]);
 
+  // The second of two edits made from one version is refused.
+  const { version } = read((r) => connectionById(r, connection))!;
+  const late = (models: string[]) =>
+    edit({
+      kind: 'typed-models',
+      id: connection,
+      models,
+      expectedVersion: version,
+    });
+  await late(['typed', 'first']);
+  await expect(late(['typed', 'second'])).rejects.toThrow('ai_edit_conflict');
+  expect(
+    read((r) => connectionModels(r, connection)).map(({ modelId }) => modelId),
+  ).toEqual(['first', 'typed']);
+
+  // A refresh keeps the names and does not get in the way of an edit.
+  const saved = read((r) => connectionById(r, connection))!.version;
   await edit({ kind: 'test', id: 'gateway' });
+  expect(read((r) => connectionById(r, connection))!.version).toBe(saved);
   expect(resolve('summary').status).toBe('ready');
   for (const names of [
     Array.from({ length: 101 }, (_, i) => 'model-' + i),

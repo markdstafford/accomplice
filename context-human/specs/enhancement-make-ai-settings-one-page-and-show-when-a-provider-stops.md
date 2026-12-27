@@ -305,6 +305,6 @@ Each story ends in a reviewable state. Keep the existing first-run screen until 
   - [ ] **Task: Remove retired UI and finish verification**
     - **Description**: Remove unused forms, labels, fixtures and tab code after the last caller is gone. Keep service and historical Usage paths in use. Update agent docs.
     - **Acceptance criteria**:
-      - [ ] No temporary screens or retired route, target, endpoint or profile wording appear in new setup, Settings, Similar text, check status or warnings; unchanged Usage works.
+      - [x] No temporary screens or retired route, target, endpoint or profile wording appear in new setup, Settings, Similar text, check status or warnings; unchanged Usage works.
       - [ ] Complete prototype comparisons and report `pnpm verify` results and any unrun groups without adding a CI job or expanding its time budget.
     - **Dependencies**: Task: Reuse setup controls and distinguish To do states.

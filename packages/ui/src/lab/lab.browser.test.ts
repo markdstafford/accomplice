@@ -2531,17 +2531,12 @@ test.each(matrix)(
         .fill('platform');
       await action('Skip').press('Enter');
       await expectFocus(heading('Get started › Set up AI'));
-      expect(await action('Continue').count()).toBe(0);
-      await action('Failed validation example').press('Enter');
-      await setup
-        .getByRole('status')
-        .filter({ hasText: 'Could not validate' })
-        .waitFor();
-      await action('Validate AI').press('Enter');
-      await setup
-        .getByText('All language routes ready', { exact: true })
-        .waitFor();
-      await action('Continue').press('Enter');
+      expect(await action('Turn on AI').count()).toBe(0);
+      await action('Connect a provider…').press('Enter');
+      expect(await action('Turn on AI').isDisabled()).toBe(true);
+      await setup.getByRole('combobox', { name: 'Use for everything' }).click();
+      await page.getByRole('option', { name: 'Swift 2' }).click();
+      await action('Turn on AI').press('Enter');
       await expectFocus(heading('Get started › Manager'));
 
       await step('Topics you own').press('Enter');

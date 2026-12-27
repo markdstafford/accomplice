@@ -130,15 +130,6 @@ function CheckStatus({
   );
 }
 
-export function CatchingUpNotice() {
-  return (
-    <p role="status">
-      The AI provider is available again. Accomplice is catching up on waiting
-      checks.
-    </p>
-  );
-}
-
 export function IncompleteChecks({
   session,
   accessEpoch,

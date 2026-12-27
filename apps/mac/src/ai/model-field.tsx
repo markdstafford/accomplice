@@ -5,13 +5,7 @@ import {
   SettingsField,
   type FieldFeedback,
 } from '@accomplice/ui';
-import { OutputWarning } from './connection-status.js';
-import {
-  reasonLabels,
-  type Connection,
-  type Profile,
-  type Step,
-} from './labels.js';
+import type { Connection, Profile, Step } from './labels.js';
 import {
   modelLabel,
   modelName,
@@ -36,6 +30,20 @@ export const sameChoice = (a: ModelChoice | undefined, b: ModelChoice) =>
   !!a && keyOf(a) === keyOf(b);
 const everything = { value: 'main', label: 'Same as everything else' };
 
+const reasons: Record<NonNullable<Step['reason']>, string> = {
+  'choose-model': 'Choose a model.',
+  unchecked: 'Check the connection before using this model.',
+  'missing-credential': 'Add an API key for this provider.',
+  'credential-unavailable':
+    'Could not check the key in Keychain. Unlock Keychain and try again.',
+  unauthorized: 'The provider rejected the API key or its permissions.',
+  unreachable: 'Could not reach the provider. Check the address and try again.',
+  'model-unavailable': "This model is no longer in the provider's list.",
+  'operation-unsupported': "This model can't run this check.",
+  'invalid-settings': 'The model does not support these settings.',
+  'runtime-unavailable': 'This model is not available in this build.',
+  'model-file-missing': 'The local model needs to be downloaded.',
+};
 /** Why a saved model can't be used, when its provider is not to blame. */
 function problemOf(
   profile: Profile,
@@ -53,15 +61,30 @@ function problemOf(
     // It is on the list, so the provider itself turned it down.
     return listed
       ? `${names.get(connection.id)?.short} rejected ${modelName(model)}. Choose a different model or check the connection.`
-      : "This model is no longer in the provider's list.";
+      : reasons[reason];
   }
-  if (reason === 'unchecked')
-    return 'Check the connection before using this model.';
-  if (reason === 'operation-unsupported')
-    return "This model can't run this check.";
-  if (reason === 'missing-credential')
-    return 'Add an API key for this provider.';
-  return reasonLabels[reason];
+  return reasons[reason];
+}
+
+function OutputWarning({
+  name,
+  warning,
+}: {
+  name: string;
+  warning: NonNullable<Step['outputWarning']>;
+}) {
+  const format = new Intl.NumberFormat('en-US');
+  return (
+    <p>
+      {name}: Output limit {format.format(warning.limit)} is below the{' '}
+      {format.format(warning.needed)} this task needs. Answers may be cut off.
+      {warning.reasoningCounts && ' Reasoning counts against the limit.'}
+      {warning.truncatedCalls > 0 &&
+        ' Truncated calls since these settings were saved: ' +
+          format.format(warning.truncatedCalls) +
+          '.'}
+    </p>
+  );
 }
 
 /** Search every provider's models by model, provider or account. */

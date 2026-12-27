@@ -8,7 +8,6 @@ import {
 
 type Connection = RouteOutput<'listAiConnections'>['items'][number];
 type Endpoint = RouteOutput<'listAiEndpoints'>['items'][number];
-type Credential = RouteOutput<'createAiCredential'>;
 type Profile = RouteOutput<'createAiProfile'>;
 type SignIn = NonNullable<Connection['signIn']>;
 type Step = (typeof aiCheckSteps)[number];
@@ -22,10 +21,7 @@ export const aiScenarios = [
   'failed',
   'already-connected',
   'confirm',
-  'signed-out',
   'review',
-  'unchecked',
-  'stopped',
   'off',
   'no-model',
   'catalog-paged',
@@ -111,15 +107,6 @@ const ownerActs = new Set<Connection['reason']>([
   'review-required',
   'connection-unchecked',
 ]);
-const pauseReasons = {
-  unauthorized: 'key-rejected',
-  quota: 'allowance-reached',
-  'rate-limited': 'rate-limited',
-  'server-error': 'server-error',
-  network: 'not-responding',
-  'provider-rejected': 'provider-rejected',
-  storage: 'storage-unavailable',
-} as const;
 const claude = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6'];
 const keyOf = ({ check, step }: Step | { check: string; step: string }) =>
   check + ':' + step;
@@ -136,7 +123,6 @@ export function createAiFixture(
   const id = (kind: string) => kind + '-' + ++made;
   const connections: Connection[] = [];
   const endpoints: Endpoint[] = [];
-  const credentials: Credential[] = [];
   const profiles: Profile[] = [];
   const models = new Map<string, string[]>();
   const choices = new Map<string, string | null>();
@@ -280,13 +266,6 @@ export function createAiFixture(
     listed: string[],
   ) {
     const credential = id('credential');
-    credentials.push({
-      id: credential,
-      name,
-      version: 1,
-      keyPresent: true,
-      check: { status: 'valid', checkedAt: 1 },
-    });
     const connection = addEndpoint({
       name,
       protocol:
@@ -311,10 +290,7 @@ export function createAiFixture(
     'failed',
     'already-connected',
     'confirm',
-    'signed-out',
     'review',
-    'unchecked',
-    'stopped',
     'off',
   ];
   function several() {
@@ -413,7 +389,6 @@ export function createAiFixture(
     const first = subscription(accounts.first);
     settings.main = choose('Fast', first, claude[0]!);
     settings.enabled = scenario !== 'off';
-    if (scenario === 'signed-out') first.reason = 'sign-in-required';
     if (scenario === 'review') {
       first.reason = 'review-required';
       first.review = { call: 'call-1', ready: true };
@@ -429,13 +404,6 @@ export function createAiFixture(
       subscription().signIn = attempt(scenario);
     else {
       const second = subscription(accounts.second);
-      credentials.push({
-        id: 'invented-provider',
-        name: 'Example provider',
-        version: 1,
-        keyPresent: true,
-        check: { status: 'valid', checkedAt: 1 },
-      });
       const api = addEndpoint(
         {
           name: 'Anthropic API key',
@@ -452,20 +420,6 @@ export function createAiFixture(
       choices.set('new-requests:generation', metered);
       choices.set('answered-requests:reply', metered);
       choices.set('attention:rules', metered);
-      if (scenario === 'stopped')
-        endpoints[0]!.runtime = {
-          state: 'paused',
-          failureClass: 'quota',
-          sinceMs: 1,
-          nextCheckAtMs: 4_000_000_000_000,
-        };
-      if (scenario === 'unchecked')
-        profiles.at(-1)!.check = {
-          status: 'needs-setup',
-          reason: 'unchecked',
-          checkedAt: null,
-          modelVerified: false,
-        };
     }
   }
   function attempt(
@@ -486,10 +440,6 @@ export function createAiFixture(
     const own = choices.get(keyOf({ check, step })) ?? null;
     const profileId = own ?? settings.main;
     const profile = profiles.find((p) => p.id === profileId);
-    const target = profile?.current.target;
-    const connection = connections.find(
-      (c) => target && 'connectionId' in target && c.id === target.connectionId,
-    );
     const status = profile?.check.status ?? 'needs-setup';
     return {
       check,
@@ -498,8 +448,7 @@ export function createAiFixture(
       followsMain: own === null,
       status: status === 'ready' && !settings.enabled ? 'off' : status,
       reason: profile ? profile.check.reason : 'choose-model',
-      runtime:
-        endpoints.find((e) => e.id === connection?.endpointId)?.runtime ?? null,
+      runtime: null,
       outputWarning: null,
     };
   }
@@ -576,18 +525,11 @@ export function createAiFixture(
 
   /** A connection as the service describes it, with what stopped it. */
   function described(connection: Connection, detail: boolean): Connection {
-    const runtime = endpoints.find(
-      ({ id }) => id === connection.endpointId,
-    )?.runtime;
-    const reason =
-      connection.reason ??
-      (runtime ? pauseReasons[runtime.failureClass] : null);
+    const { reason } = connection;
     const stopped = connection.state === 'active' && reason !== null;
     const waits = waiting.checks.get(connection.id);
     return {
       ...connection,
-      reason,
-      nextCheckAtMs: connection.nextCheckAtMs ?? runtime?.nextCheckAtMs ?? null,
       health: stopped
         ? {
             disposition: ownerActs.has(reason) ? 'owner' : 'retrying',
@@ -635,7 +577,7 @@ export function createAiFixture(
     query: URLSearchParams,
     body: never,
   ): Promise<unknown> {
-    const [, name, target, action] = path.split('/');
+    const [, name, target] = path.split('/');
     if (method === 'GET')
       switch (name) {
         case 'connections':
@@ -650,8 +592,6 @@ export function createAiFixture(
           };
         case 'endpoints':
           return { items: endpoints };
-        case 'credentials':
-          return { items: credentials };
         case 'configuration':
           return configuration();
         case 'readiness':
@@ -731,53 +671,6 @@ export function createAiFixture(
         if (connection?.version !== expectedVersion) return undefined;
         return described(act(connection, body), false);
       }
-      case 'credentials': {
-        const { name } = body as RouteInput<'createAiCredential', 'body'>;
-        const credential = credentials.find((c) => c.id === target);
-        if (credential) {
-          credential.version++;
-          return Object.assign(credential, { name });
-        }
-        const added: Credential = {
-          id: id('credential'),
-          name,
-          version: 1,
-          keyPresent: true,
-          check: { status: 'unchecked', checkedAt: null },
-        };
-        credentials.push(added);
-        return added;
-      }
-      case 'endpoints': {
-        const endpoint = endpoints.find((e) => e.id === target);
-        if (action === 'test') {
-          // One release must settle the action, so fail in a way that the
-          // SDK does not retry.
-          if (!(await waitForSave('test-endpoint'))) return null;
-          check(endpoint!);
-          const connection = connections.find(
-            (c) => c.endpointId === endpoint!.id,
-          )!;
-          for (const { current, check } of profiles)
-            if (
-              'connectionId' in current.target &&
-              current.target.connectionId === connection.id
-            )
-              Object.assign(check, { status: 'ready', reason: null });
-          return {
-            endpointId: endpoint!.id,
-            checkedAt: 1,
-            connection: { ...endpoint!.check, auth: 'verified' },
-            profiles: [],
-          };
-        }
-        if (endpoint) {
-          Object.assign(endpoint, omitVersion(body));
-          endpoint.version++;
-          check(endpoint);
-        } else addEndpoint(body);
-        return withoutRuntime(endpoint ?? endpoints.at(-1)!);
-      }
       case 'profiles':
         return saveProfile(omitRevision(body), target);
     }
@@ -831,38 +724,6 @@ export function createAiFixture(
     embedding,
   };
 }
-const omitVersion = ({
-  name,
-  protocol,
-  baseAddress,
-  credentialId,
-  allowInsecureLoopback = false,
-}: RouteInput<'updateAiEndpoint', 'body'>) => ({
-  name,
-  protocol,
-  baseAddress,
-  credentialId,
-  allowInsecureLoopback,
-});
-const withoutRuntime = ({
-  id,
-  name,
-  protocol,
-  baseAddress,
-  credentialId,
-  allowInsecureLoopback,
-  version,
-  check,
-}: Endpoint) => ({
-  id,
-  name,
-  protocol,
-  baseAddress,
-  credentialId,
-  allowInsecureLoopback,
-  version,
-  check,
-});
 const omitRevision = ({
   name,
   model,

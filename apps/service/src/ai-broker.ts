@@ -1,7 +1,7 @@
 import {
-  embeddingCall,
+  checkSteps,
   languageCall,
-  languageOutputNeeds,
+  languageSettings,
   ProviderFailure,
   type AiFetch,
 } from '@accomplice/ai';
@@ -12,7 +12,6 @@ import type {
   DispatchIdentity,
 } from './ai-jobs.js';
 import { StorageUnavailable } from './database-client.js';
-import type { ClaudeRuntime, ClaudeHandoff } from './claude-runtime.js';
 import type { ManagedSecrets } from './managed-secrets.js';
 
 export interface DispatchDatabase {
@@ -50,7 +49,6 @@ export function broker(
     id: string;
     version: number;
   }) => Promise<void>,
-  claude?: { runtime: ClaudeRuntime; handoff: ClaudeHandoff },
 ): CallPort {
   return async (request, signal) => {
     // Read and reserve using a credential generation, never a stored Keychain slot.
@@ -59,22 +57,8 @@ export function broker(
     if (inspected.status === 'dispatch')
       throw new Error('Unexpected inspection');
     if (inspected.status !== 'inspect') return inspected;
-    const { revision, endpointVersion, credential, nativeSchema } =
+    const { revision, endpoint, binding, credential, nativeSchema } =
       inspected.value;
-    if (revision.target.kind === 'subscription') {
-      const check = inspected.value.subscription;
-      return claude && check
-        ? claude.handoff.call(
-            database,
-            claude.runtime,
-            identity,
-            inference,
-            check,
-            revision,
-            signal,
-          )
-        : { status: 'blocked', reason: 'needs-setup:route:' + request.task };
-    }
     let key: string | null;
     try {
       key = credential ? await secrets.readAi(credential.secretRef) : null;
@@ -94,7 +78,8 @@ export function broker(
     }
     if (signal.aborted) return { status: 'stopped' };
     const observed = {
-      endpointVersion,
+      binding,
+      endpointVersion: endpoint.version,
       credentialVersion: credential?.version ?? null,
       keyPresent: !!key,
     };
@@ -104,57 +89,31 @@ export function broker(
     if (begun.status !== 'dispatch') return begun;
     try {
       signal.throwIfAborted();
-      if (inference.kind === 'language') {
-        const { outputLimit } = inference;
-        const settings = revision.settings;
-        const defaultGrouping =
-          request.task === 'grouping-judge' &&
-          revision.target.kind === 'remote' &&
-          revision.target.protocol === 'openai-compatible' &&
-          !('dimension' in settings) &&
-          settings.maxOutputTokens === undefined;
-        const cap =
-          outputLimit ??
-          (defaultGrouping ? languageOutputNeeds['grouping-judge'] : undefined);
-        const effective =
-          cap !== undefined && !('dimension' in settings)
-            ? {
-                ...revision,
-                settings: {
-                  ...settings,
-                  maxOutputTokens: Math.min(
-                    settings.maxOutputTokens ?? cap,
-                    cap,
-                  ),
-                },
-              }
-            : revision;
-        const value = await languageCall(
-          effective,
-          key,
-          inference.prompt,
-          inference.jsonSchema,
-          signal,
-          fetchPort,
-          nativeSchema,
-          !!request.probe,
-        );
-        return {
-          status: 'response',
-          finishedAtMs: Date.now(),
-          body: safeBody(value.text, key),
-          tokens: value.tokens,
-          diagnostics: value.diagnostics,
-          ...(value.reported &&
-            !(key && value.reported.currency.includes(key)) && {
-              charge: value.reported,
-            }),
-        };
-      }
-      const value = await embeddingCall(
-        revision,
+      const settings = languageSettings.parse(revision.settings);
+      // An OpenAI-compatible server may otherwise stop a long grouping answer early.
+      const cap =
+        inference.outputLimit ??
+        (request.task === 'grouping-judge' &&
+        request.recipe &&
+        endpoint.protocol === 'openai-compatible' &&
+        settings.maxOutputTokens === undefined
+          ? checkSteps[request.recipe].output
+          : undefined);
+      const effective =
+        cap === undefined
+          ? revision
+          : {
+              ...revision,
+              settings: {
+                ...settings,
+                maxOutputTokens: Math.min(settings.maxOutputTokens ?? cap, cap),
+              },
+            };
+      const value = await languageCall(
+        { revision: effective, endpoint, nativeSchema },
         key,
-        inference.inputs,
+        inference.prompt,
+        inference.jsonSchema,
         signal,
         fetchPort,
         !!request.probe,
@@ -162,7 +121,7 @@ export function broker(
       return {
         status: 'response',
         finishedAtMs: Date.now(),
-        body: value.value,
+        body: safeBody(value.text, key),
         tokens: value.tokens,
         diagnostics: value.diagnostics,
         ...(value.reported &&
@@ -181,11 +140,7 @@ export function broker(
           retryAfterMs: failure.retryAfterMs,
         }),
         ...(failure?.configuration && {
-          rejected: {
-            reason: failure.reason,
-            endpointVersion,
-            credentialVersion: observed.credentialVersion,
-          },
+          rejected: { reason: failure.reason },
         }),
       };
     }

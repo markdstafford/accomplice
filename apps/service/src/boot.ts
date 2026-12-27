@@ -16,12 +16,6 @@ import { topicsLive } from './topics-live.js';
 import { AttentionHttp } from './attention-http.js';
 import { ConversationHttp } from './conversation-http.js';
 import { broker } from './ai-broker.js';
-import {
-  ClaudeHandoff,
-  installedClaude,
-  type ClaudeRuntime,
-} from './claude-runtime.js';
-import { claudeDiagnosticAppender } from './claude-diagnostics.js';
 import { AiHttp } from './ai-http.js';
 import type { AiFetch } from '@accomplice/ai';
 import {
@@ -85,7 +79,6 @@ interface BootDependencies {
   jobFixture?: JobFixture;
   liveProviders?: readonly LiveProvider[];
   aiFetch?: AiFetch;
-  claudeRuntime?: ClaudeRuntime;
   downloadLocalModel?: true;
   installed?: true;
   installedFixture?: {
@@ -228,7 +221,6 @@ export async function boot(
       : settings.dataDirectory;
     logFd = openPrivateLog(join(logs, 'service.log'));
     const fd = logFd;
-    const appendDiagnostic = claudeDiagnosticAppender(() => logFd);
     stage = 'lock';
     releaseLocks = acquireLocks(accountDirectory, settings.dataDirectory);
 
@@ -350,11 +342,6 @@ export async function boot(
           workerLost,
           (event) => {
             app?.log.info({ stage: 'jobs', ...event }, 'job worker');
-            if (
-              event.event === 'worker' &&
-              event.outcome === 'team-session-wait'
-            )
-              void ai?.recoverSubscription(accessSecret).catch(() => {});
           },
           {
             wake: () => live?.wake(),
@@ -432,33 +419,19 @@ export async function boot(
               ),
           );
           managedSecrets.start();
-          const runtime =
-            injected.claudeRuntime ??
-            (memoryMode
-              ? undefined
-              : installedClaude(home, settings.dataDirectory));
-          const claude = runtime
-            ? { runtime, handoff: new ClaudeHandoff(appendDiagnostic) }
-            : undefined;
           deps.ai = ai = new AiHttp(
             worker,
             managedSecrets,
             reader,
             injected.aiFetch,
             permit,
-            claude,
           );
           const aiHttp = deps.ai;
           worker.attachBroker(
-            broker(
-              worker,
-              managedSecrets,
-              injected.aiFetch,
-              (credential) => aiHttp.credentialUnavailable(credential),
-              claude,
+            broker(worker, managedSecrets, injected.aiFetch, (credential) =>
+              aiHttp.credentialUnavailable(credential),
             ),
           );
-          void deps.ai.recoverSubscription(accessSecret).catch(() => {});
           void deps.ai.reconcile().catch(() => {
             if (!stopping)
               app?.log.warn(

@@ -12,10 +12,9 @@ import {
   claudeCandidate,
   claudeRuntime,
   sameRuntime,
-  subscriptionRecipes,
-  teamOutputLimit,
-  type Binding,
-  type LanguageTask,
+  checkSteps,
+  recipes as languageRecipes,
+  type ClaudeBinding,
   type Recipe,
   type RuntimeCheck,
 } from '@accomplice/ai';
@@ -494,7 +493,7 @@ export async function checkedClaudeSession(
   home: string,
   tempParent: string,
   signal: AbortSignal,
-  expected?: { binding: Binding; recipe: Recipe; limit: number },
+  expected?: { binding: ClaudeBinding; recipe: Recipe; limit: number },
   boundary: ClaudeBoundary = installedBoundary,
   incompatible?: () => void,
 ): Promise<ClaudeSeat | null> {
@@ -569,13 +568,12 @@ export async function checkedClaudeSession(
       incompatible?.();
       return null;
     }
-    const recipes: RuntimeCheck['recipes'] = {};
-    for (const [task, names] of Object.entries(subscriptionRecipes))
-      for (const recipe of names)
-        recipes[recipe] = {
-          context,
-          completion: teamOutputLimit(task as LanguageTask, recipe),
-        };
+    const recipes = Object.fromEntries(
+      languageRecipes.map((recipe) => [
+        recipe,
+        { context, completion: checkSteps[recipe].output },
+      ]),
+    ) as RuntimeCheck['recipes'];
     if (
       expected &&
       (expected.binding.model !== claudeCandidate ||
@@ -765,7 +763,7 @@ export async function checkedClaudeSession(
 export type ClaudeCommand =
   | {
       action: 'prepare';
-      expected?: { binding: Binding; recipe: Recipe; limit: number };
+      expected?: { binding: ClaudeBinding; recipe: Recipe; limit: number };
     }
   | { action: 'submit'; input: ClaudeInput; expiresAt: number | null };
 

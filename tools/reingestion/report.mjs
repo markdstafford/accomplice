@@ -53,7 +53,9 @@ const paid = one(
 );
 const calls = one('SELECT count(*) FROM ai_subscription_calls');
 const keys = one('SELECT count(*) FROM ai_credentials');
-const signIns = one('SELECT count(*) FROM ai_subscription');
+const signIns = one(
+  "SELECT count(*) FROM ai_connections WHERE endpoint_id IS NULL AND state!='disconnected'",
+);
 const generated = one('SELECT count(*) FROM attention_asks');
 const written = one(
   "SELECT count(*) FROM property_provenance WHERE origin='model'",

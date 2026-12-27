@@ -1,8 +1,6 @@
 import { z } from 'zod';
 import {
   aiEmbeddingsProgress,
-  aiSubscriptionState,
-  type AiSubscriptionAction,
   type ContractReply,
   validateReply,
   projectAiEmbeddingsStatus,
@@ -12,9 +10,12 @@ import {
   checkProvider,
   ConfigError,
   readConfiguration,
+  recipes,
+  checkSteps,
   snapshot,
   type AiFetch,
   type Edit,
+  type Recipe,
 } from '@accomplice/ai';
 import { routes, type ErrorCode, type OperationId } from '@accomplice/contract';
 import type { ActionIdentity, CommittedReader } from '@accomplice/store';
@@ -25,7 +26,6 @@ import {
   secretReceiptKey,
   type InFlightActions,
 } from './actions.js';
-import type { ClaudeRuntime, ClaudeHandoff } from './claude-runtime.js';
 import type { AiDatabase } from './database-protocol.js';
 import type { AiRead } from './ai-writer.js';
 import type { Input } from './http-contract.js';
@@ -38,16 +38,12 @@ export class AiHttp {
   readonly #cursorKey = randomBytes(32);
   #reconciliation?: Promise<void> | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #teamTimer: ReturnType<typeof setTimeout> | undefined;
-  #teamRecovery: Promise<void> | undefined;
-  #teamAccess: Buffer | undefined;
   #closed = false;
   #delay = 1_000;
 
   close() {
     this.#closed = true;
     clearTimeout(this.#timer);
-    clearTimeout(this.#teamTimer);
   }
 
   async credentialUnavailable(observation: { id: string; version: number }) {
@@ -74,10 +70,6 @@ export class AiHttp {
     private readonly reader: CommittedReader,
     private readonly fetchPort?: AiFetch,
     private readonly permit?: PublicationPermit,
-    private readonly claude?: {
-      runtime: ClaudeRuntime;
-      handoff: ClaudeHandoff;
-    },
   ) {}
 
   reconcile() {
@@ -113,7 +105,7 @@ export class AiHttp {
   }
   async read(query: AiRead) {
     if (
-      query.kind === 'routes' ||
+      query.kind === 'configuration' ||
       query.kind === 'embeddings-status' ||
       query.kind === 'credentials' ||
       query.kind === 'readiness' ||
@@ -126,8 +118,7 @@ export class AiHttp {
       query.kind !== 'storage-gates' &&
       query.kind !== 'embeddings-status' &&
       query.kind !== 'usage' &&
-      query.kind !== 'subscription' &&
-      query.kind !== 'routes' &&
+      query.kind !== 'configuration' &&
       query.kind !== 'endpoints' &&
       query.kind !== 'readiness'
     ) {
@@ -175,108 +166,11 @@ export class AiHttp {
       return errorReply('storage_unavailable');
     }
   }
-  async updateSubscription(
-    identity: ActionIdentity,
-    action: AiSubscriptionAction,
-  ) {
-    if (!this.db.aiSubscription) return errorReply('storage_unavailable');
-    const input = { identity, action };
-    const previous = await this.db.aiSubscription(input, 'prepare');
-    if (previous) return previous;
-    const runtime = this.claude?.runtime;
-    const session =
-      action.action === 'check'
-        ? await runtime
-            ?.inspectSession?.()
-            .catch(() => ({ kind: 'unavailable' as const }))
-        : undefined;
-    const checked =
-      action.action !== 'check'
-        ? undefined
-        : session?.kind === 'matching'
-          ? session.value
-          : session
-            ? null
-            : ((await runtime?.inspect().catch(() => null)) ?? null);
-    const commit = async () => {
-      const reply = await this.db.aiSubscription!(
-        {
-          ...input,
-          ...(checked !== undefined && { checked }),
-          ...(session?.kind === 'incompatible' && { incompatible: true }),
-        },
-        'commit',
-      );
-      if (
-        reply?.status === 200 &&
-        (action.action === 'disable' ||
-          action.action === 'disconnect' ||
-          action.action === 'select' ||
-          (action.action === 'check' &&
-            aiSubscriptionState.parse(reply.body).pause?.reason === 'runtime'))
-      )
-        this.claude?.handoff.cancel();
-      if (action.action === 'check' && reply?.status === 200) {
-        this.#scheduleTeamCheck(
-          aiSubscriptionState.parse(reply.body).availability?.nextCheckAt,
-        );
-      }
-      return reply ?? errorReply('storage_unavailable');
-    };
-    return this.claude ? this.claude.handoff.serialize(commit) : commit();
-  }
-  recoverSubscription(access: Buffer) {
-    this.#teamAccess = access;
-    return (this.#teamRecovery ??= this.#recoverSubscription(access).finally(
-      () => {
-        this.#teamRecovery = undefined;
-      },
-    ));
-  }
-  #scheduleTeamCheck(at: number | null | undefined) {
-    clearTimeout(this.#teamTimer);
-    if (at == null || this.#closed || !this.#teamAccess) return;
-    const access = this.#teamAccess;
-    this.#teamTimer = setTimeout(
-      () => {
-        void this.recoverSubscription(access).catch(() =>
-          this.#scheduleTeamCheck(Date.now() + 15_000),
-        );
-      },
-      Math.max(0, at - Date.now()),
-    );
-    this.#teamTimer.unref();
-  }
-  async #recoverSubscription(access: Buffer) {
-    if (this.#closed || !this.claude || !this.db.aiSubscription) return;
-    const snapshot = await this.read({ kind: 'subscription' });
-    if (snapshot.status !== 200) {
-      this.#scheduleTeamCheck(Date.now() + 15_000);
-      return;
-    }
-    const state = aiSubscriptionState.parse(snapshot.body);
-    const at = state.availability?.nextCheckAt;
-    if (state.pause?.reason !== 'restart' && (at == null || at > Date.now())) {
-      this.#scheduleTeamCheck(at);
-      return;
-    }
-    const action = { action: 'check', expectedVersion: state.version } as const;
-    const identity = actionIdentity(
-      randomUUID(),
-      'updateAiSubscription',
-      {},
-      action,
-      secretReceiptKey(access),
-    );
-    const reply = await this.updateSubscription(identity, action);
-    if (reply.status !== 200) this.#scheduleTeamCheck(Date.now() + 15_000);
-  }
   async mutate(
     action: ActionIdentity,
     edit: Edit,
     access: Buffer,
     secret?: string,
-    embeddingConfirmation?: string,
   ) {
     if (
       secret &&
@@ -289,7 +183,6 @@ export class AiHttp {
       edit,
       nonce: randomUUID(),
       at: Date.now(),
-      ...(embeddingConfirmation && { embeddingConfirmation }),
     };
     const prepared = await this.db.aiPrepare(request);
     if ('reply' in prepared) return prepared.reply;
@@ -305,30 +198,26 @@ export class AiHttp {
           return checkProvider(check, key, this.fetchPort);
         }),
       );
-      const finish = async () => {
-        const reply = await this.db.aiCommit({
-          request,
-          stamp: prepared.stamp,
-          slot,
-          results,
-        });
-        if (reply.status >= 200 && reply.status < 300) {
-          if (edit.kind === 'profile' && edit.expectedRevisionId)
-            this.claude?.handoff.cancel({ profileId: edit.id });
-          if (edit.kind === 'route')
-            this.claude?.handoff.cancel({ task: edit.task });
-        }
-        return reply;
-      };
-      return this.claude && (edit.kind === 'profile' || edit.kind === 'route')
-        ? this.claude.handoff.serialize(finish)
-        : finish();
+      return this.db.aiCommit({
+        request,
+        stamp: prepared.stamp,
+        slot,
+        results,
+      });
     };
     return secret === undefined
       ? commit(null)
       : this.secrets.stageAi(action, secret, commit);
   }
 }
+
+/** An unknown pair names no step, and the edit is refused. */
+const recipeOf = (choice: { check: string; step: string }): Recipe | '' =>
+  recipes.find(
+    (recipe) =>
+      checkSteps[recipe].check === choice.check &&
+      checkSteps[recipe].step === choice.step,
+  ) ?? '';
 
 export function aiHandlers(
   get: () => AiHttp,
@@ -341,7 +230,6 @@ export function aiHandlers(
     input: Input<K>,
     edit: Edit,
     secret?: string,
-    embeddingConfirmation?: string,
   ) {
     const identity = actionIdentity(
       input.identity,
@@ -352,44 +240,42 @@ export function aiHandlers(
     );
     return actions.run(
       identity,
-      () => get().mutate(identity, edit, access, secret, embeddingConfirmation),
+      () => get().mutate(identity, edit, access, secret),
       conflict,
     );
   }
   return {
-    getAiSubscription: () => get().read({ kind: 'subscription' }),
-    updateAiSubscription(input: Input<'updateAiSubscription'>) {
-      const identity = actionIdentity(
-        input.identity,
-        'updateAiSubscription',
-        input.params,
-        input.body,
-        secretReceiptKey(access),
-      );
-      return actions.run(
-        identity,
-        () => get().updateSubscription(identity, input.body),
-        conflict,
+    getAiConfiguration: () => get().read({ kind: 'configuration' }),
+    updateAiConfiguration: (input: Input<'updateAiConfiguration'>) => {
+      const { expectedVersion, mainProfileId, enabled, checks } = input.body;
+      return mutate('updateAiConfiguration', input, {
+        kind: 'configuration',
+        expectedVersion,
+        ...(mainProfileId !== undefined && { main: mainProfileId }),
+        ...(enabled !== undefined && { enabled }),
+        ...(checks && {
+          checks: Object.fromEntries(
+            checks.map((choice) => [recipeOf(choice), choice.profileId]),
+          ),
+        }),
+      });
+    },
+    listAiConnections: () => get().read({ kind: 'connections' }),
+    changeAiConnection: (input: Input<'changeAiConnection'>) => {
+      const { id } = input.params;
+      const { body } = input;
+      const { expectedVersion } = body;
+      return mutate(
+        'changeAiConnection',
+        input,
+        body.action === 'disconnect'
+          ? { kind: 'disconnect', id, expectedVersion }
+          : { kind: 'typed-models', id, expectedVersion, models: body.models },
       );
     },
-    listAiExtendedProfiles: () => get().read({ kind: 'subscription-profiles' }),
-    listAiExtendedProfileRevisions: ({
-      params,
-      query,
-    }: Input<'listAiExtendedProfileRevisions'>) =>
-      get().read({
-        kind: 'history',
-        id: params.id,
-        includeSubscription: true,
-        ...(query.beforeRevision && {
-          beforeRevision: Number(query.beforeRevision),
-        }),
-        ...(query.limit && { limit: Number(query.limit) }),
-      }),
     listAiCredentials: () => get().read({ kind: 'credentials' }),
     listAiEndpoints: () => get().read({ kind: 'endpoints' }),
     listAiProfiles: () => get().read({ kind: 'profiles' }),
-    listAiRoutes: () => get().read({ kind: 'routes' }),
     listAiIncompleteChecks: (
       { query }: Input<'listAiIncompleteChecks'>,
       reply: FastifyReply,
@@ -450,14 +336,13 @@ export function aiHandlers(
         value: input.body,
       }),
     updateAiEndpoint: (input: Input<'updateAiEndpoint'>) => {
-      const { expectedVersion, embeddingConfirmation, ...value } = input.body;
-      return mutate(
-        'updateAiEndpoint',
-        input,
-        { kind: 'endpoint', id: input.params.id, expectedVersion, value },
-        undefined,
-        embeddingConfirmation,
-      );
+      const { expectedVersion, ...value } = input.body;
+      return mutate('updateAiEndpoint', input, {
+        kind: 'endpoint',
+        id: input.params.id,
+        expectedVersion,
+        value,
+      });
     },
     testAiEndpoint: (input: Input<'testAiEndpoint'>) =>
       mutate('testAiEndpoint', input, { kind: 'test', id: input.params.id }),
@@ -468,25 +353,13 @@ export function aiHandlers(
         value: input.body,
       }),
     updateAiProfile: (input: Input<'updateAiProfile'>) => {
-      const { expectedRevisionId, embeddingConfirmation, ...value } =
-        input.body;
-      return mutate(
-        'updateAiProfile',
-        input,
-        { kind: 'profile', id: input.params.id, expectedRevisionId, value },
-        undefined,
-        embeddingConfirmation,
-      );
-    },
-    updateAiRoute: (input: Input<'updateAiRoute'>) => {
-      const { profileId, expectedVersion, embeddingConfirmation } = input.body;
-      return mutate(
-        'updateAiRoute',
-        input,
-        { kind: 'route', task: input.params.task, profileId, expectedVersion },
-        undefined,
-        embeddingConfirmation,
-      );
+      const { expectedRevisionId, ...value } = input.body;
+      return mutate('updateAiProfile', input, {
+        kind: 'profile',
+        id: input.params.id,
+        expectedRevisionId,
+        value,
+      });
     },
   };
 }

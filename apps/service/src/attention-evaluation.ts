@@ -4,10 +4,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { userInfo } from 'node:os';
 import { z } from 'zod';
 import {
-  dispatchTarget,
+  checkSteps,
   languageCall,
-  resolveTask,
-  type Task,
+  modelReadiness,
+  resolveCheck,
+  type Recipe,
 } from '@accomplice/ai';
 import {
   ApplicationDatabase,
@@ -26,31 +27,34 @@ import type {
   SignalTopic,
 } from '@accomplice/attention';
 import { safeBody } from './ai-broker.js';
+import { apiModel } from './ai-runtime.js';
 import { readManagedAi } from './managed-secrets.js';
 import { canonicalDirectory, readSettings } from './settings.js';
 
-type LanguageTask = Exclude<Task, 'embedding'>;
 const digest = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-function resolve(db: ApplicationDatabase, task: LanguageTask) {
+/** The lab scores a model whether or not AI is turned on for the service. */
+function resolve(db: ApplicationDatabase, recipe: Recipe) {
   return db.readCommitted((reader) => {
-    const route = resolveTask(reader, task);
-    const revision = route.revision;
-    const target = revision && dispatchTarget(reader, revision);
-    if (!revision || target?.kind !== 'remote' || !target.credential) return;
+    const target = apiModel(resolveCheck(reader, recipe).selected);
+    if (
+      !target?.credential ||
+      modelReadiness(reader, target).status !== 'ready'
+    )
+      return;
+    const { revision, connection, endpoint, credential, nativeSchema } = target;
     return {
-      revision,
-      target,
-      credential: target.credential,
+      model: { revision, endpoint, nativeSchema },
+      credential,
       identity: digest([
-        task,
+        recipe,
+        checkSteps[recipe].task,
         revision.id,
-        revision.profileId,
-        revision.model,
-        target.endpoint.version,
-        target.credential.id,
-        target.credential.version,
+        connection.activeBinding,
+        endpoint.version,
+        credential.id,
+        credential.version,
       ]),
     };
   });
@@ -74,7 +78,7 @@ export async function openAttentionEvaluation() {
     );
     const secrets = new SecretMetadata(db);
     const available = new Map<
-      LanguageTask,
+      Recipe,
       NonNullable<ReturnType<typeof resolve>>
     >();
     const credentialFor = (name: string) =>
@@ -83,41 +87,46 @@ export async function openAttentionEvaluation() {
         slots,
         name,
       );
-    for (const task of ['attention', 'topic-assignment'] as const) {
-      const target = resolve(db, task);
+    for (const recipe of [
+      'ask-generation',
+      'unstructured-rules',
+      'topic-assignment',
+    ] as const) {
+      const target = resolve(db, recipe);
       if (target && (await credentialFor(target.credential.secretRef)))
-        available.set(task, target);
+        available.set(recipe, target);
     }
-    if (!available.has('attention')) {
+    if (!available.size) {
       db.close();
       return;
     }
     let nextCall = 0;
     const broker: EvaluationCall = {
-      identity(task) {
-        return available.get(task)?.identity;
+      identity(recipe) {
+        return available.get(recipe)?.identity;
       },
-      async run(task, prompt, schema, validate) {
-        const captured = available.get(task);
+      async run(recipe, prompt, schema, validate) {
+        const captured = available.get(recipe);
         if (!captured) return;
         if (nextCall > Date.now()) await delay(nextCall - Date.now());
         try {
           const credential = await credentialFor(captured.credential.secretRef);
-          if (!credential || resolve(db, task)?.identity !== captured.identity)
+          if (
+            !credential ||
+            resolve(db, recipe)?.identity !== captured.identity
+          )
             return;
           nextCall = Date.now() + 500;
           const output = z.toJSONSchema(schema, { target: 'draft-7' });
           delete output.$schema;
           const result = await languageCall(
-            captured.revision,
+            captured.model,
             credential,
             prompt,
             output,
             AbortSignal.timeout(60_000),
-            undefined,
-            captured.target.nativeSchema,
           );
-          if (resolve(db, task)?.identity !== captured.identity) return;
+          if (resolve(db, recipe)?.identity !== captured.identity) return;
           const safe = safeBody(result.text, credential);
           const parsed = safe && schema.safeParse(JSON.parse(safe));
           if (parsed && parsed.success && validate(parsed.data))

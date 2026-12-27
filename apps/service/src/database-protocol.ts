@@ -1,4 +1,3 @@
-import type { SubscriptionMutation } from './ai-subscription.js';
 import type { ViewPatch } from '@accomplice/contract';
 import type { AttentionCommand } from '@accomplice/attention';
 import type { TopicRequest } from './topics-writer.js';
@@ -122,10 +121,6 @@ export interface ConversationRead {
 
 export interface AiDatabase {
   aiRead(read: AiRead): Promise<ContractReply>;
-  aiSubscription?(
-    input: SubscriptionMutation,
-    phase: 'prepare' | 'commit',
-  ): Promise<ContractReply | null>;
   aiPrepare(request: AiEditRequest): Promise<AiPrepared>;
   aiCommit(commit: AiCommit): Promise<ContractReply>;
   aiObserveCredential(observation: BindingObservation): Promise<void>;
@@ -264,11 +259,6 @@ export type Operation =
   | { op: 'ai_inspect'; request: DispatchIdentity }
   | { op: 'ai_begin'; request: BeginCall }
   | { op: 'ai_read'; read: AiRead }
-  | {
-      op: 'ai_subscription';
-      input: SubscriptionMutation;
-      phase: 'prepare' | 'commit';
-    }
   | { op: 'ai_prepare'; request: AiEditRequest }
   | { op: 'ai_commit'; commit: AiCommit }
   | { op: 'ai_observe_credential'; observation: BindingObservation }

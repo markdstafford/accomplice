@@ -5,13 +5,13 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import {
-  dispatchTarget,
+  checkSteps,
   finishCall,
   languageCall,
   ProviderFailure,
-  languageOutputNeeds,
+  languageSettings,
   recoverMaintenanceCalls,
-  resolveTask,
+  resolveCheck,
   startCall,
   type AiFetch,
   type UsageCall,
@@ -29,11 +29,13 @@ import {
   type SecretStore,
 } from '@accomplice/store';
 import { safeBody } from './ai-broker.js';
+import { apiModel } from './ai-runtime.js';
 import { acquireLocks, LockContended } from './lock.js';
 import { readManagedAi } from './managed-secrets.js';
 import { canonicalDirectory, readSettings } from './settings.js';
 
-const task = 'grouping-judge' as const;
+const recipe = 'grouping-pair' as const;
+const { task } = checkSteps[recipe];
 type Relation = 'same' | 'related' | 'unrelated';
 export type MaintenanceResult =
   Relation | 'witness_budget' | 'needs_setup' | 'failed';
@@ -98,13 +100,12 @@ export async function runGroupingMaintenance(
     const db = database;
     db.transaction((tx) => recoverMaintenanceCalls(tx.db));
     const results: MaintenanceResult[] = [];
-    const resolution = db.readCommitted((r) => resolveTask(r, task));
-    const revision = resolution.revision;
+    const choice = db.readCommitted((r) => resolveCheck(r, recipe));
     const target =
-      revision && db.readCommitted((r) => dispatchTarget(r, revision));
+      choice.status === 'ready' ? apiModel(choice.selected) : undefined;
     let credential: string | null = null;
-    let usable = !!target && target.kind === 'remote';
-    if (target?.kind === 'remote' && target.credential) {
+    let usable = !!target;
+    if (target?.credential) {
       try {
         const metadata = new SecretMetadata(db);
         const slots =
@@ -127,11 +128,7 @@ export async function runGroupingMaintenance(
         usable = false;
       }
     }
-    if (
-      target?.kind === 'remote' &&
-      !target.endpoint.allowInsecureLoopback &&
-      !credential
-    )
+    if (target && !target.endpoint.allowInsecureLoopback && !credential)
       usable = false;
     const schema = z.toJSONSchema(pairDecision, { target: 'draft-7' });
     delete schema.$schema;
@@ -153,10 +150,11 @@ export async function runGroupingMaintenance(
         results.push('witness_budget');
         continue;
       }
-      if (!usable || !revision || target?.kind !== 'remote') {
+      if (!usable || !target) {
         results.push('needs_setup');
         continue;
       }
+      const { revision, endpoint, nativeSchema } = target;
       let relation: MaintenanceResult = 'failed';
       for (let repair = 0; repair < 2; repair++) {
         if (waitMs > 0) await wait(waitMs);
@@ -168,23 +166,24 @@ export async function runGroupingMaintenance(
           attemptId,
           task,
           revision,
+          endpoint,
         };
         db.transaction((tx) => startCall(tx.db, reservation, Date.now()));
         try {
+          const settings = languageSettings.parse(revision.settings);
           const effective =
-            target.endpoint.protocol === 'openai-compatible' &&
-            !('dimension' in revision.settings) &&
-            revision.settings.maxOutputTokens === undefined
+            endpoint.protocol === 'openai-compatible' &&
+            settings.maxOutputTokens === undefined
               ? {
                   ...revision,
                   settings: {
-                    ...revision.settings,
-                    maxOutputTokens: languageOutputNeeds[task],
+                    ...settings,
+                    maxOutputTokens: checkSteps[recipe].output,
                   },
                 }
               : revision;
           const response = await languageCall(
-            effective,
+            { revision: effective, endpoint, nativeSchema },
             credential,
             prompt.input +
               (repair
@@ -193,7 +192,6 @@ export async function runGroupingMaintenance(
             schema,
             AbortSignal.timeout(60_000),
             options.fetch,
-            target.nativeSchema,
           );
           let value: 'same' | 'related' | 'unrelated' | undefined;
           const body = safeBody(response.text, credential);

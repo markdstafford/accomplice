@@ -25,7 +25,7 @@ export function registerAiFixture(jobs: Jobs, ai: AiJobs, count: number) {
     async handler(ctx, payload) {
       const result = await ai.generateStructured(
         ctx,
-        'grouping-judge',
+        'grouping-pair',
         'Synthetic fixture: do these two items belong together?',
         z.strictObject({ same: z.boolean() }),
         guards,

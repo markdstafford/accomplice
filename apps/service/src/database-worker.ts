@@ -1,5 +1,4 @@
 import type { ReferenceLookup } from '@accomplice/conversations';
-import { teamSplitPending } from './ai-subscription.js';
 import { attachConversationViews } from './view-writer.js';
 import { readLogHead } from '@accomplice/store';
 import { readViewHandoff, viewOwner, viewSettled } from '@accomplice/views';
@@ -19,9 +18,11 @@ import {
 import {
   asksRecipe,
   attentionRulesRecipe,
-  modelConfigured,
-  selectRevision,
-  snapshot as aiSnapshot,
+  checkConfigured,
+  recipeRoute,
+  recipes,
+  type provenance,
+  type Recipe,
 } from '@accomplice/ai';
 import { Topics, assignmentTuning } from '@accomplice/topics';
 import { CoveredWriter } from './covered-writer.js';
@@ -71,11 +72,10 @@ import {
   writeSlackConnection,
   writeSourceHealth,
 } from '@accomplice/sources';
-import type { JobContext } from '@accomplice/jobs';
 import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
 import { registerDeadAudit } from './ai-recover-dead.js';
 import { AiWorkerPort } from './ai-worker-port.js';
-import { AiWriter } from './ai-writer.js';
+import { AiWriter, unblockCheck } from './ai-writer.js';
 import { SourceWriter } from './sources/writer.js';
 import { profileInvalidation } from './profile-live.js';
 import { ProfileWriter } from './profile-writer.js';
@@ -270,46 +270,37 @@ async function start({
       jobFixtures!.registerJobFixture(db, jobs, jobFixture);
     const aiPort = new AiWorkerPort(send);
     let policyJudgments: AttentionJudgments | undefined;
-    const generatedTasks = [
-      'conversation-properties',
-      'conversation-summary',
-    ] as const;
-    const modelTasks = [
-      outcomeEvidenceTask,
-      asksRecipe.routingKey,
-      ...generatedTasks,
-    ] as const;
-    type ModelTask = (typeof modelTasks)[number];
+    const generatedRecipes = {
+      'conversation-properties': 'properties',
+      'conversation-summary': 'summary',
+    } as const satisfies Record<string, Recipe>;
+    const rulesRecipe = attentionRulesRecipe.step;
     const readConfigured = (reader: ReadDatabase) =>
-      new Set(modelTasks.filter((task) => modelConfigured(reader, task)));
+      new Set(recipes.filter((recipe) => checkConfigured(reader, recipe)));
     // AiWriter reports readiness during boot too. Compare against the stored
-    // routes so ordinary Jobs recovery can keep any pending seed cursor.
+    // choices so ordinary Jobs recovery can keep any pending seed cursor.
     let configured = db.readCommitted(readConfigured);
-    const configuring = new WeakMap<DatabaseTransaction, Set<ModelTask>>();
-    const canSchedule = (tx: DatabaseTransaction, task: ModelTask) =>
-      (configuring.get(tx) ?? configured).has(task);
-    const selectRoute = (
-      db: ReadDatabase,
-      job: JobContext['job'],
-      task: ModelTask,
-    ) => {
-      const revision = selectRevision(db, job, task).revision;
-      return (
-        revision && {
-          profileId: revision.profileId,
-          profileRevision: revision.revisionNumber,
-        }
-      );
-    };
+    const configuring = new WeakMap<DatabaseTransaction, Set<Recipe>>();
+    const canSchedule = (tx: DatabaseTransaction, recipe: Recipe) =>
+      (configuring.get(tx) ?? configured).has(recipe);
+    /** What a saved result keeps about the model that made it. */
+    const producer = (made: ReturnType<typeof provenance>) => ({
+      provider: made.provider,
+      model: made.model,
+      profileId: made.profileId,
+      profileRevision: made.revisionNumber,
+      identity: made.identity,
+    });
     const readiness = (tx: DatabaseTransaction) => {
-      policyJudgments?.routeChanged(tx);
       const next = readConfigured(tx.db);
       configuring.set(tx, next);
-      const added = (task: ModelTask) =>
-        next.has(task) && !configured.has(task);
-      if (added(outcomeEvidenceTask)) lifecycle.seed(tx, true);
-      if (added(asksRecipe.routingKey)) asks.seed(tx, true);
-      if (generatedTasks.some(added)) formation.seedGenerated(tx);
+      const added = (recipe: Recipe) =>
+        next.has(recipe) && !configured.has(recipe);
+      if (added(rulesRecipe)) policyJudgments?.configured(tx);
+      if (added('outcome-evidence')) lifecycle.seed(tx, true);
+      if (added(asksRecipe.steps.generate)) asks.seed(tx, true);
+      if (Object.values(generatedRecipes).some(added))
+        formation.seedGenerated(tx);
       db.afterCommit(tx, () => {
         configured = next;
       });
@@ -317,17 +308,9 @@ async function start({
     const dispatch = new AiDispatchWriter(
       db,
       jobs,
+      unblockCheck(jobs),
       readiness,
       fixtureClock?.clock.now,
-      () =>
-        send({
-          type: 'job_event',
-          event: {
-            event: 'worker',
-            type: 'ai.inference',
-            outcome: 'team-session-wait',
-          },
-        }),
     );
     const calls = new AiJobs(
       db,
@@ -419,45 +402,18 @@ async function start({
         participants.visibleAuthor(snapshot, author, viewer),
       Date.now,
       {
-        teamSplitPending,
         identityAuthors: (snapshot, author, viewer) =>
           participants.visibleIdentityAuthor(snapshot, author, viewer),
-        judge: async (
-          ctx,
-          input,
-          schema,
-          guards,
-          payload,
-          validate,
-          recipe,
-          onTeamSplitStopped,
-        ) => {
-          const result = await calls.generateStructured(
+        judge: (ctx, input, schema, guards, payload, validate, recipe) =>
+          calls.generateStructured(
             ctx,
-            'grouping-judge',
+            recipe,
             input,
             schema,
-            { ...guards, ...(onTeamSplitStopped && { onTeamSplitStopped }) },
+            guards,
             payload,
             validate,
-            undefined,
-            recipe,
-          );
-          return result.kind !== 'result'
-            ? result
-            : {
-                ...result,
-                provenance: {
-                  ...result.provenance,
-                  provider:
-                    'provider' in result.provenance
-                      ? result.provenance.provider
-                      : ('protocol' in result.provenance
-                          ? result.provenance.protocol
-                          : result.provenance.runtime)!,
-                },
-              };
-        },
+          ),
         vectors: {
           changed: (tx, id, action) =>
             embeddings.changed(tx, { kind: 'unit', id }, action),
@@ -479,8 +435,9 @@ async function start({
       },
       {
         priority: () => jobs.tuning.minBasePriority,
-        modelConfigured: canSchedule,
-        selectRoute,
+        modelConfigured: (tx, task) => canSchedule(tx, generatedRecipes[task]),
+        selectRoute: (reader, _job, task) =>
+          recipeRoute(reader, generatedRecipes[task]),
         referencePermission,
         onSkip: (task, counts) =>
           send({
@@ -495,7 +452,7 @@ async function start({
         async generate(job, task, prompt, schema, guards, payload) {
           const result = await calls.generateStructured(
             job,
-            task,
+            generatedRecipes[task],
             prompt,
             schema,
             guards,
@@ -504,24 +461,9 @@ async function start({
             conversationOutputBudget,
           );
           if (result.kind !== 'result') return result;
-          const route = result.provenance;
-          const provider =
-            'provider' in route
-              ? route.provider
-              : 'protocol' in route
-                ? route.protocol
-                : undefined;
-          if (!provider)
-            throw new Error('Language provider provenance required');
           return {
             ...result,
-            provenance: {
-              task,
-              provider,
-              model: route.model,
-              profileId: route.profileId,
-              profileRevision: route.revisionNumber,
-            },
+            provenance: { task, ...producer(result.provenance) },
           };
         },
       },
@@ -545,8 +487,8 @@ async function start({
       generatedOutcome: true,
       propertiesOutstanding: (tx, address) =>
         formation.hasGeneratedPropertiesObligation(tx, address),
-      selectRoute: (db, job) => selectRoute(db, job, outcomeEvidenceTask),
-      modelConfigured: (tx) => canSchedule(tx, outcomeEvidenceTask),
+      selectRoute: (reader) => recipeRoute(reader, 'outcome-evidence'),
+      modelConfigured: (tx) => canSchedule(tx, 'outcome-evidence'),
       prepareProjection: (tx, viewer) =>
         formation.prepareProjection(tx, viewer),
       reconsider: (tx, messageId) => {
@@ -573,7 +515,7 @@ async function start({
       async generate(job, prompt, schema, guards, payload, validate) {
         const result = await calls.generateStructured(
           job,
-          outcomeEvidenceTask,
+          'outcome-evidence',
           prompt,
           schema,
           guards,
@@ -582,22 +524,11 @@ async function start({
           lifecycleDefaults.outputTokens,
         );
         if (result.kind !== 'result') return result;
-        const route = result.provenance;
-        const provider =
-          'provider' in route
-            ? route.provider
-            : 'protocol' in route
-              ? route.protocol
-              : undefined;
-        if (!provider) throw new Error('Language provider provenance required');
         return {
           ...result,
           provenance: {
             task: outcomeEvidenceTask,
-            provider,
-            model: route.model,
-            profileId: route.profileId,
-            profileRevision: route.revisionNumber,
+            ...producer(result.provenance),
           },
         };
       },
@@ -617,23 +548,10 @@ async function start({
           jobId,
           trigger,
         ),
-      selectRoute(snapshot) {
-        const state = aiSnapshot(snapshot);
-        const selected = state.routes.find(
-          ({ task }) => task === asksRecipe.routingKey,
-        );
-        const revision = state.revisions.find(
-          ({ profileId }) => profileId === selected?.profileId,
-        );
-        return (
-          revision && {
-            profileId: revision.profileId,
-            profileRevision: revision.revisionNumber,
-          }
-        );
-      },
+      selectRoute: (reader, mode) =>
+        recipeRoute(reader, asksRecipe.steps[mode]),
       now: fixtureClock?.clock.now ?? Date.now,
-      modelConfigured: (tx) => canSchedule(tx, asksRecipe.routingKey),
+      modelConfigured: (tx) => canSchedule(tx, asksRecipe.steps.generate),
       prepareProjection: (tx, viewer) =>
         formation.prepareProjection(tx, viewer),
       author: (snapshot, account, viewer) =>
@@ -653,46 +571,27 @@ async function start({
       async generate(job, prompt, schema, guards, payload, validate) {
         const result = await calls.generateStructured(
           job,
-          asksRecipe.routingKey,
+          asksRecipe.steps[
+            job.job.key.startsWith('attention.asks.check:')
+              ? 'check'
+              : 'generate'
+          ],
           prompt,
           schema,
           guards,
           payload,
           validate,
           asksTiming.outputTokens,
-          job.job.key.startsWith('attention.asks.check:')
-            ? 'ask-reply'
-            : 'ask-generation',
         );
         if (result.kind !== 'result') return result;
-        const route = result.provenance;
-        const provider =
-          'provider' in route
-            ? route.provider
-            : 'protocol' in route
-              ? route.protocol
-              : undefined;
-        if (!provider) throw new Error('Language provider provenance required');
         return {
           ...result,
-          provenance: {
-            task:
-              provider === 'claude-team' &&
-              job.job.key.startsWith('attention.asks.check:')
-                ? 'asks-reply-check'
-                : asksRecipe.task,
-            provider,
-            model: route.model,
-            profileId: route.profileId,
-            profileRevision: route.revisionNumber,
-          },
+          provenance: { task: asksRecipe.task, ...producer(result.provenance) },
         };
       },
     }));
     dispatch.runtime.retries.rebindReply = (tx, key, jobId) =>
       asks.rebindInterruptedReply(tx, key, jobId);
-    dispatch.runtime.retries.transferReply = (tx, key, oldJobId, newJobId) =>
-      asks.transferReplyCarrier(tx, key, oldJobId, newJobId);
     dispatch.runtime.retries.releaseReply = (tx, key, jobId) =>
       asks.releaseInterruptedReply(tx, key, jobId);
     const topics = (personalTopics = new Topics(db, properties, jobs, {
@@ -719,22 +618,11 @@ async function start({
           assignmentTuning.outputTokens,
         );
         if (result.kind !== 'result') return result;
-        const route = result.provenance;
-        const provider =
-          'provider' in route
-            ? route.provider
-            : 'protocol' in route
-              ? route.protocol
-              : undefined;
-        if (!provider) throw new Error('Language provider provenance required');
         return {
           ...result,
           provenance: {
             task: 'topic-assignment',
-            provider,
-            model: route.model,
-            profileId: route.profileId,
-            profileRevision: route.revisionNumber,
+            ...producer(result.provenance),
           },
         };
       },
@@ -827,33 +715,18 @@ async function start({
         async generate(job, prompt, schema, guards, payload, validate) {
           const result = await calls.generateStructured(
             job,
-            attentionRulesRecipe.routingKey,
+            rulesRecipe,
             prompt,
             schema,
             guards,
             payload,
             validate,
             judgmentTiming.outputTokens,
-            'unstructured-rules',
           );
           if (result.kind !== 'result') return result;
-          const route = result.provenance;
-          const provider =
-            'provider' in route
-              ? route.provider
-              : 'protocol' in route
-                ? route.protocol
-                : undefined;
-          if (!provider)
-            throw new Error('Language provider provenance required');
           return {
             ...result,
-            provenance: {
-              provider,
-              profileId: route.profileId,
-              profileRevision: route.revisionNumber,
-              model: route.model,
-            },
+            provenance: { ...producer(result.provenance) },
           };
         },
       },
@@ -1861,12 +1734,6 @@ async function start({
             break;
           case 'ai_begin':
             value = dispatch.begin(operation.request);
-            break;
-          case 'ai_subscription':
-            value =
-              operation.phase === 'prepare'
-                ? ai.subscription.prepare(operation.input)
-                : ai.subscription.commit(operation.input);
             break;
           case 'ai_read':
             value = ai.read(operation.read);

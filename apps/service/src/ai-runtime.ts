@@ -2,19 +2,22 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   aiEndpointRuntime,
   aiInputBudgets,
-  dispatchTarget,
-  resolveTask,
+  blockedCheck,
+  checkSteps,
+  connectionForEndpoint,
+  languageSettingsRow,
+  recipes,
+  resolveCheck,
   revisionById,
-  embeddingRevisionUsable,
-  snapshot,
-  spaceMembership,
-  tasks,
+  selectModel,
   type BasisReference,
   type Credential,
   type Endpoint,
   type FailureDiagnostics,
   type InvalidOutputReason,
+  type Recipe,
   type Revision,
+  type SelectedModel,
   type Task,
 } from '@accomplice/ai';
 import { and, eq, sql } from 'drizzle-orm';
@@ -22,6 +25,7 @@ import {
   defer,
   modelInputKey,
   modelInputWait,
+  type Disposition,
   type DomainGuards,
   type JobContext,
   type Jobs,
@@ -33,12 +37,21 @@ import { legacyModelSpendUncertain } from './ai-recover-dead.js';
 import { AiCheckRetries } from './ai-check-retry.js';
 import { aiTimeoutDiagnostics } from './schema/ai-check-retry.js';
 
-type Remote = Extract<ReturnType<typeof dispatchTarget>, { kind: 'remote' }>;
+/** A model reached over HTTPS with the owner's key. */
+export type ApiModel = SelectedModel & { endpoint: Endpoint };
+export const apiModel = (
+  selected: SelectedModel | undefined,
+): ApiModel | undefined =>
+  selected?.endpoint && selected.connection.activeBinding !== null
+    ? { ...selected, endpoint: selected.endpoint }
+    : undefined;
+const savedModel = (db: ReadDatabase, revision: Revision) =>
+  apiModel(selectModel(db, revision));
 type Runtime = typeof aiEndpointRuntime.$inferSelect;
 type Budget = typeof aiInputBudgets.$inferSelect;
 type Operation = Runtime['operation'];
 export type Admission = {
-  target: Remote;
+  target: ApiModel;
   binding: string;
   generation: number;
   basis: BasisReference | undefined;
@@ -54,6 +67,8 @@ const diagnosticKey = (id: string) => diagnosticType + ':' + id;
 const endpointWait = (id: string) => 'ai-endpoint-paused:' + id;
 export const rejectionCapacityWait = (id: string, operation: Operation) =>
   'ai-rejection-capacity:' + id + ':' + operation;
+/** Connection tests wait here while AI is off. */
+export const aiOff = 'ai-off';
 const inputWait = modelInputWait;
 const initialDelay = 15_000;
 const probeTimeout = 10_000;
@@ -65,8 +80,7 @@ export function callBasis(
   job: JobContext['job'],
   task: Task,
   revisionId: string,
-  inference: Inference,
-  spaceId?: string,
+  inference: Inference | { kind: 'embedding'; inputs: string[] },
   fingerprint?: string,
   splitBasis?: string,
 ): BasisReference & { input: string } {
@@ -77,14 +91,13 @@ export function callBasis(
   const logicalKey = modelInputKey(key);
   return {
     logicalKey,
-    // Route/model digests belong to the API budget and publication identity,
-    // not to a cross-route Team possible-send hold. Split validation also
-    // depends on the exact captured window and witnesses.
+    // The model belongs to the budget below, not to the question asked. Split
+    // validation also depends on the exact captured window and witnesses.
     input: hash([task, logicalKey, splitBasis ?? null, inference]),
     id: hash([
       task,
       logicalKey,
-      spaceId ?? null,
+      null,
       revisionId,
       fingerprint ?? null,
       inference,
@@ -99,23 +112,15 @@ function runtime(db: ReadDatabase, id: string) {
     .where(eq(aiEndpointRuntime.endpointId, id))
     .get();
 }
-function activeRuntime(db: ReadDatabase, target: Remote) {
+function activeRuntime(db: ReadDatabase, target: ApiModel) {
   const row = runtime(db, target.endpoint.id);
   return row?.endpointVersion === target.endpoint.version &&
     row.credentialVersion === (target.credential?.version ?? null)
     ? row
     : undefined;
 }
-function bindingOf(target: Remote, row?: Runtime) {
-  return (
-    row?.binding ??
-    hash([
-      target.endpoint.id,
-      target.endpoint.version,
-      target.credential?.version ?? null,
-    ])
-  );
-}
+const bindingOf = ({ connection }: ApiModel) =>
+  String(connection.activeBinding);
 function writeRuntime(tx: DatabaseTransaction, row: Runtime) {
   tx.db
     .insert(aiEndpointRuntime)
@@ -163,7 +168,7 @@ function newRow(admission: Admission, task: Task, revision: Revision): Runtime {
     recoveredAtMs: null,
     revisionId: revision.id,
     task,
-    operation: task === 'embedding' ? 'embedding' : 'language',
+    operation: 'language',
     delayMs: initialDelay,
     trigger: null,
     streaks: null,
@@ -182,17 +187,18 @@ export class AiRuntime {
     );
   }
 
-  failClosed(endpointId: string) {
-    if (!this.#unsettled.has(endpointId))
-      this.#unsettled.set(endpointId, this.now());
+  /** Hold a connection until a result it returned is saved. */
+  failClosed(connectionId: string) {
+    if (!this.#unsettled.has(connectionId))
+      this.#unsettled.set(connectionId, this.now());
   }
 
   storageDestinations() {
     return [...this.#unsettled.keys()];
   }
 
-  storageSince(endpointId: string) {
-    return this.#unsettled.get(endpointId);
+  storageSince(connectionId: string) {
+    return this.#unsettled.get(connectionId);
   }
 
   parkPaused(
@@ -200,15 +206,15 @@ export class AiRuntime {
     request: DispatchIdentity,
     revision: Revision,
   ) {
-    const target = dispatchTarget(tx.db, revision);
-    if (target.kind !== 'remote') return;
+    const target = savedModel(tx.db, revision);
+    if (!target) return;
     const active = activeRuntime(tx.db, target);
     if (!active || active.state === 'ready') return;
     const failure = active.failureClass;
     return this.retries.parkBeforeSend(
       tx,
       request,
-      target.endpoint.id,
+      target.connection.id,
       active.binding,
       active.generation,
       failure === 'unauthorized'
@@ -221,8 +227,8 @@ export class AiRuntime {
     );
   }
 
-  storageRecovered(endpointId: string) {
-    this.#unsettled.delete(endpointId);
+  storageRecovered(connectionId: string) {
+    this.#unsettled.delete(connectionId);
   }
 
   recoverSettlement(
@@ -240,13 +246,9 @@ export class AiRuntime {
         reservations: Math.max(0, prior.reservations - 1),
       });
     this.retries.finish(tx, request, { kind: 'unanswered', reason: 'storage' });
-    const target = dispatchTarget(tx.db, revision);
-    if (target.kind !== 'remote') {
-      this.jobs.unblock(tx, endpointWait(endpointId));
-      return;
-    }
-    const active = activeRuntime(tx.db, target);
-    if (bindingOf(target, active) !== admission.binding) {
+    const target = savedModel(tx.db, revision);
+    const active = target && activeRuntime(tx.db, target);
+    if (!target || bindingOf(target) !== admission.binding) {
       this.jobs.unblock(tx, endpointWait(endpointId));
       return;
     }
@@ -261,52 +263,66 @@ export class AiRuntime {
     this.schedule(tx, state);
   }
 
-  routeChanged(
+  /** What each step uses now, to compare after an edit. */
+  choices(db: ReadDatabase) {
+    return new Map(
+      recipes.map((recipe) => {
+        const { selected } = resolveCheck(db, recipe);
+        return [
+          recipe,
+          {
+            revision: selected?.revision.id,
+            binding: selected?.connection.activeBinding,
+            endpoint: selected?.endpoint?.id,
+          },
+        ] as const;
+      }),
+    );
+  }
+
+  /** Let work move to the model its step uses after an edit. */
+  choicesChanged(
     tx: DatabaseTransaction,
-    task: Task,
-    retiredRevision: string,
-    replacement?: Revision,
-    routeOnly = false,
+    before: ReturnType<AiRuntime['choices']>,
   ) {
-    const target =
-      routeOnly &&
-      replacement?.target.kind === 'remote' &&
-      dispatchTarget(tx.db, replacement);
-    const runtime =
-      target && target.kind === 'remote'
-        ? activeRuntime(tx.db, target)
-        : undefined;
-    const pinned = replacement
-      ? this.retries.changeRoute(
-          tx,
-          task,
-          retiredRevision,
-          routeOnly,
-          routeOnly && replacement.target.kind === 'remote'
-            ? {
-                revision: replacement.id,
-                destination: replacement.target.endpointId,
-                binding:
-                  target && target.kind === 'remote'
-                    ? bindingOf(target, runtime)
-                    : replacement.id,
-                generation: runtime?.generation ?? 0,
-              }
-            : undefined,
-        )
-      : undefined;
-    const stopped = tx.db
-      .select({ logicalKey: aiInputBudgets.logicalKey })
-      .from(aiInputBudgets)
-      .where(
-        and(
-          eq(aiInputBudgets.task, task),
-          eq(aiInputBudgets.revisionId, retiredRevision),
-        ),
+    const after = this.choices(tx.db);
+    const retired: { recipe: Recipe; revision: string }[] = [];
+    for (const recipe of recipes) {
+      const prior = before.get(recipe)!;
+      const next = after.get(recipe)!;
+      if (prior.revision && prior.revision !== next.revision)
+        retired.push({ recipe, revision: prior.revision });
+      if (
+        prior.revision === next.revision &&
+        prior.binding === next.binding &&
+        prior.endpoint === next.endpoint
       )
-      .all();
-    for (const key of new Set(stopped.map(({ logicalKey }) => logicalKey)))
-      if (!pinned?.has(key))
+        continue;
+      this.jobs.unblock(tx, blockedCheck(recipe));
+      if (prior.endpoint && prior.endpoint !== next.endpoint)
+        this.jobs.unblock(tx, endpointWait(prior.endpoint));
+    }
+    if (languageSettingsRow(tx.db).enabled) this.jobs.unblock(tx, aiOff);
+    const waiting = this.retries.follow(tx);
+    this.retries.wakeAll(tx);
+    if (!retired.length) return;
+    const stopped = new Set(
+      retired.flatMap(({ recipe, revision }) =>
+        tx.db
+          .select({ logicalKey: aiInputBudgets.logicalKey })
+          .from(aiInputBudgets)
+          .where(
+            and(
+              eq(aiInputBudgets.task, checkSteps[recipe].task),
+              eq(aiInputBudgets.revisionId, revision),
+            ),
+          )
+          .all()
+          .map(({ logicalKey }) => logicalKey),
+      ),
+    );
+    for (const key of stopped)
+      if (!waiting.has(key))
         this.jobs.wakeChangedModelRoute(tx, inputWait(key));
     // A job held only by uncertain legacy spend has no budget row to find it
     // by. The hold is scoped to the retired revision, so let it reselect.
@@ -327,7 +343,7 @@ export class AiRuntime {
 
   streakFull(
     db: ReadDatabase,
-    target: Remote,
+    target: ApiModel,
     operation: Operation,
     inFlight: number,
   ) {
@@ -339,14 +355,14 @@ export class AiRuntime {
 
   block(
     db: ReadDatabase,
-    target: Remote,
+    target: ApiModel,
     basis?: BasisReference & { input?: string },
     history?: { key: string; revisionId: string },
   ) {
     const row = activeRuntime(db, target);
     if (
       (row && row.state !== 'ready') ||
-      this.#unsettled.has(target.endpoint.id)
+      this.#unsettled.has(target.connection.id)
     )
       return endpointWait(target.endpoint.id);
     if (basis) {
@@ -365,15 +381,15 @@ export class AiRuntime {
     }
   }
 
-  reserve(tx: DatabaseTransaction, request: CallRequest, target: Remote) {
+  reserve(tx: DatabaseTransaction, request: CallRequest, target: ApiModel) {
     const row = activeRuntime(tx.db, target);
-    const binding = bindingOf(target, row);
+    const binding = bindingOf(target);
     const generation = row?.generation ?? 0;
     const basis = request.basis;
     const retry = this.retries.start(
       tx,
       request,
-      target.endpoint.id,
+      target.connection.id,
       binding,
       generation,
     );
@@ -389,7 +405,7 @@ export class AiRuntime {
         task: request.task,
         revisionId: request.revisionId,
         jobKey: request.job.key,
-        spaceId: request.spaceId ?? null,
+        spaceId: null,
         reservations:
           (prior?.reservations ?? 0) + (retry?.mode === 'next-day' ? 0 : 1),
         stop: null,
@@ -429,11 +445,9 @@ export class AiRuntime {
     let failure = outcome.failure;
     let repeat = false;
     const endpointId = target.endpoint.id;
-    const active = dispatchTarget(tx.db, revision);
-    const row =
-      active.kind === 'remote' ? activeRuntime(tx.db, active) : undefined;
-    const sameBinding =
-      active.kind === 'remote' && bindingOf(active, row) === admission.binding;
+    const active = savedModel(tx.db, revision);
+    const row = active && activeRuntime(tx.db, active);
+    const sameBinding = !!active && bindingOf(active) === admission.binding;
     const current =
       sameBinding && (row?.generation ?? 0) === admission.generation;
     const prior = basis && budget(tx.db, basis.id);
@@ -483,7 +497,7 @@ export class AiRuntime {
           .all();
         for (const { id } of matched)
           this.jobs.retireUnclaimed(tx, diagnosticKey(id));
-        if (matched.length) this.retries.wake(tx, endpointId);
+        if (matched.length) this.retries.wake(tx, target.connection.id);
       }
     } else if (unanswered) {
       const timeout = failure?.inferenceFailure === 'timeout';
@@ -594,7 +608,7 @@ export class AiRuntime {
       });
     // Keep only the streak whose endpoint-level failure is being diagnosed.
     state.streaks = escalated
-      ? { [operation]: state.streaks?.[operation] }
+      ? { [operation]: state.streaks?.[operation] ?? [] }
       : null;
     writeRuntime(tx, state);
     this.schedule(tx, state);
@@ -619,7 +633,7 @@ export class AiRuntime {
     this.jobs.retireUnclaimed(tx, probeKey(row.endpointId));
     if (row.state !== 'ready')
       this.jobs.unblock(tx, endpointWait(row.endpointId));
-    this.retries.wake(tx, row.endpointId);
+    this.#wakeRetries(tx, row.endpointId);
     tx.db
       .update(aiTimeoutDiagnostics)
       .set({ state: 'completed', result: 'retired' })
@@ -634,6 +648,16 @@ export class AiRuntime {
       .delete(aiEndpointRuntime)
       .where(eq(aiEndpointRuntime.endpointId, row.endpointId))
       .run();
+  }
+
+  #wakeRetries(tx: DatabaseTransaction, endpointId: string) {
+    const connection = connectionForEndpoint(tx.db, endpointId);
+    if (connection) this.retries.wake(tx, connection.id);
+  }
+
+  disconnected(tx: DatabaseTransaction, endpointId: string) {
+    const row = runtime(tx.db, endpointId);
+    if (row) this.#retire(tx, row);
   }
 
   configurationChanged(
@@ -654,7 +678,9 @@ export class AiRuntime {
           ...row,
           endpointVersion: endpoint.version,
           credentialVersion: credential.version,
-          binding: hash([endpoint.id, endpoint.version, credential.version]),
+          binding: String(
+            connectionForEndpoint(tx.db, endpoint.id)?.activeBinding,
+          ),
           generation: row.generation + 1,
           state: 'paused' as const,
           nextCheckAtMs: this.now() + initialDelay,
@@ -679,18 +705,21 @@ export class AiRuntime {
       if (
         !round ||
         round.state === 'completed' ||
-        round.destination !== probe.endpointId ||
         round.generation !== probe.generation
       )
         return;
       const revision = revisionById(db, round.revision);
       if (!revision) return;
-      const target = dispatchTarget(db, revision);
-      if (target.kind !== 'remote') return;
+      const target = savedModel(db, revision);
+      if (
+        target?.endpoint.id !== probe.endpointId ||
+        target.connection.id !== round.destination
+      )
+        return;
       const active = activeRuntime(db, target);
       if (
         (active?.generation ?? 0) !== round.generation ||
-        bindingOf(target, active) !== round.binding ||
+        bindingOf(target) !== round.binding ||
         (active && active.state !== 'ready')
       )
         return;
@@ -712,34 +741,17 @@ export class AiRuntime {
     const row = runtime(db, probe.endpointId);
     if (!row || row.generation !== probe.generation || row.state === 'ready')
       return;
-    const triggered = revisionById(db, row.revisionId);
-    const currentRevisions = snapshot(db).revisions;
-    const membership =
-      row.operation === 'embedding' && triggered
-        ? spaceMembership(db, triggered.id)
-        : undefined;
-    const activeTrigger =
-      triggered &&
-      (currentRevisions.some(({ id }) => id === triggered.id) ||
-        (membership &&
-          ['serving', 'building'].includes(membership.status) &&
-          embeddingRevisionUsable(db, triggered)))
-        ? triggered
-        : undefined;
-    const candidates = [
-      activeTrigger,
-      ...tasks
-        .filter(
-          (task) => (task === 'embedding') === (row.operation === 'embedding'),
-        )
-        .map((task) => resolveTask(db, task).revision),
-    ];
-    for (const revision of candidates) {
-      if (!revision || revision.endpointId !== row.endpointId) continue;
-      const target = dispatchTarget(db, revision);
-      if (target.kind === 'remote' && activeRuntime(db, target))
-        return { row, revision, target };
-    }
+    // Test with the model that failed while a step still uses it.
+    const candidates = recipes
+      .map((recipe) => apiModel(resolveCheck(db, recipe).selected))
+      .filter(
+        (target) =>
+          target?.endpoint.id === row.endpointId && activeRuntime(db, target),
+      );
+    const target =
+      candidates.find((item) => item?.revision.id === row.revisionId) ??
+      candidates[0];
+    return target && { row, revision: target.revision, target };
   }
 
   beginProbe(
@@ -865,7 +877,7 @@ export class AiRuntime {
       recoveredAtMs: now,
     });
     this.jobs.unblock(tx, endpointWait(row.endpointId));
-    this.retries.wake(tx, row.endpointId);
+    this.#wakeRetries(tx, row.endpointId);
     this.jobs.retireUnclaimed(tx, probeKey(row.endpointId));
   }
 
@@ -925,7 +937,7 @@ export class AiRuntime {
       .insert(aiTimeoutDiagnostics)
       .values({
         id,
-        destination: admission.target.endpoint.id,
+        destination: admission.target.connection.id,
         dueAt: at,
         binding: admission.binding,
         generation: admission.generation,
@@ -944,7 +956,7 @@ export class AiRuntime {
       ctx: JobContext,
       request: CallRequest,
       guards: DomainGuards,
-    ) => Promise<void | ReturnType<typeof defer>>,
+    ) => Promise<void | Disposition>,
   ) {
     this.retries.register();
     this.jobs.defineJobType({
@@ -968,8 +980,13 @@ export class AiRuntime {
           ctx.commitIfCurrent(guards, () => {});
           return;
         }
+        if (ctx.read((db) => !languageSettingsRow(db).enabled))
+          return { kind: 'blocked', reason: aiOff };
         const probe = {
-          endpointId: round.destination,
+          endpointId: ctx.read((db) => {
+            const revision = revisionById(db, round.revision);
+            return (revision && savedModel(db, revision)?.endpoint.id) ?? '';
+          }),
           generation: round.generation,
           diagnostic: id,
         };
@@ -994,7 +1011,7 @@ export class AiRuntime {
             task: round.task as Task,
             revisionId: round.revision,
             probe,
-            inference: probeInference(round.operation),
+            inference: probeInference,
           },
           guards,
         );
@@ -1040,13 +1057,15 @@ export class AiRuntime {
           captured.nextCheckAtMs > this.now()
         )
           return defer(captured.nextCheckAtMs);
+        if (ctx.read((db) => !languageSettingsRow(db).enabled))
+          return { kind: 'blocked', reason: aiOff };
         const target = ctx.read((db) => this.probeTarget(db, probe));
         if (!target) {
           ctx.commitIfCurrent(guards, (tx) => this.#retire(tx, captured));
           return;
         }
         // Never park the probe on the reason only it can wake.
-        if (this.#unsettled.has(probe.endpointId))
+        if (this.#unsettled.has(target.target.connection.id))
           return defer(this.now() + initialDelay);
         const disposition = await run(
           ctx,
@@ -1056,7 +1075,7 @@ export class AiRuntime {
             task: captured.task,
             revisionId: target.revision.id,
             probe,
-            inference: probeInference(captured.operation),
+            inference: probeInference,
           },
           guards,
         );
@@ -1117,18 +1136,14 @@ export class AiRuntime {
   }
 }
 
-function probeInference(operation: Operation): Inference {
-  return operation === 'embedding'
-    ? { kind: 'embedding', inputs: ['Accomplice connectivity check.'] }
-    : {
-        kind: 'language',
-        prompt: 'Return exactly {"ok":true} as JSON.',
-        jsonSchema: {
-          type: 'object',
-          properties: { ok: { type: 'boolean' } },
-          required: ['ok'],
-          additionalProperties: false,
-        },
-        outputLimit: 256,
-      };
-}
+const probeInference: Inference = {
+  kind: 'language',
+  prompt: 'Return exactly {"ok":true} as JSON.',
+  jsonSchema: {
+    type: 'object',
+    properties: { ok: { type: 'boolean' } },
+    required: ['ok'],
+    additionalProperties: false,
+  },
+  outputLimit: 256,
+};

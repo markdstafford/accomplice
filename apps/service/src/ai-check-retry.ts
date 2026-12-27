@@ -1,9 +1,9 @@
 import { and, eq, sql } from 'drizzle-orm';
 import {
   aiInputBudgets,
-  aiSubscriptionCalls,
-  subscription,
-  type Task,
+  connectionById,
+  languageSettingsRow,
+  resolveCheck,
 } from '@accomplice/ai';
 import { modelInputKey, modelInputWait, type Jobs } from '@accomplice/jobs';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
@@ -11,12 +11,12 @@ import { z } from 'zod';
 import type { CallRequest } from './ai-jobs.js';
 import { aiCheckRetry } from './schema/ai-check-retry.js';
 import { aiCheckKind } from './ai-check-kind.js';
-import { retireTeamTrial, subscriptionOwnerBlock } from './ai-subscription.js';
 
 const hour = 3_600_000;
 export const nextDayDelayMs = 24 * hour;
 const leaseCheckMs = 10_000;
-export const teamDestination = 'subscription:claude-team';
+/** Work whose step has no usable connection waits here. */
+export const needsSetup = 'needs-setup';
 const drainType = 'ai.retry.drain';
 const logicalKeyFor = (key: string) =>
   modelInputKey(
@@ -45,10 +45,6 @@ function carrier(db: ReadDatabase, id: number) {
 }
 export type RetryReason = NonNullable<Row['reason']>;
 type Basis = { logicalKey: string; id: string; input?: string };
-type RouteDestination = Pick<
-  Row,
-  'revision' | 'destination' | 'binding' | 'generation'
->;
 
 // Named aliases for status/retention reads; the primary-key join is always
 // r.job_id = j.id. Never read a historical Jobs payload.
@@ -91,14 +87,7 @@ export class AiCheckRetries {
     key: string,
     retiredJob: number,
   ) => number | undefined;
-  transferReply?: (
-    tx: DatabaseTransaction,
-    key: string,
-    oldJobId: number,
-    newJobId: number,
-  ) => void;
   releaseReply?: (tx: DatabaseTransaction, key: string, job: number) => void;
-  teamTrialInterrupted?: (tx: DatabaseTransaction) => void;
   rebindProducer?: (
     tx: DatabaseTransaction,
     row: RetryCarrier,
@@ -184,7 +173,8 @@ export class AiCheckRetries {
       basis: basis.id,
       revision: request.revisionId,
       task: request.task,
-      checkKind: aiCheckKind(request.task, request.recipe),
+      checkKind: aiCheckKind(request.recipe),
+      recipe: request.recipe ?? null,
       viewer: request.owner?.viewer ?? null,
       source: request.owner?.source ?? null,
       address: request.owner?.address ?? null,
@@ -230,7 +220,8 @@ export class AiCheckRetries {
       basis: basis.id,
       revision: request.revisionId,
       task: request.task,
-      checkKind: aiCheckKind(request.task, request.recipe),
+      checkKind: aiCheckKind(request.recipe),
+      recipe: request.recipe ?? null,
       viewer: request.owner?.viewer ?? null,
       source: request.owner?.source ?? null,
       address: request.owner?.address ?? null,
@@ -500,109 +491,70 @@ export class AiCheckRetries {
     this.wake(tx, row.destination);
   }
 
-  changeRoute(
-    tx: DatabaseTransaction,
-    task: Task,
-    previousRevision: string,
-    routeOnly: boolean,
-    replacement?: RouteDestination,
-  ) {
+  /**
+   * Keep saved waits with the connection their step uses now. A move keeps the
+   * due time, the phase and what is known about an unanswered send. Work that
+   * stopped under an earlier model may try the new one. Returns every input
+   * that still waits.
+   */
+  follow(tx: DatabaseTransaction, destination?: string) {
+    const waiting = new Set<string>();
     const rows = tx.db
       .select()
       .from(aiCheckRetry)
       .where(
         and(
-          eq(aiCheckRetry.revision, previousRevision),
-          eq(aiCheckRetry.task, task),
+          sql`${aiCheckRetry.recipe} IS NOT NULL`,
+          destination === undefined
+            ? undefined
+            : eq(aiCheckRetry.destination, destination),
         ),
       )
       .all();
-    const pinned = new Set<string>();
+    const choices = new Map<string, ReturnType<typeof resolveCheck>>();
     for (const row of rows) {
-      if (
-        routeOnly &&
-        replacement &&
-        row.destination === teamDestination &&
-        (row.state === 'waiting' || row.state === 'released')
-      ) {
-        // Team's grant no longer covers this task. Keep the deadline and
-        // phase, but take a new place in the API endpoint's recovery batch.
-        this.#save(tx, {
-          ...row,
-          ...replacement,
-          state: 'waiting',
-          batch: false,
-          diagnostic: null,
-          reason:
-            row.reason === 'team-review' ||
-            row.reason === 'team-permission' ||
-            row.reason === 'session'
-              ? 'connection'
-              : row.reason,
-          changedAt: this.now(),
-        });
-        this.wake(tx, row.destination);
-        this.wake(tx, replacement.destination);
-        pinned.add(row.logicalKey);
-        continue;
-      }
-      if (row.state === 'sending' || (routeOnly && row.state !== 'stopped')) {
-        // A continuing carrier owns its pin. The replacement route may only
-        // be selected after a guarded withdrawal or producer rebind.
-        pinned.add(row.logicalKey);
-        continue;
-      }
-      if (row.batch) this.wake(tx, row.destination);
-      this.#delete(tx, row.logicalKey);
-      if (row.state === 'stopped')
+      const recipe = row.recipe!;
+      const choice = choices.get(recipe) ?? resolveCheck(tx.db, recipe);
+      choices.set(recipe, choice);
+      const { selected } = choice;
+      if (row.state === 'stopped') {
+        if (!selected || selected.revision.id === row.revision) continue;
+        this.#delete(tx, row.logicalKey);
         this.jobs.wakeChangedModelRoute(tx, modelInputWait(row.logicalKey));
-      else {
-        // A material edit may withdraw an endpoint. Wake the existing
-        // claimant without changing the trigger sequence or erasing its pin.
-        pinned.add(row.logicalKey);
-        this.jobs.unblock(tx, modelInputWait(row.logicalKey));
+        continue;
       }
+      waiting.add(row.logicalKey);
+      // A call in flight still belongs to the connection that took it.
+      if (row.state === 'sending') continue;
+      const next = selected?.connection.id ?? needsSetup;
+      if (next === row.destination) continue;
+      this.#save(tx, {
+        ...row,
+        destination: next,
+        ...(selected && {
+          revision: selected.revision.id,
+          binding: String(selected.connection.activeBinding),
+          generation: 0,
+        }),
+        state: row.state === 'released' ? 'waiting' : row.state,
+        batch: false,
+        diagnostic: null,
+        reason: selected || hasSavedSend(row) ? row.reason : 'needs-setup',
+        changedAt: this.now(),
+      });
+      this.wake(tx, row.destination);
+      this.wake(tx, next);
     }
-    return pinned;
+    return waiting;
   }
 
-  continueRoute(
-    tx: DatabaseTransaction,
-    job: CallRequest['job'],
-    payload: unknown,
-  ) {
-    const row = this.#row(tx.db, logicalKeyFor(job.key));
-    if (
-      row?.jobId !== job.id ||
-      row.trigger !== job.lastTriggerSeq ||
-      row.destination === teamDestination ||
-      (row.state !== 'waiting' && row.state !== 'released')
-    )
-      return false;
-    const prior = tx.db.get<{ type: string; priority: number }>(sql`
-      SELECT type, base_priority AS priority FROM jobs WHERE id = ${job.id}
-    `);
-    if (!prior) return false;
-    // Keep any newer handler's payload and park. Otherwise enqueue from the
-    // current guarded capture, never from the old job's stored payload.
-    const waiting = tx.db.get<Pick<Carrier, 'id' | 'trigger'>>(sql`
-      SELECT id, last_trigger_seq AS trigger FROM jobs
-      WHERE key = ${job.key} AND execution_mode = 'handler' AND state IN ('pending', 'blocked')
-    `);
-    const next =
-      waiting ??
-      carrier(
-        tx.db,
-        this.jobs.enqueue(tx, {
-          ...prior,
-          key: job.key,
-          payload,
-        }),
-      )!;
-    this.transferReply?.(tx, job.key, job.id, next.id);
-    this.#save(tx, { ...row, jobId: next.id, trigger: next.trigger });
-    this.wake(tx, row.destination);
-    return true;
+  wakeAll(tx: DatabaseTransaction) {
+    for (const { destination } of tx.db
+      .selectDistinct({ destination: aiCheckRetry.destination })
+      .from(aiCheckRetry)
+      .where(sql`${aiCheckRetry.state} IN ('sending', 'waiting', 'released')`)
+      .all())
+      this.wake(tx, destination);
   }
 
   stoppedCarrier(db: ReadDatabase, key: string, jobId: number) {
@@ -657,30 +609,13 @@ export class AiCheckRetries {
         tx.db
           .run(sql`UPDATE ai_usage SET outcome = 'indeterminate', finished_at_ms = ${now}
           WHERE id = ${row.callId} AND outcome = 'started'`);
-      let budgetId = row.basis;
-      if (row.destination === teamDestination && row.callId) {
-        const team = tx.db
-          .update(aiSubscriptionCalls)
-          .set({ status: 'settled', handoff: 'indeterminate' })
-          .where(
-            and(
-              eq(aiSubscriptionCalls.id, row.callId),
-              eq(aiSubscriptionCalls.status, 'possible'),
-            ),
-          )
-          .returning({ budget: aiSubscriptionCalls.basis })
-          .get();
-        if (team) budgetId = team.budget;
-        if (retireTeamTrial(tx, row.callId, Date.now()))
-          this.teamTrialInterrupted?.(tx);
-      }
       if (row.mode !== 'next-day')
         tx.db
           .update(aiInputBudgets)
           .set({
             reservations: sql`max(0, ${aiInputBudgets.reservations} - 1)`,
           })
-          .where(eq(aiInputBudgets.id, budgetId))
+          .where(eq(aiInputBudgets.id, row.basis))
           .run();
       // A carrier that is reclaimed will encounter the same saved slot.
       this.#save(tx, {
@@ -702,14 +637,15 @@ export class AiCheckRetries {
         });
       this.releaseReply?.(tx, row.jobKey, row.jobId);
     }
-    const team =
-      destination === teamDestination ? subscription(tx.db) : undefined;
-    const paused = team
-      ? !!team.pause ||
-        !!subscriptionOwnerBlock(team) ||
-        team.availability?.stage === 'inspect'
-      : !!tx.db.get(sql`SELECT 1 FROM ai_endpoint_runtime
-          WHERE endpoint_id = ${destination} AND state <> 'ready'`);
+    // Settling a call can leave its next attempt with another connection.
+    this.follow(tx, destination);
+    if (destination === needsSetup) return;
+    const connection = connectionById(tx.db, destination);
+    const paused =
+      !!connection &&
+      (!languageSettingsRow(tx.db).enabled ||
+        !!tx.db.get(sql`SELECT 1 FROM ai_endpoint_runtime
+          WHERE endpoint_id = ${connection.endpointId} AND state <> 'ready'`));
     tx.db.run(sql`UPDATE ai_check_retry SET batch = 0,
         state = CASE WHEN state = 'released' AND EXISTS (SELECT 1 FROM jobs
           WHERE id = ai_check_retry.job_id AND state = 'blocked') THEN 'waiting' ELSE state END
@@ -720,8 +656,7 @@ export class AiCheckRetries {
     const outstanding = tx.db.get(sql`
       SELECT 1 FROM ai_check_retry WHERE destination = ${destination} AND batch = 1
     `);
-    const trial = team?.availability?.stage === 'trial';
-    if (!paused && !outstanding && (!trial || !team?.availability?.trialCall)) {
+    if (!paused && !outstanding) {
       const due = tx.db
         .select()
         .from(aiCheckRetry)
@@ -735,18 +670,8 @@ export class AiCheckRetries {
             releasableCarrier,
           ),
         )
-        .orderBy(
-          ...(trial
-            ? [
-                sql`CASE WHEN coalesce(${aiCheckRetry.address}, ${aiCheckRetry.logicalKey}) IN (
-                SELECT value FROM json_each(${JSON.stringify(team.availability?.suspects ?? [])})
-              ) THEN 2 WHEN ${aiCheckRetry.phase} = 0 THEN 0 ELSE 1 END`,
-              ]
-            : []),
-          aiCheckRetry.dueAt,
-          aiCheckRetry.jobId,
-        )
-        .limit(trial ? 1 : 2)
+        .orderBy(aiCheckRetry.dueAt, aiCheckRetry.jobId)
+        .limit(2)
         .all();
       for (const row of due) {
         let job = carrier(tx.db, row.jobId);
@@ -835,6 +760,7 @@ export class AiCheckRetries {
       },
     });
     this.jobs.registerRecovery((tx) => {
+      this.follow(tx);
       for (const { destination } of tx.db
         .selectDistinct({ destination: aiCheckRetry.destination })
         .from(aiCheckRetry)

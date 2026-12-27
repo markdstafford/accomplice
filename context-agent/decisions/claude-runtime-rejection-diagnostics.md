@@ -16,6 +16,8 @@ the boot-owned private log.
 - A prompt-yield snapshot is not a provider receipt, and observed starts include rejected frames.
 - One isolated best-effort append serves either runtime composition without changing settlement.
 
+The log event is still named `claude-team-runtime-rejection`.
+
 **Constraints:** Only the closed code/stage pairs, literal handoff observation, and bounded
 stream count may cross into diagnostics, with a fresh ordered list of fixed literals for
 `invalid-init`. A diagnostic failure drops metadata, not the worker's reply. No new file,

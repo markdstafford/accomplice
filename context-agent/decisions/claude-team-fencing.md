@@ -1,15 +1,15 @@
 ---
 date: 2026-12-25
-status: accepted
-superseded_by: null
+status: superseded
+superseded_by: ai-one-sender
 ---
 # Claude Team handoff and holds
 
 **Decision:** Use the immutable subscription target and a separate Team gate in the existing
 writer/broker path; keep accounted handoffs, answered allowances and unanswered schedules separate.
 
-**Superseded in part:** #234 replaced the grant, the single subscription record and the Team
-destination with [connections and check choices](ai-check-choices.md).
+**Superseded:** #234 replaced the grant, the single subscription record and the Team gate with
+[check choices](ai-check-choices.md) and [one sender](ai-one-sender.md).
 
 **Rationale:**
 - Before each handoff, check the current account, workspace, model, runtime, route

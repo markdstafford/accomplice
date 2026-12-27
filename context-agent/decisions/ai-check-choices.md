@@ -25,7 +25,8 @@ which model it uses. Nothing else decides, and there is no older setting to fall
 
 **Constraints:** An answer is dropped at publication if its revision or connection binding was
 replaced. Off lets a call that already left publish. Maintenance commands obey Off; the Attention lab
-scores a chosen model regardless.
+scores a chosen model regardless. How a call then leaves
+is in [one sender](ai-one-sender.md).
 
 **Rejected:**
 - Keep the seven task routes beside the choices — two answers let checks go out while Settings

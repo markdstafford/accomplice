@@ -844,10 +844,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   0017 indexes scoped unit pages, reverse work lookups and recurrence anchors.
 - `packages/conversations/scripts/eval-grouping.ts` and `grouping/evaluation.ts` normalize
   and score the archive. `apps/service/src/grouping-maintenance.ts` handles the locked
-  provider path. See [grouping operation and tests](conversations.md#grouping-by-outcome).
+  provider path through the shared broker, with either kind of connection. See [grouping operation and tests](conversations.md#grouping-by-outcome).
 - `apps/service/src/sources/source-formation.int.test.ts` and `source-grouping*.int.test.ts` drive the formation walkthroughs over
   the emitted detail route. The development-only writer fixture supplies CommonRecords
-  and finished-outcome inputs; `grouping.test-support.ts` scripts language and vector responses.
+  and finished-outcome inputs; `grouping.test-support.ts` scripts language responses and the development-only
+  `vector-fixture.ts` gives made-up local vectors by phrase.
   `legacyConversationSeed` uses the current CommonRecords writer on a pre-0013 database:
   its access and place writes read the full `source_places` row, including 0028's
   `dm_peer` and 0039's `ordered`, `reference_only`, and `destination_observation`.
@@ -863,8 +864,15 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 
 ## AI configuration and Settings
 
-- `apps/service/src/ai-runtime.ts` owns writer-side pauses, input budgets and
-  `ai.endpoint.probe`. It separately schedules `ai.timeout.diagnostic` for first
+- **The path of a model call:** `ai-broker.ts` (order of steps) → `ai-adapters.ts` (one adapter per
+  connection kind; the only provider-specific code) → `ai-send-permits.ts` (permits an edit can
+  withdraw) → `ai-jobs.ts` (`AiDispatchWriter` inspects, saves the permit and settles). See
+  [one sender](../decisions/ai-one-sender.md). `ai-send-target.ts` is what the writer hands to an
+  adapter, `ai-send-ledger.ts` the unsettled sends, `ai-input-budget.ts` the paid answers per input.
+- `apps/service/src/ai-connection-health.ts` picks how a connection's health works:
+  `ai-endpoint-health.ts` for API keys, `ai-session-health.ts` over
+  `packages/ai/src/sessions.ts` for accounts.
+- `apps/service/src/ai-runtime.ts` joins health, ledger and saved waits for the writer. It separately schedules `ai.timeout.diagnostic` for first
   API timeouts. `ai-check-retry.ts` owns saved slots, the scoped batch drain
   and producer-owned rebinding of interrupted AI carriers (migration 0047).
   Slots are kept by connection and follow their step to the one it uses now.
@@ -875,8 +883,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   transport sanitizes codes and captures stop evidence before the broker crosses IPC.
   API inference uses a 45-second transport deadline and probe requests use ten
   seconds. Jobs' optional destination timing separates FIFO wait from a
-  grant-started guard. `claude-deadline.ts` supplies the shared absolute child
-  and parent Team cutoff.
+  grant-started guard. `claude-deadline.ts` supplies the cutoff shared by the Claude
+  child and its parent.
 - `apps/service/src/live/transport.ts` returns a typed catch-up response for
   Browse until a safe snapshot exists. Refresh can promote a short ordered prefix
   during import; the legacy whole-prefix eligibility rebuild is still in `visibility/replay.ts`.
@@ -899,8 +907,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   between preparing and committing a remote edit.
   `ai-jobs.ts` owns queue admission, the lease-fenced start and publication checks.
   `ai-setup.test-support.ts` sets AI up in tests with the owner's edits or the API.
-  `ai-worker-port.ts` and `ai-broker.ts` keep the credential-bearing network
-  call in the Keychain-owning process. `ai-fixture.ts` is test-only composition.
+  `ai-worker-port.ts` keeps the credential-bearing network call in the Keychain-owning
+  process. `ai-fixture.ts` is test-only composition.
+- `ai-service.test-support.ts` (`aiService()`) runs the queue, HTTP edits, adapters and writer in one
+  process with a fake clock. Use it for anything about connections: `ai-connections.test.ts` covers
+  several at once and permits, `ai-account-health.test.ts` one account's health and recovery.
   `ai-process.int.test.ts` uses it to check shared pauses and probe backoff at
   1,000 parked keys and streak recovery after five distinct bare 400s. The
   private fixture clock changes scheduling, not usage timestamps or Slack access.
@@ -1500,9 +1511,7 @@ job and foreground replay reconcile generated work from that suffix. The separat
   index so additive migrations don't stale the expectation. Native
   `installed.rs` tests the refusal path without starting a launch agent.
 
-### Claude Team subscription
-
-Sending through a Claude subscription is not wired between stages 1 and 2 of #234.
+### Claude accounts
 
 - `apps/service/src/claude-inspect.ts` runs the pinned SDK in a private process and validates the
   CLI identity, exact model selection, options and terminal result. It checks the
@@ -1525,9 +1534,9 @@ Sending through a Claude subscription is not wired between stages 1 and 2 of #23
   `boot()` to prove destination ownership. It uses the development-only conversation fixture
   and its worker clock, not prefix-rebuild tracing, which parks generated work. Both emitted
   tests share invented events and setup
-  through `claude-events.test-support.mjs` and `claude-team.test-support.ts`. The broker race
+  through `claude-events.test-support.mjs` and `claude-service.test-support.ts`. The broker race
   fixtures and staged migration tests cover the wider admission and storage boundaries.
-  See [Team integration notes](ai.md#claude-team-104).
+  See [integration notes](ai.md#claude-accounts).
 
 ### Normalized formation inputs (#151)
 

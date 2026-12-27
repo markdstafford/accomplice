@@ -47,7 +47,7 @@ export type NotReady =
   | Extract<CallResult, { status: 'credential-unavailable' }>
   /** The account does not match, or could not be reached. */
   | { status: 'seen'; seen: SessionObservation };
-export type AdapterRequest = Pick<
+type AdapterRequest = Pick<
   CallRequest,
   'inference' | 'recipe' | 'task' | 'probe'
 >;
@@ -89,10 +89,7 @@ function containsKey(value: unknown, key: string): boolean {
     );
   return false;
 }
-export function safeBody(
-  raw: string | null,
-  key: string | null,
-): string | null {
+function safeBody(raw: string | null, key: string | null): string | null {
   if (raw === null || !key) return raw;
   if (raw.includes(key)) return null;
   try {
@@ -102,7 +99,7 @@ export function safeBody(
   }
 }
 
-export type KeyReader = Pick<ManagedSecrets, 'readAi'>;
+type KeyReader = Pick<ManagedSecrets, 'readAi'>;
 /** A provider reached over HTTPS with the owner's key. */
 export function apiAdapter(
   secrets: KeyReader,

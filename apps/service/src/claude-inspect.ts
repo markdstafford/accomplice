@@ -68,7 +68,7 @@ function contradictsPlan(plan: string, label: string | null | undefined) {
   );
 }
 const sameEmail = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-// The pinned Team CLI supplies this guard even in safe mode. The control
+// The pinned CLI supplies this guard even in safe mode. The control
 // response attests its source. The turn's init event only promises name/path.
 const guardSource = z.literal('cc-plugin-sec-default@builtin');
 const guard = z.strictObject({

@@ -18,7 +18,7 @@ import {
 } from './sessions.js';
 
 /** Long enough to use a browser. An unpaid plan waits without an error. */
-export const signInLimitMs = 300_000;
+const signInLimitMs = 300_000;
 /**
  * One attempt to sign in. It has a private sign-in of its own, named after the
  * attempt, and no check can use that until the attempt is accepted.

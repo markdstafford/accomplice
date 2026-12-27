@@ -432,7 +432,7 @@ test('an unknown marker requires explicit null, and null survives serialization'
         expect(append.mock.calls[0]?.[0]).not.toBe(record);
         expect(await readFile(path, 'utf8')).toBe(
           JSON.stringify({
-            event: 'claude-team-runtime-rejection',
+            event: 'claude-runtime-rejection',
             ...record,
           }) + '\n',
         );
@@ -509,7 +509,7 @@ test('serialization projects fixed fields and copies a checked init list', async
         .map(
           (fields) =>
             JSON.stringify({
-              event: 'claude-team-runtime-rejection',
+              event: 'claude-runtime-rejection',
               ...fields,
             }) + '\n',
         )
@@ -618,7 +618,7 @@ test.each([
         expect(append).toHaveBeenCalledExactlyOnceWith(record);
         expect(log).toBe(
           JSON.stringify({
-            event: 'claude-team-runtime-rejection',
+            event: 'claude-runtime-rejection',
             ...record,
           }) + '\n',
         );

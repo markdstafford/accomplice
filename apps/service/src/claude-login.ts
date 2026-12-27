@@ -11,7 +11,7 @@ import {
 } from './claude-inspect.js';
 
 /** The pipe that `ClaudeFolders` watches, after stdio and the IPC channel. */
-export const runningFd = 4;
+const runningFd = 4;
 const patienceMs = 500;
 
 /** Resolves only after the sign-in has ended. */

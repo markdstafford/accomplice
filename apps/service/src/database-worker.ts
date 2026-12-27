@@ -317,13 +317,8 @@ async function start({
       fixtureClock?.clock.now,
       (tx) => db.afterCommit(tx, () => send({ type: 'ai_connections' })),
     );
-    const calls = new AiJobs(
-      db,
-      jobs,
-      aiPort.call,
-      dispatch,
-      readiness,
-      (event) => send({ type: 'job_event', event }),
+    const calls = new AiJobs(db, jobs, aiPort.call, dispatch, (event) =>
+      send({ type: 'job_event', event }),
     );
     let conversations: Conversations | undefined;
     let attention: Attention | undefined;

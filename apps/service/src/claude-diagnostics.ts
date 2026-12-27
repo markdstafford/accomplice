@@ -166,7 +166,7 @@ export function claudeDiagnosticAppender(
       writeSync(
         fd,
         JSON.stringify({
-          event: 'claude-team-runtime-rejection',
+          event: 'claude-runtime-rejection',
           ...projected,
         }) + '\n',
       );

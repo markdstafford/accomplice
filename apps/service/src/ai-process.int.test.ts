@@ -2315,7 +2315,7 @@ test.each([
       ] = entry;
       expect(log).toBe(
         JSON.stringify({
-          event: 'claude-team-runtime-rejection',
+          event: 'claude-runtime-rejection',
           reasonCode,
           stage,
           handoffObserved,

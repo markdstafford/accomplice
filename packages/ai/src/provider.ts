@@ -109,7 +109,7 @@ const listing = z.object({
   has_more: z.boolean().nullish(),
   last_id: z.string().nullish(),
 });
-export const catalogBounds = {
+const catalogBounds = {
   pages: 100,
   models: 10_000,
   bytes: 4 * 1024 * 1024,

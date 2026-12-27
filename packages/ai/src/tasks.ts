@@ -9,7 +9,7 @@ export const tasks = [
 ] as const;
 
 export type Task = (typeof tasks)[number];
-export type LanguageTask = Exclude<Task, 'embedding'>;
+type LanguageTask = Exclude<Task, 'embedding'>;
 export type Kind = 'language' | 'embedding';
 
 /**
@@ -45,15 +45,11 @@ function step<
     step: key,
     task,
     output,
-    modelType: 'language',
-    codec: 'json',
   } as const;
 }
 
 export type Recipe = keyof typeof checkSteps;
 export const recipes = Object.keys(checkSteps) as Recipe[];
-export const recipesFor = (task: LanguageTask) =>
-  recipes.filter((recipe) => checkSteps[recipe].task === task);
 
 /** Internal structured recipes are not additional routing settings. */
 export const asksRecipe = {

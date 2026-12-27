@@ -186,7 +186,7 @@ test('emitted boot logs an injected checked-runtime rejection to its own private
     });
     expect(await conversation<number>()).toBe(1);
     const expected = {
-      event: 'claude-team-runtime-rejection',
+      event: 'claude-runtime-rejection',
       reasonCode: 'assistant-error',
       stage: 'assistant',
       handoffObserved: true,

@@ -308,8 +308,8 @@ export function safeRevision(row: Revision) {
     target,
   };
 }
-export type StorageSince = (connectionId: string) => number | undefined;
-export function safeConnection(
+type StorageSince = (connectionId: string) => number | undefined;
+function safeConnection(
   db: AiReader,
   row: Connection,
   storageSince?: StorageSince,
@@ -360,7 +360,7 @@ function safeProfile(db: AiReader, revision: Revision) {
   };
 }
 /** The pinned embedding model behind Search, and whether it can run. */
-export function resolveSearch(db: AiReader): Readiness & {
+function resolveSearch(db: AiReader): Readiness & {
   revision: Revision;
 } {
   const row = db

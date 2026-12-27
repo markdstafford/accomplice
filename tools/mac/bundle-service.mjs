@@ -199,7 +199,7 @@ function stage() {
     };
     for (const name of Object.keys(dependencies).sort()) {
       // Match the exact SDK package extension in pnpm-workspace.yaml. The
-      // installed Team adapter opens no MCP sessions and ships no MCP peer.
+      // installed Claude adapter opens no MCP sessions and ships no MCP peer.
       if (
         pkg.name === '@anthropic-ai/claude-agent-sdk' &&
         pkg.version === '0.3.346' &&

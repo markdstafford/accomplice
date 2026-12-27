@@ -99,8 +99,8 @@ line(
 );
 console.log('\nAI (want 0 on every line)');
 line('AI keys saved', keys);
-line('Claude Team sign-ins', signIns);
-line('Claude Team calls', calls);
+line('Claude sign-ins', signIns);
+line('Claude calls', calls);
 line('Paid model calls', paid);
 line('Asks written by a model', generated);
 line('Titles, summaries and other model values', written);

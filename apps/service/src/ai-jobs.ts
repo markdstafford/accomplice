@@ -571,7 +571,6 @@ export class AiJobs {
     private readonly jobs: Jobs,
     private readonly call: CallPort,
     private readonly dispatch: AiDispatchWriter,
-    private readonly readinessChanged?: (tx: DatabaseTransaction) => void,
     private readonly log?: (event: JobEvent) => void,
   ) {
     dispatch.runtime.register((ctx, request, guards) =>

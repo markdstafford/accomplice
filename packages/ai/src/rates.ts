@@ -43,7 +43,7 @@ const rates: Record<string, readonly [number, number, number, number]> = {
   'claude-sonnet-4-6': [3, 15, 0.3, 3.75],
 };
 /** Who bills a call: nobody, a subscription allowance or an API provider. */
-export type Payer =
+type Payer =
   'local' | 'subscription' | Pick<Destination, 'protocol' | 'baseAddress'>;
 export function cost(
   payer: Payer,

@@ -17,7 +17,7 @@ import { aiEndpoints, aiProfiles } from '../schema.js';
 import type { Availability, ConnectionPause } from '../sessions.js';
 import type { SignIn } from '../sign-ins.js';
 
-export const connectionStates = ['setup', 'active', 'disconnected'] as const;
+const connectionStates = ['setup', 'active', 'disconnected'] as const;
 export const billingModes = [
   'subscription',
   'pay-as-you-go',

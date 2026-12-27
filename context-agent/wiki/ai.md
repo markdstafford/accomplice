@@ -167,7 +167,7 @@
   dependency; the SDK's bundled executable and unused MCP peer are excluded. The separate published
   Code executable is checked at `~/.local/share/claude/versions/2.1.328`. That pair is the only
   supported one. The models come from the account's own list, by resolved name.
-- The [Team guard decision](../decisions/claude-team-builtin-guard.md) pins
+- The [guard decision](../decisions/claude-builtin-guard.md) pins
   `cc-plugin-sec-default` at path `builtin`. Inspect and prepare require its exact
   `cc-plugin-sec-default@builtin` source, no other plugins, no reload errors or held
   result, and empty commands, skills and MCP lists before handing off. Other plans may
@@ -177,12 +177,9 @@
 - Sign-in detection (#122) adds only OS-derived `USER` to the shared allowlisted
   environment for every Claude command and the SDK-spawned process (`claudeLaunch`).
   A failed or blank OS lookup stops before starting either. The private worker's launch
-  environment adds only the folder. The CLI's plan must be a bare name; the SDK accepts an
-  absent or null label, or that name with an optional `claude ` before and a size after,
-  after case folding, without trimming.
-  The label does not replace matching the first-party email and organization, or the no-key
+  environment adds only the folder. The session's label does not replace matching the first-party email and organization, or the no-key
   check. The binding still uses the CLI organization ID. See
-  [the launch decision](../decisions/claude-team-launch-username.md).
+  [the launch decision](../decisions/claude-launch-username.md).
 - `ai_subscription_calls` links the reservation to usage and distinguishes confirmed, indeterminate
   and definite no-handoff. Measured tokens and observed continuation do not give a provider
   request count. Estimates require complete disjoint counters and exact list-price support; Haiku
@@ -233,3 +230,14 @@
   seed and related jobs. Use the separate development-only conversation fixture and advance
   its worker clock only after the pending summary job commits, past its recorded due time.
   This preserves the production debounce and leaves source access checks on wall time.
+
+## What is left of the single Claude Team account
+
+Nothing sends with these. They read old data, and new code must not add to them.
+
+- `historicalSubscription` and `historicalRemote` in `packages/ai/src/config.ts` and the contract:
+  saved profile revisions are immutable, and old results and usage still name them.
+- `HistoricalEvidence` in `packages/ai/src/connections.ts`: the evidence in old bindings.
+- `historicalIdentity` in `packages/ai/src/routing.ts`: lets an old result count for the same model.
+- Migration 0049 and its test: move old bindings and calls to the disconnected connection
+  `claude-team-history`, and rewrite the saved reasons `team-permission` and `team-review`.

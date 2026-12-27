@@ -37,7 +37,7 @@ import {
   type ModelCapabilities,
 } from './schema/connections.js';
 
-export type ApiEvidence = Destination & { kind: 'api'; keyVersion: number };
+type ApiEvidence = Destination & { kind: 'api'; keyVersion: number };
 export type AccountEvidence = {
   kind: 'account';
   /** Compared privately. Never shown. */
@@ -67,8 +67,8 @@ export type ListedModel = {
   capabilities: ModelCapabilities;
 };
 export const connectionLimit = 32;
-export const typedModelLimit = 100;
-export const typedModelBytes = 256;
+const typedModelLimit = 100;
+const typedModelBytes = 256;
 
 export const connectionById = (db: AiReader, id: string) =>
   db.select().from(aiConnections).where(eq(aiConnections.id, id)).get();
@@ -300,7 +300,7 @@ export const connectionForEndpoint = (db: AiReader, endpointId: string) =>
     .get();
 
 /** Current language profiles on a connection. */
-export function profilesOn(db: AiReader, connectionId: string): Revision[] {
+function profilesOn(db: AiReader, connectionId: string): Revision[] {
   return db
     .select({ revision: aiProfileRevisions })
     .from(aiProfiles)
@@ -533,7 +533,7 @@ export function disconnect(db: AiWriter, connectionId: string) {
 }
 
 /** Sends no one can finish any more. The saved answer to each is unknown. */
-export function settleOpenCalls(db: AiWriter, connectionId: string) {
+function settleOpenCalls(db: AiWriter, connectionId: string) {
   return db
     .update(aiSubscriptionCalls)
     .set({ status: 'settled', handoff: 'indeterminate' })

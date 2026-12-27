@@ -83,7 +83,7 @@ const hasSavedSend = (row: Row) =>
   row.phase > 0 || row.sentAt > 0 || row.mode === 'next-day';
 
 /** What the retry schedule asks about a connection. */
-export type RetryGate = {
+type RetryGate = {
   /** A result from it is still waiting to be saved. */
   storageBlocked(destination: string): boolean;
   /** Close its sends whose caller is gone. */

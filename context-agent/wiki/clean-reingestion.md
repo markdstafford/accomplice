@@ -23,7 +23,7 @@ For the signed app and its permanent data, use
   - Done, Mute, pins and follow-ups;
   - your manager, VIPs and important channels;
   - topics you own, and corrections to topics, people or properties;
-  - AI keys and the Claude Team sign-in;
+  - AI keys and the Claude sign-ins;
   - the Slack tokens. You paste the same two tokens again.
 - **Only one profile runs at a time.** All profiles on a Mac share one launch agent
   (`com.accomplice.service.dev`), one port, one lock and one Keychain password. Starting the

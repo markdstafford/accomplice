@@ -25,7 +25,7 @@ export type Execution = {
   lastTriggerSeq: number;
   attemptId: string;
 };
-export function findPin(db: AiReader, job: Execution) {
+function findPin(db: AiReader, job: Execution) {
   return db
     .select()
     .from(aiJobResolutions)
@@ -66,10 +66,7 @@ export function activeEmbeddingRevisions(
     .map(({ revision }) => parseRevision(revision));
 }
 
-export function embeddingRevisionUsable(
-  db: AiReader,
-  revision: Revision,
-): boolean {
+function embeddingRevisionUsable(db: AiReader, revision: Revision): boolean {
   // Persistent evidence is not enough when the runtime's file identity has changed.
   if (
     revision.target.kind !== 'local' ||

@@ -73,11 +73,11 @@ const localInput = z.strictObject({
   checksum: z.string().regex(/^(sha256:[a-f0-9]{64}|owner-pending-checksum)$/),
 });
 /** A model on one of the owner's connections. The connection holds the rest. */
-export const connectionTarget = z.strictObject({
+const connectionTarget = z.strictObject({
   kind: z.literal('remote'),
   connectionId: id,
 });
-export type ConnectionTarget = z.infer<typeof connectionTarget>;
+type ConnectionTarget = z.infer<typeof connectionTarget>;
 // Targets saved before connections existed. They explain old results and are
 // never used to send.
 const historicalRemote = z.strictObject({

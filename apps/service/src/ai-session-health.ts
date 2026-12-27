@@ -83,7 +83,7 @@ export class SessionHealth implements ConnectionHealth {
   #settle(
     tx: DatabaseTransaction,
     admission: Admission,
-    request: Pick<CallRequest, 'id' | 'basis' | 'owner'>,
+    request: Pick<CallRequest, 'id' | 'basis' | 'owner' | 'maintenance'>,
     outcome: SessionOutcome,
     now = this.now(),
   ) {
@@ -92,7 +92,11 @@ export class SessionHealth implements ConnectionHealth {
       id: request.id,
       connectionId: id,
       generation: admission.generation,
-      owner: request.owner?.address ?? request.basis?.logicalKey ?? request.id,
+      owner:
+        request.owner?.address ??
+        request.basis?.logicalKey ??
+        request.maintenance?.input ??
+        request.id,
     };
     this.#change(tx, id, (db) => settleSession(db, call, outcome, now));
   }

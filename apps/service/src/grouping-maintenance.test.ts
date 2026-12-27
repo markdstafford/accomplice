@@ -6,8 +6,9 @@ import { ApplicationDatabase } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
 import { runGroupingMaintenance } from './grouping-maintenance.js';
-import { chooseModel } from './ai-setup.test-support.js';
+import { chooseClaude, chooseModel } from './ai-setup.test-support.js';
 import { scriptedGrouping } from './grouping.test-support.js';
+import type { ClaudeCompletion, ClaudeRuntime } from './claude-runtime.js';
 import { acquireLocks } from './lock.js';
 import { canonicalDirectory } from './settings.js';
 
@@ -25,6 +26,13 @@ const input = {
     { code: 'slack_link' as const, left: 'a', right: 'b', marker: 'synthetic' },
   ],
   budget: 12000,
+};
+
+const judged = {
+  relation: 'same',
+  confidence: 'high',
+  reason: 'Scripted common outcome',
+  supportingMessageIds: ['a', 'b'],
 };
 
 test('maintenance refuses a live owner before opening the store or looking up credentials', async () => {
@@ -139,6 +147,56 @@ test('one-shot dispatch records each validation attempt without creating jobs', 
       reader.close();
     }
   } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a Claude account answers too, and a lost send is not repeated in the next run', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'grouping-claude-'));
+  const account = canonicalDirectory(home);
+  mkdirSync(account, { recursive: true, mode: 0o700 });
+  const filename = join(account, 'accomplice.sqlite');
+  const db = new ApplicationDatabase(filename);
+  db.migrate();
+  const seat = chooseClaude(db);
+  db.close();
+  let answer: ClaudeCompletion = { kind: 'ambiguous' };
+  const prompts: string[] = [];
+  const claudeRuntime: ClaudeRuntime = {
+    inspect: async () => ({ kind: 'matching', value: seat }),
+    prepare: async () => ({
+      kind: 'matching',
+      value: {
+        account: seat,
+        submit: async ({ prompt }) => {
+          prompts.push(prompt);
+          return answer;
+        },
+        close() {},
+      },
+    }),
+  };
+  const run = () =>
+    runGroupingMaintenance([input], {
+      accountHome: home,
+      env: {},
+      claudeRuntime,
+      wait: async () => {},
+    });
+  try {
+    expect(await run()).toEqual(['failed']);
+    expect(prompts).toHaveLength(1);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // One prompt retry, as in the service. After that it waits an hour.
+    expect(await run()).toEqual(['failed']);
+    expect(await run()).toEqual(['failed']);
+    expect(prompts).toHaveLength(2);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    answer = { kind: 'complete', text: JSON.stringify(judged) };
+    expect(await run()).toEqual(['same']);
+    expect(prompts).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
     rmSync(home, { recursive: true, force: true });
   }
 });

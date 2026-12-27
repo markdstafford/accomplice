@@ -191,7 +191,6 @@ test('a send from the wrong account waits for the owner, not for a look', async 
   s.answers.claude = () => ({
     kind: 'identity-or-billing',
     handedOff: true,
-    diagnostic: undefined,
   });
   s.ask('summary', 'one');
   await s.turn();

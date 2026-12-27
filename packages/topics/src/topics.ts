@@ -370,7 +370,7 @@ export class Topics implements ConversationProjectionObserver {
         tx.db.delete(bases).where(key).run();
       else {
         const next = live && this.#evaluation(tx.db, live, address);
-        if (next && this.#wasEvaluated(tx.db, address, next)) continue;
+        if (next && this.#answered(tx, address, next)) continue;
         this.#pruneOrStale(tx, address, live);
       }
       this.membership.publish(tx, this.viewer, address, live);
@@ -910,6 +910,12 @@ export class Topics implements ConversationProjectionObserver {
         ),
       )
       .get();
+    if (
+      previous?.born === born &&
+      previous.roster === roster &&
+      previous.fingerprint === fingerprint
+    )
+      return;
     const row = { viewer: this.viewer, address, born, roster, fingerprint };
     tx.db
       .insert(evaluations)
@@ -1007,7 +1013,17 @@ export class Topics implements ConversationProjectionObserver {
     };
   }
 
-  #wasEvaluated(db: ReadDatabase, address: string, next: Evaluation): boolean {
+  /**
+   * Does the saved answer still stand? A topic outside the question changes the
+   * roster only, so save that rather than ask the same question again.
+   */
+  #answered(tx: DatabaseTransaction, address: string, next: Evaluation) {
+    if (!this.#answers(tx.db, address, next)) return false;
+    this.#evaluated(tx, address, next);
+    return true;
+  }
+
+  #answers(db: ReadDatabase, address: string, next: Evaluation): boolean {
     const key = and(
       eq(evaluations.viewer, this.viewer),
       eq(evaluations.address, address),
@@ -1015,7 +1031,6 @@ export class Topics implements ConversationProjectionObserver {
     const previous = db.select().from(evaluations).where(key).get();
     if (
       previous?.born !== next.born ||
-      previous.roster !== next.roster ||
       previous.fingerprint !== next.fingerprint
     )
       return false;
@@ -1061,7 +1076,7 @@ export class Topics implements ConversationProjectionObserver {
     roster?: Topic[],
   ) {
     const next = this.#evaluation(tx.db, live, address, roster);
-    if (next && !this.#wasEvaluated(tx.db, address, next)) {
+    if (next && !this.#answered(tx, address, next)) {
       const request = obligations.row(this.viewer, address);
       return this.jobs.enqueue(tx, {
         ...request,
@@ -1080,8 +1095,7 @@ export class Topics implements ConversationProjectionObserver {
       if (!this.jobs.ownsAttempt(tx, job.job)) return;
       const live = binding(tx.db);
       const next = live && this.#evaluation(tx.db, live, data.address);
-      if (!live || !next || this.#wasEvaluated(tx.db, data.address, next))
-        return;
+      if (!live || !next || this.#answered(tx, data.address, next)) return;
       if (data.fingerprint && data.fingerprint !== next.fingerprint) {
         this.#enqueueIfDue(tx, live, data.address);
         return;
@@ -1124,10 +1138,7 @@ export class Topics implements ConversationProjectionObserver {
         const now = rowMessages(db, snapshot.live, data.address).map(
           ({ id }) => id,
         );
-        return (
-          snapshot.topology.every((id) => now.includes(id)) &&
-          topicRoster(this.#candidates(db, this.viewer)) === snapshot.roster
-        );
+        return snapshot.topology.every((id) => now.includes(id));
       },
       inputsUnchanged: (db: ReadDatabase) =>
         this.#evaluation(db, snapshot.live, data.address)?.fingerprint ===

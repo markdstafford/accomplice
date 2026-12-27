@@ -31,7 +31,7 @@ import {
   personalTopicBases,
   topicEmbeddingVersions,
 } from '../schema/topics.js';
-import { Topics } from '../topics.js';
+import { Topics, type TopicOptions } from '../topics.js';
 import { captureConversation } from './rows.js';
 import { saveBasis } from './storage.js';
 
@@ -39,11 +39,19 @@ const viewer = 'UOWNER';
 const sourceId = 'slack-fixture';
 const sam = { id: 'sam', name: 'Sam', material: ['participant-view:sam'] };
 const edit = (at: number) => ({ at, action: 'edit-' + at });
-function fixture() {
+function fixture(options: Partial<TopicOptions> = {}) {
   const db = new ApplicationDatabase(':memory:');
   db.migrate();
   registerSourceChanges(db);
-  const jobs = new Jobs(db);
+  const jobs = new Jobs(db, {
+    clock: {
+      now: Date.now,
+      timer(ms, run) {
+        const handle = setTimeout(run, ms);
+        return () => clearTimeout(handle);
+      },
+    },
+  });
   const p = new Properties(db, jobs);
   const records = new CommonRecords(db, p, jobs);
   p.registerItemKind(
@@ -68,6 +76,7 @@ function fixture() {
     prepare: () => false,
     generate: async () => ({ kind: 'finished' }),
     embeddings,
+    ...options,
   });
   topics.vectors!.register({
     kind: 'unit',
@@ -97,7 +106,7 @@ function fixture() {
     p.materialChanged(tx, sam.material[0]!, 1);
     p.materialAccessGained(tx, sam.material);
   });
-  return { db, p, records, topics, embeddings, vectors: topics.vectors! };
+  return { db, jobs, p, records, topics, embeddings, vectors: topics.vectors! };
 }
 
 function post(
@@ -242,6 +251,85 @@ test('ranking requires complete same-space scores but does not depend on roster 
     expect(rank()).toMatchObject({ scores: ranked, support: [] });
   } finally {
     f.db.close();
+  }
+});
+
+test('a topic that is not in the question does not ask it again', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const asked: string[] = [];
+  const f = fixture({
+    prepare: () => true,
+    generate: async (_job, prompt) => {
+      asked.push(prompt);
+      if (asked.length === 1) create('Offsite', 0.1);
+      const { topics, messageIds } = JSON.parse(prompt.split('\n').at(-1)!) as {
+        topics: { id: string }[];
+        messageIds: string[];
+      };
+      return {
+        kind: 'result',
+        value: {
+          judgments: topics.map(({ id }) => ({
+            topicId: id,
+            belongs: true,
+            reason: 'About launch',
+            supportingMessageIds: messageIds,
+          })),
+        },
+        provenance: {
+          task: 'topic-assignment',
+          provider: 'fixture',
+          model: 'fast',
+          profileId: 'fast',
+          profileRevision: 1,
+        },
+      };
+    },
+  });
+  const address = 'launch-row';
+  const ranked = new Map<string, number>();
+  vi.spyOn(f.embeddings, 'completeScores').mockReturnValue(ranked);
+  const create = (name: string, score: number) =>
+    f.db.transaction((tx) => {
+      const topic = f.topics.create(tx, { name }, edit(101));
+      ranked.set(topic.topicId, score);
+    });
+  const { message } = post(
+    f,
+    'CLAUNCH',
+    'Rollout',
+    undefined,
+    'Rollout options',
+  );
+  try {
+    f.db.transaction((tx) => {
+      tx.db
+        .insert(conversationProjectedRows)
+        .values({ viewer, address, born: 1, explanations: [] })
+        .run();
+      tx.db
+        .insert(conversationProjectedMembers)
+        .values({ viewer, address, messageId: message.id, ordinal: 0 })
+        .run();
+    });
+    create('Launch', 0.9);
+    f.jobs.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(asked).toHaveLength(1);
+    for (const name of ['Hiring', 'Budget']) {
+      create(name, 0.1);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(asked).toHaveLength(1);
+      expect(
+        f.db.transaction((tx) => f.topics.attentionInputs(tx, address)),
+      ).toMatchObject({ complete: true, values: [{ name: 'Launch' }] });
+    }
+  } finally {
+    const stopping = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+    f.db.close();
+    vi.useRealTimers();
   }
 });
 

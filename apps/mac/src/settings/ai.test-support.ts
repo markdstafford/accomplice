@@ -1,6 +1,7 @@
 import {
   aiCheckSteps,
   type AiConfiguration,
+  type AiEmbeddingsProgress,
   type RouteInput,
   type RouteOutput,
 } from '@accomplice/contract';
@@ -26,6 +27,19 @@ export const aiScenarios = [
   'unchecked',
   'stopped',
   'off',
+  'no-model',
+  'catalog-paged',
+  'duplicate-accounts',
+  'typed-models',
+  'model-rejected',
+  'account-unverified',
+  'retrying',
+  'storage-paused',
+  'provider-rejected',
+  'multiple-stops',
+  'unused-provider-stop',
+  'off-with-stop',
+  'embedding-download',
 ] as const;
 export type AiScenario = (typeof aiScenarios)[number];
 export const accounts = {
@@ -33,6 +47,34 @@ export const accounts = {
   second: 'morgan@personal.example.test · Personal',
   other: 'priya@example.test · Example Team',
 };
+/** Invented names, for a list longer than one page. */
+const many = ['aster', 'birch', 'cobalt', 'delta', 'ember', 'flint'].flatMap(
+  (name) =>
+    Array.from({ length: 20 }, (_, size) => name + '-' + (size + 1) + 'b'),
+);
+/** Keys and addresses that this service treats specially. */
+export const rejectedKey = 'rejected';
+export const silentAddress = 'https://silent.example.com';
+const ownerActs = new Set<Connection['reason']>([
+  'sign-in-required',
+  'account-changed',
+  'account-unverified',
+  'version-unsupported',
+  'isolation-unverified',
+  'key-rejected',
+  'key-missing',
+  'review-required',
+  'connection-unchecked',
+]);
+const pauseReasons = {
+  unauthorized: 'key-rejected',
+  quota: 'allowance-reached',
+  'rate-limited': 'rate-limited',
+  'server-error': 'server-error',
+  network: 'not-responding',
+  'provider-rejected': 'provider-rejected',
+  storage: 'storage-unavailable',
+} as const;
 const claude = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6'];
 const keyOf = ({ check, step }: Step | { check: string; step: string }) =>
   check + ':' + step;
@@ -54,6 +96,29 @@ export function createAiFixture(
   const models = new Map<string, string[]>();
   const choices = new Map<string, string | null>();
   const settings = { version: 1, enabled: false, main: null as string | null };
+  const waiting = {
+    conversations: undefined as number | undefined,
+    checks: new Map<string, number>(),
+  };
+  const embedding: { status: AiEmbeddingsProgress } = {
+    status: {
+      download: {
+        state: 'verified',
+        bytesReceived: 0,
+        totalBytes: null,
+        reason: null,
+        bytesPerSecond: null,
+      },
+      serving: {
+        spaceId: 'space',
+        profileId: 'local',
+        model: 'Qwen3-Embedding-0.6B',
+        available: true,
+      },
+      pendingReason: null,
+      rebuild: null,
+    },
+  };
 
   function connect(
     value: Pick<Connection, 'kind' | 'label'> & Partial<Connection>,
@@ -162,7 +227,139 @@ export function createAiFixture(
       target: { kind: 'remote', connectionId: connection.id },
     }).id;
 
-  if (scenario !== 'empty') {
+  /** An API key that works, with the models its provider lists. */
+  function apiKey(
+    name: string,
+    baseAddress: string,
+    keyEnding: string,
+    listed: string[],
+  ) {
+    const credential = id('credential');
+    credentials.push({
+      id: credential,
+      name,
+      version: 1,
+      keyPresent: true,
+      check: { status: 'valid', checkedAt: 1 },
+    });
+    const connection = addEndpoint({
+      name,
+      protocol:
+        name === 'Anthropic API key'
+          ? 'anthropic-messages'
+          : 'openai-compatible',
+      baseAddress,
+      credentialId: credential,
+    });
+    connection.keyEnding = keyEnding;
+    models.set(connection.id, listed);
+    return connection;
+  }
+  const chooseArea = (checks: string[], profileId: string) => {
+    for (const item of aiCheckSteps)
+      if (checks.includes(item.check)) choices.set(keyOf(item), profileId);
+  };
+  const legacy: AiScenario[] = [
+    'connected',
+    'waiting',
+    'timed-out',
+    'failed',
+    'already-connected',
+    'confirm',
+    'signed-out',
+    'review',
+    'unchecked',
+    'stopped',
+    'off',
+  ];
+  function several() {
+    const first = subscription(accounts.first);
+    const anthropic = apiKey(
+      'Anthropic API key',
+      'https://api.anthropic.com',
+      '4f2a',
+      claude,
+    );
+    const openai = apiKey(
+      'OpenAI API key',
+      'https://api.openai.com/v1',
+      '7d3e',
+      ['luna'],
+    );
+    const openrouter = apiKey(
+      'OpenRouter API key',
+      'https://openrouter.ai/api/v1',
+      '91c0',
+      ['kimi-k3.1', 'luna', ...many],
+    );
+    settings.main = choose('Main', first, claude[0]!);
+    settings.enabled = scenario !== 'off-with-stop';
+    waiting.conversations = 1250;
+    if (scenario === 'unused-provider-stop')
+      openrouter.reason = 'not-responding';
+    else {
+      chooseArea(['grouping'], choose('Grouping', openai, 'luna'));
+      chooseArea(
+        ['details', 'summary', 'outcome'],
+        choose('Summaries', anthropic, claude[1]!),
+      );
+      chooseArea(['topics'], choose('Topics', openrouter, 'kimi-k3.1'));
+    }
+    if (scenario === 'multiple-stops') {
+      openai.reason = 'key-rejected';
+      waiting.checks.set(openai.id, 340);
+    }
+    if (['multiple-stops', 'retrying', 'off-with-stop'].includes(scenario)) {
+      openrouter.reason = 'not-responding';
+      waiting.checks.set(openrouter.id, 93);
+    }
+    if (scenario === 'provider-rejected')
+      openrouter.reason = 'provider-rejected';
+    if (scenario === 'storage-paused') first.reason = 'storage-unavailable';
+    if (scenario === 'account-unverified') first.reason = 'account-unverified';
+    if (scenario === 'model-rejected')
+      Object.assign(profiles[0]!.check, {
+        status: 'invalid',
+        reason: 'model-unavailable',
+      });
+  }
+  if (scenario === 'no-model' || scenario === 'embedding-download') {
+    subscription(accounts.first);
+    if (scenario === 'embedding-download') {
+      Object.assign(embedding.status.download, {
+        state: 'downloading',
+        bytesReceived: 420e6,
+        totalBytes: 1.2e9,
+        bytesPerSecond: 8e6,
+      });
+      embedding.status.serving = null;
+      embedding.status.pendingReason = 'no-serving-space';
+    }
+  } else if (scenario === 'typed-models') {
+    const first = subscription(accounts.first);
+    settings.main = choose('Main', first, claude[0]!);
+    settings.enabled = true;
+    const gateway = apiKey(
+      'Company gateway',
+      'https://ai.example.com/v1',
+      '5b1d',
+      [],
+    );
+    gateway.capabilities.listsModels = false;
+  } else if (scenario === 'duplicate-accounts') {
+    const first = subscription(accounts.first);
+    const second = subscription(accounts.second);
+    settings.main = choose('Main', first, claude[0]!);
+    settings.enabled = true;
+    chooseArea(
+      ['details', 'summary', 'outcome'],
+      choose('Summaries', second, claude[1]!),
+    );
+    second.reason = 'sign-in-required';
+    waiting.checks.set(second.id, 52);
+    waiting.conversations = 1250;
+  } else if (scenario !== 'empty' && !legacy.includes(scenario)) several();
+  else if (scenario !== 'empty') {
     const first = subscription(accounts.first);
     settings.main = choose('Fast', first, claude[0]!);
     settings.enabled = scenario !== 'off';
@@ -191,13 +388,14 @@ export function createAiFixture(
       });
       const api = addEndpoint(
         {
-          name: 'Anthropic',
+          name: 'Anthropic API key',
           protocol: 'anthropic-messages',
           baseAddress: 'https://api.anthropic.com',
           credentialId: 'invented-provider',
         },
         'anthropic-default',
       );
+      api.keyEnding = '4f2a';
       const careful = choose('Careful', second, claude[1]!);
       const metered = choose('Metered', api, claude[1]!);
       choices.set('outcome:evidence', careful);
@@ -291,7 +489,18 @@ export function createAiFixture(
         break;
       case 'recheck':
         connection.signIn = null;
+        // What only waits for the provider has ended by now.
+        if (!ownerActs.has(connection.reason)) connection.reason = null;
+        if (connection.reason === 'connection-unchecked')
+          connection.reason = null;
         break;
+      case 'replace-key': {
+        const refused = body.secret === rejectedKey;
+        connection.state = 'active';
+        connection.reason = refused ? 'key-rejected' : null;
+        connection.keyEnding = body.secret.slice(-4);
+        break;
+      }
       case 'review-hold':
         connection.review = connection.reason = null;
         break;
@@ -316,6 +525,64 @@ export function createAiFixture(
     return connection;
   }
 
+  /** A connection as the service describes it, with what stopped it. */
+  function described(connection: Connection, detail: boolean): Connection {
+    const runtime = endpoints.find(
+      ({ id }) => id === connection.endpointId,
+    )?.runtime;
+    const reason =
+      connection.reason ??
+      (runtime ? pauseReasons[runtime.failureClass] : null);
+    const stopped = connection.state === 'active' && reason !== null;
+    const waits = waiting.checks.get(connection.id);
+    return {
+      ...connection,
+      reason,
+      nextCheckAtMs: connection.nextCheckAtMs ?? runtime?.nextCheckAtMs ?? null,
+      health: stopped
+        ? {
+            disposition: ownerActs.has(reason) ? 'owner' : 'retrying',
+            checking: false,
+            usedByEnabledCheck:
+              settings.enabled &&
+              aiCheckSteps.some((item) => {
+                const { profileId } = step(item);
+                const target = profiles.find(({ id }) => id === profileId)
+                  ?.current.target;
+                return (
+                  !!target &&
+                  'connectionId' in target &&
+                  target.connectionId === connection.id
+                );
+              }),
+          }
+        : null,
+      ...(detail && waits !== undefined && { waitingChecks: waits }),
+    };
+  }
+  function createApi(
+    body: Extract<RouteInput<'createAiConnection', 'body'>, { kind: 'api' }>,
+  ) {
+    const { name, protocol, baseAddress, secret } = body;
+    const connection = addEndpoint({
+      name,
+      protocol,
+      baseAddress,
+      credentialId: secret === undefined ? null : id('credential'),
+      allowInsecureLoopback: body.allowInsecureLoopback ?? false,
+    });
+    if (secret) connection.keyEnding = secret.slice(-4);
+    // Only the named companies can say which models they have.
+    if (!/anthropic|openai|openrouter/.test(baseAddress)) {
+      connection.capabilities.listsModels = false;
+      models.set(connection.id, []);
+    }
+    if (secret === rejectedKey) connection.reason = 'key-rejected';
+    else if (baseAddress === silentAddress)
+      connection.reason = 'connection-unchecked';
+    return connection;
+  }
+
   async function reply(
     method: string,
     path: string,
@@ -326,13 +593,23 @@ export function createAiFixture(
     if (method === 'GET')
       switch (name) {
         case 'connections':
-          return { items: connections };
+          return {
+            items: connections.map((c) =>
+              described(c, query.get('detail') === 'settings'),
+            ),
+          };
         case 'endpoints':
           return { items: endpoints };
         case 'credentials':
           return { items: credentials };
         case 'configuration':
-          return configuration();
+          return {
+            ...configuration(),
+            ...(query.get('detail') === 'settings' &&
+              waiting.conversations !== undefined && {
+                waitingConversations: waiting.conversations,
+              }),
+          };
         case 'readiness':
           return {
             items: [
@@ -361,18 +638,23 @@ export function createAiFixture(
             : { items: profiles };
         case 'models': {
           const listed = connections.filter(
-            (c) => c.id === query.get('connection') && c.state === 'active',
+            (c) =>
+              c.state === 'active' &&
+              (query.get('connection') ?? c.id) === c.id,
           );
+          const items = listed.flatMap((c) =>
+            (models.get(c.id) ?? []).map((model) => ({
+              connectionId: c.id,
+              id: model,
+              type: 'language',
+              source: c.capabilities.listsModels ? 'listed' : 'typed',
+            })),
+          );
+          const from = Number(query.get('after') ?? 0);
+          const to = from + Number(query.get('limit') ?? 50);
           return {
-            items: listed.flatMap((c) =>
-              (models.get(c.id) ?? []).map((model) => ({
-                connectionId: c.id,
-                id: model,
-                type: 'language',
-                source: c.capabilities.listsModels ? 'listed' : 'typed',
-              })),
-            ),
-            next: null,
+            items: items.slice(from, to),
+            next: to < items.length ? String(to) : null,
             lists: listed.map((c) => ({
               connectionId: c.id,
               checkedAtMs: models.has(c.id) ? 1 : null,
@@ -382,23 +664,7 @@ export function createAiFixture(
         case 'incomplete-checks':
           return { items: [], next: null, other: [] };
         case 'embeddings':
-          return {
-            download: {
-              state: 'verified',
-              bytesReceived: 0,
-              totalBytes: null,
-              reason: null,
-              bytesPerSecond: null,
-            },
-            serving: {
-              spaceId: 'space',
-              profileId: 'local',
-              model: 'Qwen3-Embedding-0.6B',
-              available: true,
-            },
-            pendingReason: null,
-            rebuild: null,
-          };
+          return embedding.status;
         case 'usage':
           return usage;
       }
@@ -407,11 +673,17 @@ export function createAiFixture(
         if (!(await waitForSave('configuration'))) return undefined;
         return configure(body);
       case 'connections': {
-        if (!target) return subscription();
-        return act(
-          connections.find((c) => c.id === target)!,
-          body,
-        );
+        if (!target) {
+          const wanted = body as RouteInput<'createAiConnection', 'body'>;
+          return described(
+            wanted.kind === 'api' ? createApi(wanted) : subscription(),
+            false,
+          );
+        }
+        const connection = connections.find((c) => c.id === target);
+        const { expectedVersion } = body as { expectedVersion: number };
+        if (connection?.version !== expectedVersion) return undefined;
+        return described(act(connection, body), false);
       }
       case 'credentials': {
         const { name } = body as RouteInput<'createAiCredential', 'body'>;
@@ -495,6 +767,8 @@ export function createAiFixture(
     configure,
     connections,
     profiles,
+    waiting,
+    embedding,
   };
 }
 const omitVersion = ({

@@ -259,7 +259,7 @@ Run `pnpm verify` before reporting implementation done. Fix failures and list an
 
 Each story ends in a reviewable state. Keep the existing first-run screen until story 3; no temporary Settings screen. This list doesn't authorize implementation.
 
-- [ ] **Story: Replace Settings › AI with one page**
+- [x] **Story: Replace Settings › AI with one page**
   - [x] **Task: Project Settings health and repair data**
     - **Description**: Add opt-in counts, safe key hints, compact health for subscription and API providers, and the active-use flag. Reuse current checks and schedulers.
     - **Acceptance criteria**:
@@ -267,19 +267,19 @@ Each story ends in a reviewable state. Keep the existing first-run screen until 
       - [x] Each current reason and API pause class has tested disposition and repair behavior. Retry-only storage has no Try now. The active-use flag follows current saved assignments and On/Off, not readiness or count.
       - [x] Key replacement updates only the active binding hint; both kinds of provider disconnect through the same action. Try now cannot bypass Off, review, or provider retry floors.
     - **Dependencies**: None.
-  - [ ] **Task: Build the reusable provider list**
+  - [x] **Task: Build the reusable provider list**
     - **Description**: Implement inline company-first connection, model-name editing, disambiguation and shared repair actions.
     - **Acceptance criteria**:
-      - [ ] Fake providers connect only by supported methods. Waiting, cancel/refusal, changed-account confirmation, typed models, key replacement and held review work without silently changing account.
-      - [ ] Provider row and warning share status and pending action. Disconnect tests cover main On and Off, exceptions and unused providers without implying automatic restart.
-      - [ ] Reasons and actions use approved copy and no links point to removed screens.
+      - [x] Fake providers connect only by supported methods. Waiting, cancel/refusal, changed-account confirmation, typed models, key replacement and held review work without silently changing account.
+      - [x] Provider row and warning share status and pending action. Disconnect tests cover main On and Off, exceptions and unused providers without implying automatic restart.
+      - [x] Reasons and actions use approved copy and no links point to removed screens.
     - **Dependencies**: Task: Project Settings health and repair data.
-  - [ ] **Task: Replace the AI tab strip and verify Settings**
+  - [x] **Task: Replace the AI tab strip and verify Settings**
     - **Description**: Compose the seven sections: shared model picker, exceptions, read-only Supporting models and Usage among them. Update the Settings fixtures with the replacement.
     - **Acceptance criteria**:
-      - [ ] All catalog pages are searchable, nothing is picked automatically, each area writes all its steps, and an explicit same-main override stays put. A failed save preserves the old choice.
-      - [ ] Similar text always shows the approved read-only status or progress, including verification, retry, failure, unavailable and preparation. A verified file alone isn't Ready, and no old space/profile wording reaches the row or its accessible names.
-      - [ ] The seven sections follow the specified order. Usage opens and closes in place, starts closed, and requests nothing while closed. Settings browser and prototype comparisons cover the result.
+      - [x] All catalog pages are searchable, nothing is picked automatically, each area writes all its steps, and an explicit same-main override stays put. A failed save preserves the old choice.
+      - [x] Similar text always shows the approved read-only status or progress, including verification, retry, failure, unavailable and preparation. A verified file alone isn't Ready, and no old space/profile wording reaches the row or its accessible names.
+      - [x] The seven sections follow the specified order. Usage opens and closes in place, starts closed, and requests nothing while closed. Settings browser and prototype comparisons cover the result.
     - **Dependencies**: Task: Build the reusable provider list.
 - [ ] **Story: Show provider trouble outside Settings**
   - [ ] **Task: Extend shared warning components**

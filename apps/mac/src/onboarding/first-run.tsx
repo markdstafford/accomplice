@@ -22,7 +22,7 @@ import {
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { ApiError } from '@accomplice/sdk';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { AiSettings } from '../ai/settings.js';
+import { AiSetup } from '../ai/setup.js';
 import type { Session } from '../live/use-live-view.js';
 import {
   ImportantChannels,
@@ -473,11 +473,10 @@ export function FirstRun({
             Summaries, asks, and model rules wait for AI. Slack, views, and
             formal rules still work. Embeddings aren’t required to continue.
           </p>
-          <AiSettings
+          <AiSetup
             cache={cache}
             session={session}
             healthy
-            setupOnly
             primaryEditor={!showPrimary}
             reportReady={languageReady}
             reportBusy={reportBusy}

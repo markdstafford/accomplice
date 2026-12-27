@@ -72,7 +72,7 @@ export function createSettingsFixture(
   }
   const choices = {
     themeMode: query.get('scheme') ?? 'system',
-    accent: 'teal',
+    accent: query.get('accent') ?? 'teal',
     typeface: query.get('font') ?? 'inter',
     density: query.get('density') ?? 'compact',
   };

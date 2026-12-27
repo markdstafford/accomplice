@@ -1,6 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Button, DataTable, Dialog, SettingsActions } from '@accomplice/ui';
+import {
+  Button,
+  DataTable,
+  Dialog,
+  SettingsActions,
+  SettingsHeading,
+} from '@accomplice/ui';
 import type {
   AiCheckKind,
   AiIncompleteCheck,
@@ -37,12 +43,12 @@ const reasonText: Record<Status['reason'], string> = {
   'rate-limited': 'The AI provider is limiting requests.',
   quota: 'Your AI account reached its usage or spending limit.',
   key: 'The AI provider rejected the API key or its permissions.',
-  settings: "The AI provider rejected this profile's model or settings.",
+  settings: 'The provider rejected this model or its settings.',
   rejected: 'The AI provider rejected this check.',
   refusal: 'The AI provider declined to answer.',
   unreadable: "Accomplice couldn't read the AI provider's answer.",
-  'input-too-long': 'This conversation is too long for the current AI profile.',
-  truncated: 'The answer is longer than this AI profile allows.',
+  'input-too-long': 'This conversation is too long for the current model.',
+  truncated: 'The answer is longer than this model allows.',
   interrupted: 'This check stopped before the answer arrived.',
   'service-stopped': 'Accomplice stopped before the answer arrived.',
   'needs-setup': 'This check was waiting for AI setup.',
@@ -60,20 +66,19 @@ const reasonFor = ({ reason, condition }: Status) =>
         : condition === 'setup'
           ? 'This check is waiting for AI setup.'
           : reasonText[reason];
-function nextStep(row: Status, ownerless: boolean, fixedLimit: boolean) {
+function nextStep(row: Status) {
   switch (row.condition) {
     case 'off':
       // The reason says it already, unless there is more to say.
       return row.reason === 'send-unknown' ? 'AI is off.' : undefined;
     case 'setup':
-      return 'Connect a provider, choose a model, and turn on AI in AI Settings.';
+      return 'Connect a provider, choose a model, and turn on AI.';
     case 'review':
-      return 'Review the connection in AI Settings to continue this check.';
+      return 'Review the provider in Settings › AI to continue this check.';
   }
-  if (row.reason === 'key')
-    return 'Check the key in Endpoints and credentials.';
+  if (row.reason === 'key') return "Check the provider's key in Settings › AI.";
   if (row.reason === 'settings')
-    return 'Check the model and settings in Profiles.';
+    return 'Check the selected model in Settings › AI.';
   switch (row.condition) {
     case 'provider':
       return 'Accomplice will try again when the AI provider is available.';
@@ -96,31 +101,23 @@ function nextStep(row: Status, ownerless: boolean, fixedLimit: boolean) {
       return 'Accomplice will try again on ' + date + ' at ' + time + '.';
     }
     case 'stopped':
-      if (row.reason === 'input-too-long')
-        return ownerless
-          ? 'To check it, choose a profile that accepts longer content.'
-          : 'To check it, choose a profile that accepts longer conversations.';
-      if (row.reason === 'truncated')
-        return fixedLimit
-          ? 'To check it, choose a profile that allows longer answers.'
-          : 'To check it, raise the output limit in Profiles.';
-      return ownerless
-        ? 'Accomplice will try again when the content or the AI profile changes.'
-        : 'Accomplice will try again when this conversation or the AI profile changes.';
+      return row.reason === 'input-too-long'
+        ? 'Choose a model that accepts longer content.'
+        : row.reason === 'truncated'
+          ? 'Choose a model that allows longer answers.'
+          : 'Accomplice will try again when the content or selected model changes.';
   }
 }
 
 function CheckStatus({
   row,
   ownerless = false,
-  fixedLimit,
 }: {
   row: Status;
   ownerless?: boolean;
-  fixedLimit: boolean;
 }) {
   const reason = reasonFor(row);
-  const next = nextStep(row, ownerless, fixedLimit);
+  const next = nextStep(row);
   return (
     <>
       <p>
@@ -146,15 +143,10 @@ export function IncompleteChecks({
   session,
   accessEpoch,
   timeline,
-  refreshVersion,
-  fixedLimit,
 }: {
   session: Session;
   accessEpoch: number;
   timeline?: TimelineEnvironment | undefined;
-  refreshVersion: number;
-  /** The model this check uses has no output limit the owner can raise. */
-  fixedLimit: (check: AiCheckKind) => boolean;
 }) {
   const [pages, setPages] = useState<string[]>([]);
   const after = pages.at(-1);
@@ -168,7 +160,6 @@ export function IncompleteChecks({
       'incomplete-checks',
       visit,
       accessEpoch,
-      refreshVersion,
       after,
     ],
     queryFn: ({ signal }) =>
@@ -211,9 +202,18 @@ export function IncompleteChecks({
       });
   }
   const data = checks.isError ? undefined : checks.data;
+  // Nothing to say while every check finishes.
+  if (
+    !checks.isError &&
+    !after &&
+    !reader &&
+    !data?.items.length &&
+    !data?.other.length
+  )
+    return null;
   return (
-    <section aria-labelledby={visit}>
-      <h3 id={visit}>Incomplete checks</h3>
+    <section aria-label="Incomplete checks">
+      <SettingsHeading title="Incomplete checks" />
       {checks.isError ? (
         <>
           <p role="status">Accomplice couldn't load incomplete checks.</p>
@@ -251,10 +251,7 @@ export function IncompleteChecks({
                       </td>
                       <td>{checkLabel[item.check]}</td>
                       <td>
-                        <CheckStatus
-                          row={item}
-                          fixedLimit={fixedLimit(item.check)}
-                        />
+                        <CheckStatus row={item} />
                       </td>
                     </tr>
                   );
@@ -280,15 +277,11 @@ export function IncompleteChecks({
           )}
           {!!data.other.length && (
             <>
-              <h4>Other incomplete checks</h4>
+              <h3>Other incomplete checks</h3>
               {data.other.map((item) => (
                 <div key={JSON.stringify(item)}>
                   <p>{ownerlessLabel[item.check]}</p>
-                  <CheckStatus
-                    row={item}
-                    ownerless
-                    fixedLimit={fixedLimit(item.check)}
-                  />
+                  <CheckStatus row={item} ownerless />
                 </div>
               ))}
             </>

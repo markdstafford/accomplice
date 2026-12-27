@@ -11,106 +11,127 @@ const bytes = (count: number) =>
       : count >= 1e3
         ? Math.round(count / 1e3) + ' kB'
         : Math.round(count) + ' B';
+const number = new Intl.NumberFormat('en-US');
+const modelName = (model: string) => model.replace('-Embedding-', ' ');
+/** The one model Similar text uses, before the service can name it. */
+const pinned = 'Qwen3 0.6B';
+const here = 'Runs on this Mac';
 
-const reasonLabels = {
+type Status = AiEmbeddingsStatus | AiEmbeddingsProgress;
+const notUsed = 'Model verification failed. The file was not used.';
+const failed: Record<NonNullable<Status['download']['reason']>, string> = {
   transport: 'Model download interrupted.',
-  'checksum-mismatch': 'Model verification failed. The file was not used.',
+  'checksum-mismatch': notUsed,
+  'dimension-mismatch': notUsed,
   'runtime-unavailable': 'The local model runtime is unavailable.',
-  'dimension-mismatch':
-    'Model verification failed. The embedding dimension did not match.',
-  'insufficient-space': 'Free up disk space. Accomplice will check again.',
   storage: 'The local model could not be saved or read.',
+  'insufficient-space': 'Not enough disk space to set up the local model.',
+};
+const retrying: Partial<typeof failed> = {
+  'insufficient-space': 'Free up disk space. Accomplice will check again.',
+  'checksum-mismatch':
+    'The model file failed verification and was not used. Accomplice will download it again.',
+  transport: 'Model download interrupted. Accomplice will retry.',
 };
 
-export function EmbeddingStatus({
+/** What the local model's own file is waiting for, if anything. */
+function setup({ download: { state, reason }, serving }: Status) {
+  switch (state) {
+    case 'not-started':
+      return serving?.available
+        ? undefined
+        : 'Waiting to set up the local model.';
+    case 'verifying':
+      return 'Verifying the local model…';
+    case 'retrying':
+      return (
+        (reason && retrying[reason]) ?? 'Local model setup is waiting to retry.'
+      );
+    case 'failed':
+      return reason ? failed[reason] : 'Local model setup failed.';
+    default:
+      return undefined;
+  }
+}
+
+/** Whether related messages can be found now, and what is under way. */
+export function SimilarTextStatus({
   status,
   loading,
 }: {
-  status: AiEmbeddingsStatus | AiEmbeddingsProgress | undefined;
+  status: Status | undefined;
   loading: boolean;
 }) {
   if (!status)
     return (
-      <p role="status">
+      <div role="status">
         {loading
-          ? 'Loading embedding status…'
-          : 'Embedding status unavailable.'}
-      </p>
+          ? 'Loading Similar text status…'
+          : 'Similar text status is unavailable.'}
+      </div>
     );
   const { download, serving, pendingReason, rebuild } = status;
-  const downloadMessage = {
-    'not-started': 'Waiting to set up the local model.',
-    downloading: 'Downloading local model',
-    verifying: 'Verifying local model…',
-    verified: 'Local model file verified.',
-    retrying:
-      download.reason === 'insufficient-space'
-        ? reasonLabels['insufficient-space']
-        : download.reason === 'checksum-mismatch'
-          ? 'The file failed verification and was not used. Accomplice will download it again.'
-          : download.reason === 'transport'
-            ? 'Model download interrupted. Accomplice will retry.'
-            : 'Local model setup is waiting to retry.',
-    failed: download.reason
-      ? reasonLabels[download.reason]
-      : 'Local model setup failed.',
-  }[download.state];
+  const downloading = download.state === 'downloading';
+  const waiting = setup(status);
+  const total =
+    rebuild?.remaining == null
+      ? undefined
+      : rebuild.covered + rebuild.remaining;
+  const preparing = rebuild
+    ? rebuild.remaining === null
+      ? 'Preparing Similar text…'
+      : `Preparing Similar text · ${number.format(rebuild.covered)} ready · ${number.format(rebuild.remaining)} remaining`
+    : download.state === 'verified' &&
+        !serving?.available &&
+        pendingReason === 'no-serving-space'
+      ? 'Preparing Similar text…'
+      : undefined;
   return (
     <>
-      <div role="status" aria-atomic="true">
-        {downloadMessage && <p>{downloadMessage}</p>}
-        {serving && (
-          <p>
-            {serving.available ? 'Serving: ' : 'Previous space: '}
-            {serving.model}
-          </p>
+      <div role="status">
+        {serving?.available && (
+          <div>
+            Ready · {modelName(serving.model)} · {here}
+          </div>
         )}
-        {pendingReason && (
-          <p>
-            Similarity pending ·{' '}
-            {pendingReason === 'no-serving-space'
-              ? 'first index not ready'
-              : 'previous profile unavailable'}
-          </p>
-        )}
-        {rebuild && (
-          <p>
-            Building {rebuild.model} ·{' '}
-            {rebuild.remaining === null
-              ? 'Counting inputs…'
-              : 'Checking coverage'}
-          </p>
+        {waiting && <div>{waiting}</div>}
+        {preparing && !total && <div>{preparing}</div>}
+        {!serving?.available && !waiting && !preparing && !downloading && (
+          <div>Similar text is unavailable.</div>
         )}
       </div>
-      {download.state === 'downloading' && (
-        <p>
-          {bytes(download.bytesReceived)}
-          {download.totalBytes === null
-            ? ''
-            : ' of ' + bytes(download.totalBytes)}{' '}
-          {'bytesPerSecond' in download && download.bytesPerSecond != null && (
-            <>{bytes(download.bytesPerSecond)}/s </>
-          )}
+      {downloading && (
+        <>
+          <div>
+            {[
+              'Downloading ' +
+                bytes(download.bytesReceived) +
+                (download.totalBytes === null
+                  ? ''
+                  : ' of ' + bytes(download.totalBytes)),
+              ...('bytesPerSecond' in download &&
+              download.bytesPerSecond != null
+                ? [bytes(download.bytesPerSecond) + '/s']
+                : []),
+              pinned,
+              here,
+            ].join(' · ')}
+          </div>
           <progress
-            aria-label="Local model download"
+            aria-label="Similar text download"
             {...(download.totalBytes
               ? { max: download.totalBytes, value: download.bytesReceived }
               : {})}
           />
-        </p>
+        </>
       )}
-      {rebuild && rebuild.remaining !== null && (
-        <p>
-          {rebuild.covered} covered, {rebuild.remaining} remaining · checked
-          through change {rebuild.throughPosition}{' '}
-          {rebuild.covered + rebuild.remaining > 0 && (
-            <progress
-              aria-label="Embedding rebuild coverage"
-              max={rebuild.covered + rebuild.remaining}
-              value={rebuild.covered}
-            />
-          )}
-        </p>
+      {/* The counts move often, so they are not announced. */}
+      {preparing && !!total && <div>{preparing}</div>}
+      {rebuild && (
+        <progress
+          aria-label="Preparing Similar text"
+          {...(total ? { max: total, value: rebuild.covered } : {})}
+        />
       )}
     </>
   );

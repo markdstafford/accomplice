@@ -52,9 +52,9 @@
   Don't open a second SQLite writer after readiness: it invalidated the embedding worker's
   deferred transaction (`SQLITE_BUSY_SNAPSHOT`).
   See [commands](commands.md).
-- The Settings modal and confirmations use Radix Dialog. The AI sections use
-  an ARIA tablist with roving keyboard focus; the offline build did not have
-  the separate Radix Tabs dependency.
+- The Settings modal and confirmations use Radix Dialog. Settings › AI is
+  one page. First run keeps the older AI tabs (`setup.tsx`), an ARIA tablist with
+  roving keyboard focus, until it moves to the same pieces.
 - The AI GET reconciliation path uses the private slot's presence check, not
   its bytes. A locked/failing Keychain marks only that credential and its
   routes (`credential-unavailable`) until presence can be checked again. In
@@ -122,6 +122,11 @@
   access rules as the list of incomplete checks. Without the detail nothing is counted. Work with
   neither a saved check nor a conversation, such as grouping while no model is chosen, proves no
   access and is left out. If the count fails, the read succeeds without it.
+- Creating an API connection saves it even when its key is refused or its address doesn't answer.
+  The connect form then disconnects it and keeps what was typed, so a failed try leaves nothing
+  behind. `replace-key` overwrites the old key either way.
+- An `https` address needs a key: without one the connection never becomes active. Only literal
+  loopback over `http` works without a key.
 - `recheck` is also Try now. For a paused API provider it asks for the test at once, unless the
   provider named a later time (`next_check_at_ms` past `last_failure_ms + delay_ms`). It retires the
   pending test first, because Jobs keeps a delay of its own after a failed one. A recheck that meets

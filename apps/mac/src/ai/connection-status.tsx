@@ -181,7 +181,7 @@ export function OutputWarning({
       {format.format(warning.needed)} this task needs. Answers may be cut off.
       {warning.reasoningCounts && ' Reasoning counts against the limit.'}
       {warning.truncatedCalls > 0 &&
-        ' Truncated calls since this revision was saved: ' +
+        ' Truncated calls since these settings were saved: ' +
           format.format(warning.truncatedCalls) +
           '.'}
     </p>

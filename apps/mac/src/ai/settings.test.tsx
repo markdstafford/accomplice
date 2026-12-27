@@ -8,6 +8,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import {
   accounts,
   createAiFixture,
+  rejectedKey,
+  silentAddress,
   type AiScenario,
 } from '../settings/ai.test-support.js';
 import { AiSettings } from './settings.js';
@@ -70,18 +72,77 @@ const key = (target: Element, name: string) =>
       new KeyboardEvent('keydown', { key: name, bubbles: true }),
     );
   });
-async function options(label: string) {
-  await key(button(label), 'Enter');
-  await tick();
-  return [...document.querySelectorAll('[role="option"]')];
-}
-async function choose(label: string, option: string) {
-  const found = (await options(label)).find(
-    (node) => node.textContent === option,
+const menuItem = (label: string) =>
+  [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (node) => node.textContent === label,
   )!;
-  await key(found, 'Enter');
+async function pick(menu: string, item: string) {
+  await key(button(menu), 'Enter');
   await tick();
+  await act(async () => menuItem(item).click());
+  await tick(50);
 }
+const field = (label: string) =>
+  document.querySelector<HTMLInputElement>(
+    `[role="combobox"][aria-label="${label}"]`,
+  )!;
+const listed = () =>
+  [...document.querySelectorAll<HTMLElement>('[role="option"]')].map(
+    (node) => node.textContent,
+  );
+async function fill(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+async function search(label: string, words: string) {
+  await act(async () => {
+    field(label).focus();
+    field(label).click();
+  });
+  await fill(field(label), words);
+}
+/** Search for a model, then take the option with this exact name. */
+async function choose(label: string, option: string) {
+  await search(label, option === same ? '' : option);
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((node) => node.textContent === option)!
+      .click(),
+  );
+  await tick(50);
+}
+const same = 'Same as everything else';
+const leave = (label: string) => act(async () => field(label).blur());
+async function submit(label: string) {
+  await act(async () =>
+    document
+      .querySelector(`form[aria-label="${label}"]`)!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
+  );
+  await tick(50);
+}
+const dialog = () => document.querySelector('[role="dialog"]');
+async function answer(label: string) {
+  await act(async () =>
+    [...dialog()!.querySelectorAll('button')]
+      .find((node) => node.textContent === label)!
+      .click(),
+  );
+  await tick(50);
+}
+const entry = (name: string, index = 0) =>
+  [...document.querySelectorAll('[aria-label="Providers"] > li')].filter(
+    (node) => node.firstElementChild!.textContent!.startsWith(name),
+  )[index]!;
+const warnings = () =>
+  [...document.querySelectorAll('.ac-ui-banner')].map(
+    (node) => node.textContent,
+  );
 async function type(label: string, value: string) {
   const id = [...document.querySelectorAll('label')].find(
     (node) => node.textContent === label,
@@ -101,11 +162,7 @@ type Reply = (
   init: RequestInit | undefined,
 ) => Response | undefined;
 /** Open Settings on this scenario. `reply` answers before the service does. */
-async function open(
-  scenario: AiScenario,
-  reply: Reply = () => undefined,
-  setupOnly = false,
-) {
+async function open(scenario: AiScenario, reply: Reply = () => undefined) {
   const ai = createAiFixture(scenario);
   const sent: { path: string; body: unknown }[] = [];
   const client = createClient({
@@ -120,20 +177,13 @@ async function open(
     },
   });
   cache = new QueryClient();
-  const ready = vi.fn();
   const session = { id: 1, client };
   const show = () =>
     act(async () =>
       root.render(
         <QueryClientProvider client={cache}>
           <OverlayScope target={host}>
-            <AiSettings
-              session={session}
-              healthy
-              cache={cache}
-              setupOnly={setupOnly}
-              reportReady={ready}
-            />
+            <AiSettings session={session} healthy cache={cache} />
           </OverlayScope>
         </QueryClientProvider>,
       ),
@@ -143,7 +193,6 @@ async function open(
   return {
     ai,
     sent,
-    ready,
     async reopen() {
       await act(async () => root.render(null));
       await show();
@@ -155,357 +204,379 @@ const text = () => host.textContent;
 const refuse = (code: string, status: number) =>
   Response.json({ error: { code, message: 'Invented' } }, { status });
 
-test('one row sets every step of its checks, and different models show as such', async () => {
-  const { ai, sent } = await open('connected');
-  await choose('Grouping', 'Careful · ' + accounts.second);
-  const careful = ai.profiles.find(
-    ({ current }) => current.name === 'Careful',
-  )!;
-  expect(sent.at(-1)).toEqual({
-    path: 'configuration',
-    body: {
-      expectedVersion: 1,
-      checks: ['pair', 'split', 'cut-recheck'].map((step) => ({
-        check: 'grouping',
-        step,
-        profileId: careful.id,
-      })),
-    },
+const subscriptionModel = 'Haiku 5.5 · Anthropic subscription';
+
+test('the sections come in order, with no tabs, and usage reads nothing until it is shown', async () => {
+  const asked: string[] = [];
+  await open('catalog-paged', (path) => {
+    asked.push(path);
+    return undefined;
   });
-  expect(button('Attention').textContent).toBe('Metered · Anthropic');
-  // Something other than this page set one step on its own.
-  ai.configure({
-    checks: [{ check: 'attention', step: 'rules', profileId: careful.id }],
-  });
-  await tick(1000);
-  expect(button('Attention').textContent).toBe('Different models');
-  await choose('Attention', 'Use main model');
-  expect(sent.at(-1)!.body).toMatchObject({
-    checks: [
-      { check: 'new-requests', profileId: null },
-      { check: 'answered-requests', profileId: null },
-      { check: 'attention', profileId: null },
-    ],
-  });
-  expect(button('Attention').textContent).toBe('Use main model');
+  expect(document.querySelector('[role="tab"]')).toBeNull();
+  expect(
+    [...host.querySelectorAll('[role="switch"], h2, h3')].map(
+      (node) => node.textContent,
+    ),
+  ).toEqual([
+    'Use AI',
+    'Model',
+    'Except',
+    'Providers',
+    'Supporting models',
+    'Usage',
+  ]);
+  await seconds(6);
+  expect(asked).not.toContain('usage');
+  await click('Show usage');
+  expect(asked).toContain('usage');
+  expect(document.querySelector('[aria-label="AI usage"]')).not.toBeNull();
+  await click('Hide usage');
+  expect(document.querySelector('[aria-label="AI usage"]')).toBeNull();
 });
 
-test('AI turns on after a question, and off at once', async () => {
-  const { sent } = await open('off');
-  expect(text()).toContain('AI is off. Your model choices are saved.');
-  await click('Turn AI on');
-  expect(sent).toEqual([]);
-  const dialog = document.querySelector('[role="dialog"]')!;
-  expect(dialog.textContent).toContain(
-    'Send checks to the providers you chose?',
-  );
-  await act(async () =>
-    [...dialog.querySelectorAll('button')]
-      .find((node) => node.textContent === 'Turn AI on')!
-      .click(),
-  );
-  await tick();
-  expect(text()).toContain('AI is on.');
-  await click('Turn AI off');
-  expect(text()).toContain('AI is off. Your model choices are saved.');
-});
-
-test('AI cannot be turned on without a main model that works', async () => {
-  const { ai } = await open('off');
-  await click('Clear main model');
-  expect(button('Main model').textContent).toBe('Choose a main model');
-  expect(button('Turn AI on').disabled).toBe(true);
-  const metered = ai.profiles.find(
-    ({ current }) => current.name === 'Metered',
-  )!;
-  Object.assign(metered.check, { status: 'invalid', reason: 'unreachable' });
-  await tick(1000);
-  await choose('Main model', 'Metered · Anthropic');
-  expect(button('Turn AI on').disabled).toBe(true);
-  expect(text()).toContain('Could not reach the provider.');
-});
-
-test('a key whose models could not be read asks for a test and offers it', async () => {
-  await open('unchecked');
-  expect(text()).toContain(
-    'Needs setup: Test the endpoint to validate this route.',
-  );
-  await click('Edit endpoint');
-  await click('Check configuration');
-  await click('Routing');
-  expect(text()).not.toContain('Test the endpoint');
-});
-
-test.each([
-  [
-    'waiting',
-    'Waiting for sign-in… You need a paid Claude plan.',
-    ['Cancel sign-in'],
-  ],
-  [
-    'timed-out',
-    'Sign-in timed out. Try signing in again.',
-    ['Sign in', 'Cancel'],
-  ],
-  ['failed', 'Could not sign in. Try signing in again.', ['Sign in', 'Cancel']],
-  [
-    'already-connected',
-    'This account is already connected.',
-    ['Sign in', 'Cancel'],
-  ],
-  [
-    'confirm',
-    `Use ${accounts.other} instead? Accomplice will send messages to this account.`,
-    ['Confirm account', 'Cancel'],
-  ],
-  [
-    'signed-out',
-    "Accomplice couldn't connect to this account.Check this connection or sign in again.",
-    ['Sign in again', 'Check connection'],
-  ],
-] as const)(
-  'a sign-in that is %s shows the same after Settings reopens, with a way out',
-  async (scenario, message, exits) => {
-    const page = await open(scenario);
-    for (const reopened of [false, true]) {
-      if (reopened) await page.reopen();
-      await click('Subscriptions');
-      expect(text()).toContain(message);
-      for (const exit of exits) expect(button(exit).disabled).toBe(false);
-    }
-    await click(exits[0]);
-    if (scenario !== 'waiting' && scenario !== 'confirm')
-      expect(text()).toContain('Waiting for sign-in…');
-    else expect(text()).not.toContain(message);
-    if (scenario === 'confirm') expect(text()).toContain(accounts.other);
-  },
-);
-
-test('adding a subscription signs in, and its account names it', async () => {
+test('a fresh page asks for a provider, then a model, and turns nothing on by itself', async () => {
   const { ai, sent } = await open('empty');
-  await click('Subscriptions');
-  await click('Add subscription');
-  expect(sent).toEqual([]);
-  expect(text()).toContain('Accomplice does not ask for your password.');
-  expect(host.querySelector('input')).toBeNull();
-  await click('Sign in');
+  expect(text()).toContain(
+    'Connect a subscription or an API key to use AI in Accomplice.',
+  );
+  expect(field('Use for everything').placeholder).toBe(
+    'Connect a provider first',
+  );
+  expect(button('Use AI').disabled).toBe(true);
+  await pick('Connect a provider…', 'Anthropic');
+  expect(button('Connect a provider…')).toBeUndefined();
+  await submit('Connect Anthropic');
   expect(sent.map(({ body }) => body)).toEqual([
     { kind: 'claude-subscription' },
     { action: 'start-sign-in', expectedVersion: 1 },
   ]);
-  ai.finishSignIn(accounts.first);
-  await tick(1000);
-  expect(text()).toContain(accounts.first);
-  expect(text()).toContain('Connected');
   expect(text()).toContain(
-    'checks can cost money after the allowance runs out.',
+    'Waiting for you to sign in. Finish in your browser, then come back.',
   );
+  expect(text()).toContain('You need a paid plan to connect a subscription.');
+  ai.finishSignIn(accounts.first);
+  await seconds(6);
+  expect(entry('Anthropic subscription').textContent).toContain(
+    'Subscription · ' + accounts.first,
+  );
+  expect(field('Use for everything').value).toBe('');
+  expect(field('Use for everything').placeholder).toBe('Choose a model');
+  expect(text()).toContain('AI is off. Nothing is sent to your providers.');
+  expect(button('Use AI').disabled).toBe(true);
+  await choose('Use for everything', subscriptionModel);
+  expect(field('Use for everything').value).toBe(subscriptionModel);
+  expect(button('Use AI').getAttribute('aria-checked')).toBe('false');
+  await click('Use AI');
+  expect(button('Use AI').getAttribute('aria-checked')).toBe('true');
+  expect(text()).toContain('AI is on.');
 });
 
-test('a held request resumes only after a review', async () => {
-  const { sent } = await open('review');
-  await click('Review connection');
-  expect(text()).toContain(
-    'Accomplice is keeping this check for review.Review the account',
+test('a search covers every page, by model, provider or account, and leaving keeps the choice', async () => {
+  await open('catalog-paged');
+  const main = 'Use for everything';
+  await search(main, '');
+  // Thirty at a time, and one more to ask for the rest.
+  expect(listed()).toHaveLength(31);
+  expect(listed().at(-1)).toBe('More results');
+  await fill(field(main), 'flint-20b');
+  expect(listed()).toEqual(['flint-20b · OpenRouter API key']);
+  await fill(field(main), 'claude-opus subscription');
+  expect(listed()).toEqual(['Opus 5.6 · Anthropic subscription']);
+  await leave(main);
+  expect(field(main).value).toBe(subscriptionModel);
+  await search(main, 'nothing like it');
+  expect(document.body.textContent).toContain('No matches.');
+  await key(field(main), 'Escape');
+  expect(field(main).value).toBe(subscriptionModel);
+});
+
+test('an area takes its own model for every step, and goes back to the main one', async () => {
+  const { ai, sent } = await open('catalog-paged');
+  await pick('Use a different model for…', 'Requests and attention');
+  const area = 'Requests and attention';
+  expect(document.activeElement).toBe(field(area));
+  // Leaving it unset gives the area back.
+  await leave(area);
+  expect(field(area)).toBeNull();
+  await pick('Use a different model for…', area);
+  await choose(area, subscriptionModel);
+  const main = ai.profiles[0]!;
+  // The same model again makes no second profile, and is still a choice.
+  expect(sent.filter(({ path }) => path === 'profiles')).toEqual([]);
+  expect(sent.at(-1)!.body).toEqual({
+    expectedVersion: 1,
+    checks: [
+      { check: 'new-requests', step: 'generation', profileId: main.id },
+      { check: 'answered-requests', step: 'reply', profileId: main.id },
+      { check: 'attention', step: 'rules', profileId: main.id },
+    ],
+  });
+  await choose('Use for everything', 'Opus 5.6 · Anthropic subscription');
+  expect(field(area).value).toBe(subscriptionModel);
+  await choose('Summaries and outcomes', same);
+  expect(sent.at(-1)!.body).toMatchObject({
+    checks: [
+      { check: 'details', profileId: null },
+      { check: 'summary', profileId: null },
+      { check: 'outcome', profileId: null },
+    ],
+  });
+  expect(field('Summaries and outcomes')).toBeNull();
+  // Something other than this page set one step on its own.
+  ai.configure({
+    checks: [{ check: 'attention', step: 'rules', profileId: null }],
+  });
+  await seconds(6);
+  expect(field(area).value).toBe('');
+  expect(field(area).placeholder).toBe('Different models');
+});
+
+test('a choice that cannot be saved keeps the old one, and a retry makes no second profile', async () => {
+  let failing = true;
+  const { sent } = await open('catalog-paged', (path, init) =>
+    failing && path === 'configuration' && init?.method === 'PATCH'
+      ? refuse('ai_edit_conflict', 409)
+      : undefined,
   );
+  const opus = 'Opus 5.6 · Anthropic subscription';
+  await choose('Use for everything', opus);
+  expect(field('Use for everything').value).toBe(subscriptionModel);
+  expect(text()).toContain('Could not save');
+  expect(text()).toContain(
+    'Settings changed. Review the current values before trying again.',
+  );
+  failing = false;
+  await choose('Use for everything', opus);
+  expect(field('Use for everything').value).toBe(opus);
+  expect(sent.filter(({ path }) => path === 'profiles')).toHaveLength(1);
+});
+
+test('the switch shows On only once the service accepts it', async () => {
+  let failing = true;
+  const { sent } = await open('off', (path, init) =>
+    failing && path === 'configuration' && init?.method === 'PATCH'
+      ? refuse('invalid_config', 400)
+      : undefined,
+  );
+  await click('Use AI');
+  await seconds(1);
+  expect(button('Use AI').getAttribute('aria-checked')).toBe('false');
+  expect(text()).toContain(
+    'Could not turn on AI. Check the model and its provider.',
+  );
+  failing = false;
+  await click('Use AI');
+  expect(sent.at(-1)!.body).toEqual({ enabled: true, expectedVersion: 1 });
+  expect(button('Use AI').getAttribute('aria-checked')).toBe('true');
+});
+
+test('a warning and its entry share the status, the action and what is under way', async () => {
+  let held: (() => void) | undefined;
+  const { ai } = await open('multiple-stops');
+  expect(warnings()).toEqual([
+    'OpenAI needs attention. The provider rejected the API key or its permissions. 340 checks are waiting.Replace key…',
+    "OpenRouter isn't answering. Accomplice will keep trying. 93 checks are waiting.Try now",
+  ]);
+  expect(entry('OpenAI API key').textContent).toContain(
+    'Pay as you go · Key ending 7d3e · Key rejected',
+  );
+  const tries = () =>
+    [...document.querySelectorAll('button')].filter(({ textContent }) =>
+      ['Try now', 'Trying…'].includes(textContent),
+    );
+  expect(tries()).toHaveLength(2);
+  const real = ai.fetch;
+  ai.fetch = async (url, init) => {
+    if (init?.method === 'POST')
+      await new Promise<void>((resolve) => (held = resolve));
+    return real(url, init);
+  };
+  await act(async () => tries()[0]!.click());
+  expect(tries().map((node) => [node.textContent, node.disabled])).toEqual([
+    ['Trying…', true],
+    ['Trying…', true],
+  ]);
+  await act(async () => held!());
+  await tick(50);
+  expect(tries()).toEqual([]);
+  expect(warnings()).toHaveLength(1);
+  // The other opens the editor in its entry, and moves the keyboard there.
+  await act(async () => button('Replace key…').click());
+  const input = entry('OpenAI API key').querySelector('input')!;
+  expect(document.activeElement).toBe(input);
+});
+
+test('a stopped provider leaves AI on, and shows while AI is off too', async () => {
+  await open('off-with-stop');
+  expect(warnings()).toHaveLength(1);
+  expect(button('Use AI').disabled).toBe(false);
+  expect(text()).toContain('AI is off. Nothing is sent to your providers.');
+});
+
+test('a held request resumes only after the owner says it was reviewed', async () => {
+  const { sent } = await open('review');
+  await act(async () => button('Review…').click());
+  const review = document.querySelector(
+    'form[aria-label="Review held request"]',
+  )!;
+  expect(review.contains(document.activeElement)).toBe(true);
+  expect(review.textContent).toContain('A retry may use your allowance again.');
   expect(button('Acknowledge and resume').disabled).toBe(true);
   await click('I reviewed the account and billing settings.');
-  await click('Acknowledge and resume');
-  const dialog = document.querySelector('[role="dialog"]')!;
-  expect(dialog.textContent).toContain('A retry may use your allowance again.');
-  await act(async () =>
-    dialog.querySelector<HTMLElement>('[data-variant="primary"]')!.click(),
-  );
-  await tick();
+  await submit('Review held request');
   expect(sent.at(-1)!.body).toMatchObject({
     action: 'review-hold',
     call: 'call-1',
     acknowledge: true,
   });
-  expect(text()).toContain('Connected');
+  expect(warnings()).toEqual([]);
 });
 
-test('disconnecting asks first and says which account', async () => {
-  const { ai } = await open('confirm');
-  await click('Subscriptions');
-  await click('Disconnect');
-  const dialog = document.querySelector('[role="dialog"]')!;
-  expect(dialog.textContent).toContain(accounts.first);
-  expect(dialog.textContent).toContain('AI will turn off.');
-  await act(async () =>
-    dialog.querySelector<HTMLElement>('[data-variant="primary"]')!.click(),
+test('signing in as someone else changes nothing until the owner agrees', async () => {
+  const { ai, sent } = await open('confirm');
+  expect(dialog()!.textContent).toContain('Use priya@example.test instead?');
+  expect(dialog()!.textContent).toContain(
+    'You signed in as priya@example.test. This provider uses morgan@example.test. If you switch, your messages go to the new account.',
   );
-  await tick();
+  await answer('Cancel');
+  expect(sent.at(-1)!.body).toMatchObject({ action: 'cancel-sign-in' });
+  expect(ai.connections[0]!.account).toBe(accounts.first);
+  expect(dialog()).toBeNull();
+});
+
+test('two accounts are told apart wherever one is named', async () => {
+  const { ai } = await open('duplicate-accounts');
+  expect(warnings()[0]).toContain(
+    'Claude signed out morgan@personal.example.test. 52 checks are waiting.',
+  );
+  expect(field('Summaries and outcomes').value).toBe(
+    'Sonnet 5.6 · morgan@personal.example.test · Anthropic subscription',
+  );
+  await pick(
+    'Actions for Anthropic subscription · morgan@personal.example.test',
+    'Disconnect…',
+  );
+  expect(dialog()!.textContent).toContain(
+    'Disconnect Anthropic subscription · morgan@personal.example.test?',
+  );
+  expect(dialog()!.textContent).toContain(
+    'Summaries and outcomes will use Haiku 5.5 · morgan@example.test · Anthropic subscription instead.',
+  );
+  // It changed while the question was open, so the answer is asked for again.
+  ai.connections[1]!.version++;
+  await seconds(6);
+  await answer('Disconnect');
+  expect(dialog()!.textContent).toContain('Settings changed.');
+  expect(ai.connections).toHaveLength(2);
+  await answer('Disconnect');
+  expect(ai.connections).toHaveLength(1);
+  // The name that is left needs nothing more.
+  expect(field('Use for everything').value).toBe(subscriptionModel);
+});
+
+test('a refused key keeps the form and leaves no provider behind', async () => {
+  const { ai } = await open('empty');
+  await pick('Connect a provider…', 'OpenRouter');
+  const input = () =>
+    document.querySelector<HTMLInputElement>('input[name="key"]')!;
+  await fill(input(), rejectedKey);
+  await submit('Connect OpenRouter');
+  expect(text()).toContain("OpenRouter didn't accept this key.");
+  expect(input().value).toBe(rejectedKey);
   expect(ai.connections).toEqual([]);
-  expect(text()).not.toContain(accounts.first);
-  await click('Routing');
-  expect(text()).toContain('AI is off.');
+  await fill(input(), 'invented-key-91c0');
+  await submit('Connect OpenRouter');
+  expect(entry('OpenRouter API key').textContent).toContain(
+    'Pay as you go · Key ending 91c0',
+  );
+  expect(button('Connect a provider…')).toBeDefined();
 });
 
-test('a profile names its account, and each listed model once', async () => {
-  const { ai, sent } = await open('connected');
-  await click('Profiles');
-  await click('Add profile');
-  expect(
-    (await options('Provider')).map(({ textContent }) => textContent),
-  ).toEqual([accounts.first, accounts.second, 'Anthropic']);
-  await key(document.querySelector('[role="option"]')!, 'Escape');
-  await choose('Provider', accounts.second);
+test('another address keeps its rules, and asks for models it cannot list', async () => {
+  const { ai, sent } = await open('empty');
+  await pick('Connect a provider…', 'Another address');
+  await type('Name', 'Company gateway');
+  await type('Address', silentAddress);
+  const input = () =>
+    document.querySelector<HTMLInputElement>('input[name="key"]')!;
+  await fill(input(), 'invented-key-5b1d');
+  await submit('Connect Another address');
   expect(text()).toContain(
-    "This subscription model's limits are not verified.",
+    "Company gateway isn't answering. Check the address, then try again.",
   );
-  expect(text()).not.toContain('Output limit');
-  const models = (await options('Model')).map(({ textContent }) => textContent);
-  expect(new Set(models).size).toBe(models.length);
-  await key(document.querySelector('[role="option"]')!, 'Escape');
-  await choose('Model', 'claude-opus-5-6');
-  await type('Name', 'Deep');
-  await click('Save profile');
-  expect(sent.at(-1)!.body).toEqual({
-    kind: 'language',
-    name: 'Deep',
-    model: 'claude-opus-5-6',
-    settings: {},
-    target: {
-      kind: 'remote',
-      connectionId: ai.connections.find(
-        ({ account }) => account === accounts.second,
-      )!.id,
-    },
+  expect(ai.connections).toEqual([]);
+  await type('Address', 'http://127.0.0.1:9090');
+  expect(input()).toBeNull();
+  expect(button('Connect').disabled).toBe(true);
+  await click('Allow unencrypted loopback');
+  await submit('Connect Another address');
+  expect(
+    sent.filter(({ path }) => path === 'connections').at(-1)!.body,
+  ).toEqual({
+    kind: 'api',
+    name: 'Company gateway',
+    baseAddress: 'http://127.0.0.1:9090',
+    protocol: 'openai-compatible',
+    allowInsecureLoopback: true,
   });
-});
-
-test('a provider without a model list takes a typed name', async () => {
-  const { ai, sent } = await open('connected');
-  const api = ai.connections.find(({ label }) => label === 'Anthropic')!;
-  api.capabilities.listsModels = false;
-  await tick(1000);
-  await click('Profiles');
-  await click('Add profile');
-  await type('Name', 'Typed');
-  await choose('Provider', 'Anthropic');
-  expect((await type('Model', 'my-model')).placeholder).toBe(
-    'Enter model name',
+  expect(entry('Company gateway').textContent).toContain('No API key');
+  await type('Models', ' small-1, large-2,, small-1 ');
+  await submit('Edit models');
+  expect(sent.at(-1)!.body).toMatchObject({
+    action: 'edit-typed-models',
+    models: ['small-1', 'large-2'],
+  });
+  expect(entry('Company gateway').textContent).toContain(
+    'Models: small-1, large-2',
   );
-  await click('Save profile');
-  expect(sent.slice(-2).map(({ body }) => body)).toMatchObject([
-    {
-      action: 'edit-typed-models',
-      models: ['claude-haiku-5-5', 'claude-sonnet-5-6', 'my-model'],
-    },
-    { model: 'my-model' },
+  await search('Use for everything', '');
+  expect(listed()).toEqual([
+    'small-1 · Company gateway',
+    'large-2 · Company gateway',
   ]);
-});
-
-test('a list that cannot be read says so and can be tried again', async () => {
-  let broken = true;
-  const { sent } = await open('connected', (path) =>
-    broken && path === 'models'
-      ? refuse('storage_unavailable', 503)
-      : undefined,
-  );
-  await click('Profiles');
-  await click('Careful');
-  await seconds(5);
-  expect(text()).toContain('Models are unavailable');
-  // The saved choice stays.
-  expect(button('Model').textContent).toBe('claude-sonnet-5-6');
-  broken = false;
-  await click('Retry');
-  await seconds(5);
-  expect(sent.at(-1)!.body).toMatchObject({ action: 'recheck' });
-  expect(text()).not.toContain('Models are unavailable');
 });
 
 test.each([
-  ['a stale edit', () => refuse('ai_edit_conflict', 409), /Settings changed/],
-  [
-    'a lost reply',
-    () => {
-      throw new Error('reply lost');
-    },
-    /Could not save AI settings/,
-  ],
-] as const)('%s keeps what the owner typed', async (_, answer, message) => {
-  let failing = true;
-  const { ai, sent } = await open('connected', (path, init) =>
-    failing && init?.method === 'PUT' && path.startsWith('profiles/')
-      ? answer()
-      : undefined,
+  ['timed-out', 'Sign-in timed out. Try signing in again.'],
+  ['failed', 'Could not sign in. Try signing in again.'],
+  ['already-connected', 'This account is already connected.'],
+] as const)(
+  'a first sign-in that is %s says so after Settings reopens, and can be left',
+  async (scenario, message) => {
+    const page = await open(scenario);
+    await page.reopen();
+    expect(text()).toContain(message);
+    await click('Cancel');
+    await tick(50);
+    expect(text()).not.toContain(message);
+    expect(page.ai.connections).toHaveLength(1);
+    expect(button('Connect a provider…')).toBeDefined();
+  },
+);
+
+test('a model its provider turned down says so beside the choice', async () => {
+  await open('model-rejected');
+  expect(warnings()).toEqual([]);
+  expect(field('Use for everything').value).toBe(subscriptionModel);
+  expect(text()).toContain(
+    'Claude rejected Haiku 5.5. Choose a different model or check the connection.',
   );
-  await click('Profiles');
-  await click('Fast');
-  const name = await type('Name', 'Quick');
-  const fast = ai.profiles[0]!;
-  const opened = fast.current.id;
-  // It changes elsewhere while the form is open.
-  fast.current = { ...fast.current, id: 'newer', name: 'Faster' };
-  await tick(1000);
-  await click('Save profile');
-  await seconds(10);
-  expect(text()).toMatch(message);
-  expect(name.isConnected && name.value).toBe('Quick');
-  // What is saved shows beside it, and the edit was not made from it.
-  expect(button('Faster')).toBeDefined();
-  const edits = () =>
-    sent.map(({ body }) => body as { expectedRevisionId?: string });
-  expect(edits()[0]!.expectedRevisionId).toBe(opened);
-  failing = false;
-  await click('Save profile');
-  expect(edits().at(-1)).toMatchObject({
-    name: 'Quick',
-    expectedRevisionId: 'newer',
-  });
+  expect(button('Check connection')).toBeDefined();
 });
 
-test('a failed refresh keeps the page and what was typed', async () => {
+test('a failed read keeps the page, and never shows a stale Ready', async () => {
   let failing = false;
-  await open('connected', () =>
+  await open('catalog-paged', () =>
     failing ? refuse('storage_unavailable', 503) : undefined,
   );
-  await click('Profiles');
-  await click('Fast');
-  const name = await type('Name', 'Quick');
+  expect(text()).toContain('Ready · Qwen3 0.6B · Runs on this Mac');
   failing = true;
   await seconds(20);
   expect(text()).toContain('AI settings are unavailable.');
-  expect(text()).toContain('Subscriptions are unavailable.');
-  expect(name.isConnected && name.value).toBe('Quick');
-  await click('Routing');
-  expect(button('Main model').textContent).toBe('Fast · ' + accounts.first);
+  expect(field('Use for everything').value).toBe(subscriptionModel);
+  expect(text()).not.toContain('Ready ·');
+  expect(text()).toContain('Similar text status is unavailable.');
   failing = false;
   await seconds(20);
   expect(text()).not.toContain('unavailable');
-});
-
-test('subscriptions that never loaded can be tried again', async () => {
-  let failing = true;
-  await open('connected', (path) =>
-    failing && path === 'connections'
-      ? refuse('storage_unavailable', 503)
-      : undefined,
-  );
-  expect(text()).toContain('Subscriptions are unavailable.');
-  expect(button('Main model')).toBeUndefined();
-  failing = false;
-  await click('Retry');
-  expect(button('Main model').textContent).toBe('Fast · ' + accounts.first);
-});
-
-test('setup is ready only once AI is on', async () => {
-  const { ai, ready } = await open('off', undefined, true);
-  expect(
-    [...document.querySelectorAll('[role="tab"]')].map(
-      ({ textContent }) => textContent,
-    ),
-  ).toEqual([
-    'Routing',
-    'Profiles',
-    'Endpoints and credentials',
-    'Subscriptions',
-  ]);
-  expect(ready).toHaveBeenLastCalledWith(false);
-  ai.configure({ enabled: true });
-  await tick(1000);
-  expect(ready).toHaveBeenLastCalledWith(true);
 });

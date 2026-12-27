@@ -926,13 +926,18 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   pages status under
   the publication permit. It reads the separate writer-owned storage gate
   without waiting on credentials. `apps/mac/src/ai/incomplete-checks.tsx`
-  shows the Routing table and reopens the standard preview with a fresh
+  lists them in Settings › AI and reopens the standard preview with a fresh
   admission read.
-- `apps/mac/src/ai/` owns AI Settings and the setup page. `settings.tsx` reads everything and saves
-  every change; `routing.tsx` draws the main model, the switch and one row per check;
+- `apps/mac/src/ai/` owns Settings › AI and first run's AI step. `settings.tsx` is the one page and
+  saves its choices. `use-ai.ts` reads what it shows and has the shared save and error helpers;
+  `providers.ts` has the words without React: names, stop messages, waiting counts, areas and what a
+  disconnect does. `provider-list.tsx` draws the entries, their inline editors and the action a banner
+  shares with its entry; `connect-form.tsx` connects a company or an address; `model-field.tsx`
+  searches the models of every connection.
+- First run only: `setup.tsx` reads everything and saves every change; `routing.tsx` draws the main model, the switch and one row per check;
   `subscriptions.tsx` the accounts and every sign-in state, all from the service's `signIn`, so
-  reopening shows the same state; `connection-status.tsx` the health lines and the button that leads
-  to the fix; `editors.tsx` the profile and endpoint forms. A form keeps the version it was opened
+  reopening shows the same state; `editors.tsx` the profile and endpoint forms; `connection-status.tsx` the health lines and the button that leads
+  to the fix. A form keeps the version it was opened
   on, so a stale save is refused and keeps what was typed. `readiness.ts` decides when setup is done
   and when a signed-out account or a rejected key needs the owner.
   `settings/ai.test-support.ts` is the stateful fixture behind both the tests and the screenshots.
@@ -999,8 +1004,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   on a background turn and composes local model work and authoritative
   property clocks.
 - `packages/contract/src/ai/index.ts` and `routes.ts` define the typed status
-  operation; `apps/mac/src/ai/embedding-status.tsx` renders it in Routing's
-  read-only Embedding row with session-scoped polling. See [operating notes](embeddings.md).
+  operation; `apps/mac/src/ai/embedding-status.tsx` renders it as Similar text
+  under Supporting models, with session-scoped polling. See [operating notes](embeddings.md).
 
 ## Design system
 
@@ -1070,7 +1075,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   densities. The row-motion fixture tests overlap using browser hit testing,
   with later-final foreground processed first. `src/lab/font-bundle.test.ts` inspects built
   WOFF2 assets and the CSS that refers to them without starting a browser or listener.
-- `packages/ui/src/components/typeahead.tsx` owns the editable listbox and keyboard paging.
+- `packages/ui/src/components/typeahead.tsx` owns the editable listbox and keyboard paging, and
+  `SearchSelect`, which picks from a long local list with it.
   Mac `profile/editors.tsx` supplies suggestions, search results, cursors and save status.
   `packages/ui/src/components/appearance-preview.tsx` plays synthetic commits through
   `useRowEffects` without opening a live view. Mac `motion/appearance.tsx` supplies effective playback

@@ -80,7 +80,8 @@ async function open(
     scheme,
     density,
     font,
-    holdSaves: '1',
+    // The AI tests open its page directly and let saves through.
+    ...(extra.show ? {} : { holdSaves: '1' }),
     ...extra,
   });
   await page.goto(origin + '/' + entry + '?' + query);
@@ -710,6 +711,9 @@ function measurements(page: Page) {
             return {
               name:
                 element.getAttribute('aria-label') ??
+                element
+                  .querySelector('[role="combobox"]')
+                  ?.getAttribute('aria-label') ??
                 row?.querySelector('label')?.textContent,
               left: rect.left - column.left,
               right: rect.right - column.left,
@@ -1163,45 +1167,6 @@ async function exerciseSettingsWithdrawal(
   await panel.waitFor({ state: 'detached' });
 }
 
-async function checkDetailList(page: Page, label: string, expected: string[]) {
-  const items = await page
-    .getByRole('list', { name: label, exact: true })
-    .getByRole('listitem')
-    .evaluateAll((rows) =>
-      rows.map((row) => {
-        const column = row
-          .closest('.ac-ui-settings-content')!
-          .getBoundingClientRect();
-        return {
-          name: row.querySelector('button')?.textContent,
-          marker: getComputedStyle(row).listStyleType,
-          // Measure the first text, not the button's padded hover fill.
-          offsets: [...row.children].map((child) => {
-            const text = document.createTreeWalker(child, NodeFilter.SHOW_TEXT);
-            for (let node = text.nextNode(); node; node = text.nextNode()) {
-              const start = node.textContent!.search(/\S/);
-              if (start < 0) continue;
-              const range = document.createRange();
-              range.setStart(node, start);
-              range.setEnd(node, start + 1);
-              return range.getBoundingClientRect().left - column.left;
-            }
-            return null;
-          }),
-        };
-      }),
-    );
-  expect(items.map(({ name }) => name)).toEqual(expected);
-  for (const { name, marker, offsets } of items) {
-    expect(marker, name).toBe('none');
-    expect(offsets, name).toHaveLength(3);
-    for (const offset of offsets) {
-      expect(offset, name).not.toBeNull();
-      expect(Math.abs(offset!), name).toBeLessThanOrEqual(1);
-    }
-  }
-}
-
 async function toolbarTitleOffset(title: Locator) {
   return title.evaluate((node) => {
     const heading = node.getBoundingClientRect();
@@ -1518,10 +1483,15 @@ test.each(
         .getByLabel('User OAuth Token', { exact: true })
         .fill('invented-token');
       await section(page, 'AI').click();
-      await field(page, 'Main model').waitFor();
-      await measure('AI', ['Main model', 'Grouping', 'Outcome', 'Attention']);
-      const metered = 'Metered · Anthropic';
-      await choose(page, 'Main model', metered);
+      const mainModel = 'Use for everything';
+      await field(page, mainModel).waitFor();
+      const aiFields = [
+        mainModel,
+        'Requests and attention',
+        'Summaries and outcomes',
+      ];
+      await measure('AI', aiFields);
+      const metered = 'Sonnet 5.6 · Anthropic API key';
       const release = async (success: boolean) => {
         expect(
           await page.evaluate((ok) => {
@@ -1534,47 +1504,26 @@ test.each(
           }, success),
         ).toBe(true);
       };
+      await choose(page, mainModel, metered);
       await page.getByText('Saving…', { exact: true }).waitFor();
-      await measure('AI', ['Main model', 'Grouping']);
+      await measure('AI', aiFields);
       await release(false);
       await page.getByText('Could not save', { exact: true }).waitFor();
-      await measure('AI', ['Main model', 'Grouping']);
-      await choose(page, 'Main model', metered);
+      await measure('AI', aiFields);
+      await choose(page, mainModel, metered);
       await page.getByText('Saving…', { exact: true }).waitFor();
       await release(true);
       await page.getByText('Saved', { exact: true }).waitFor();
-      await measure('AI', ['Main model', 'Grouping']);
+      await measure('AI', aiFields);
 
-      await tab(page, 'Profiles').click();
-      await checkDetailList(page, 'Profiles', ['Fast', 'Careful', 'Metered']);
-      await button(page, 'Add profile').click();
-      await measure('AI', [
-        'Name',
-        'Provider',
-        'Model',
-        'Output limit',
-        'Effort',
-        'Adaptive thinking',
-      ]);
-      await tab(page, 'Endpoints and credentials').click();
-      await checkDetailList(page, 'Endpoints', ['Anthropic']);
-      await button(page, 'Add endpoint').click();
-      await measure('AI', [
-        'Name',
-        'Protocol',
-        'Base address',
-        'Credential',
-        'Credential name',
-        'Provider key',
-        'Replacement key',
-      ]);
-      await page
-        .getByLabel('Base address', { exact: true })
-        .fill('http://127.0.0.1:9090');
-      await measure('AI', ['Allow unencrypted loopback']);
-      await tab(page, 'Usage').click();
+      await button(page, 'Show usage').click();
       await page.getByRole('table', { name: 'AI usage' }).waitFor();
-      await measure('AI', ['From (UTC)', 'Until (UTC, exclusive)', 'Group by']);
+      await measure('AI', [
+        ...aiFields,
+        'From (UTC)',
+        'Until (UTC, exclusive)',
+        'Group by',
+      ]);
       await section(page, 'Appearance').click();
       const appearance = [
         'Theme mode',
@@ -1676,6 +1625,130 @@ test.each(
           .getByRole('listbox', { name: 'Conversations' })
           .evaluate((node) => document.activeElement === node),
       ).toBe(true);
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+const pick = async (page: Page, menu: string, item: string) => {
+  await keyboardClick(button(page, menu));
+  await page.getByRole('menuitem', { name: item, exact: true }).press('Enter');
+};
+const focused = (target: Locator) =>
+  expect
+    .poll(() => target.evaluate((node) => node === document.activeElement))
+    .toBe(true);
+async function openAi(page: Page, scheme: string, ai: string) {
+  await open(page, scheme, 'compact', 'inter', { ai, show: 'AI' });
+  await page.addScriptTag({ path: axe });
+}
+
+test('AI goes from nothing connected to on, with the keyboard, and shows usage in place', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 860 },
+    reducedMotion: 'reduce',
+  });
+  page.setDefaultTimeout(5_000);
+  try {
+    await openAi(page, 'dark', 'empty');
+    await page.getByText('Connect a subscription or an API key').waitFor();
+    await audit(page);
+    // Leaving the form puts the keyboard back where it came from.
+    await pick(page, 'Connect a provider…', 'Another address');
+    await focused(page.getByLabel('Name', { exact: true }));
+    await keyboardClick(button(page, 'Cancel'));
+    await focused(button(page, 'Connect a provider…'));
+    await pick(page, 'Connect a provider…', 'OpenRouter');
+    const key = page.getByLabel('API key', { exact: true });
+    await focused(key);
+    await key.fill('invented-key-91c0');
+    await key.press('Enter');
+    await page.getByText('Pay as you go · Key ending 91c0').waitFor();
+
+    const main = field(page, 'Use for everything');
+    await main.focus();
+    await main.pressSequentially('sonnet');
+    await page
+      .getByRole('option', { name: /Sonnet/ })
+      .first()
+      .waitFor();
+    await audit(
+      page,
+      page.getByRole('listbox', { name: 'Use for everything' }),
+    );
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await page.getByText('Saved', { exact: true }).waitFor();
+    expect(await main.inputValue()).toMatch(/Sonnet.* · OpenRouter API key/);
+    const use = page.getByRole('switch', { name: 'Use AI' });
+    await use.press('Space');
+    await expect.poll(() => use.getAttribute('aria-checked')).toBe('true');
+
+    await pick(page, 'Use a different model for…', 'Topics');
+    await focused(field(page, 'Topics'));
+    await page.keyboard.press('Escape');
+    await keyboardClick(button(page, 'Show usage'));
+    await page.getByRole('table', { name: 'AI usage' }).waitFor();
+    await audit(page);
+    await keyboardClick(button(page, 'Hide usage'));
+    await focused(button(page, 'Show usage'));
+    expect(await page.getByRole('table', { name: 'AI usage' }).count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+});
+
+test.each([
+  ['dark', 1000],
+  ['light', 390],
+] as const)(
+  'AI warnings, exceptions, and questions fit and pass accessibility in %s at %s',
+  async (scheme, width) => {
+    const page = await browser.newPage({
+      viewport: { width, height: 860 },
+      reducedMotion: 'reduce',
+    });
+    page.setDefaultTimeout(5_000);
+    const fits = async (name: string) =>
+      expect(
+        await page
+          .locator('.ac-ui-settings-scroll')
+          .evaluate((node) => node.scrollWidth - node.clientWidth),
+        name,
+      ).toBeLessThanOrEqual(1);
+    try {
+      for (const scenario of [
+        'multiple-stops',
+        'duplicate-accounts',
+        'typed-models',
+        'embedding-download',
+        'review',
+      ]) {
+        await openAi(page, scheme, scenario);
+        await field(page, 'Use for everything').waitFor();
+        await fits(scenario);
+        await audit(page);
+      }
+      // The warning opens the editor in its entry.
+      await openAi(page, scheme, 'multiple-stops');
+      await keyboardClick(button(page, 'Replace key…').first());
+      await focused(page.getByLabel('New API key', { exact: true }));
+      await fits('replace key');
+      await audit(page);
+
+      await openAi(page, scheme, 'confirm');
+      const question = page.getByRole('dialog');
+      await question.waitFor();
+      await audit(page, question);
+      await page.keyboard.press('Escape');
+      await question.waitFor({ state: 'detached' });
+
+      await openAi(page, scheme, 'catalog-paged');
+      await pick(page, 'Actions for OpenRouter API key', 'Disconnect…');
+      await question.waitFor();
+      await page.keyboard.press('Escape');
+      await focused(button(page, 'Actions for OpenRouter API key'));
     } finally {
       await page.close();
     }

@@ -439,7 +439,7 @@ is held back (service down), the centered error state takes the banner's place.
   under Coverage details, with affected periods and change kinds under each description. Finished steps collapse to a
   line with a green mark; the current step is open on a sunken panel; later steps are muted. Progress
   persists, which means the service has to remember a half-finished setup. The kind picker shows sources that are not available yet as "Coming later".
-- AI is one page: a banner per stopped provider that enabled checks use, the Use AI switch, Model,
+- AI is one page: a banner per stopped provider, used or not, the Use AI switch, Model,
   Except, Providers, Supporting models, Incomplete checks (only when there are any) and Usage, which
   opens in place. Models are search selects on the shared field edges. Providers are `DetailEntry`
   items with a menu; their editors open inside the entry. A banner and its entry show the same action

@@ -13,7 +13,6 @@ import {
   type Destination,
   type LanguageSettings,
 } from './config.js';
-import type { ClaudeBinding } from './claude.js';
 import {
   supportsNativeSchema,
   unsupportedLanguageSettings,
@@ -32,6 +31,7 @@ import {
   aiConnections,
   aiLanguageSettings,
   aiSubscriptionBindings,
+  aiSubscriptionCalls,
   type billingModes,
   type ModelCapabilities,
 } from './schema/connections.js';
@@ -46,21 +46,16 @@ export type AccountEvidence = {
   login: string;
 };
 /** Bindings saved before connections existed. History only. */
-type HistoricalEvidence = ClaudeBinding & { plan: 'team' };
+type HistoricalEvidence = {
+  plan: 'team';
+  identity: string;
+  label: string;
+  model: string;
+  code: string;
+  sdk: string;
+};
 export type BindingEvidence =
   ApiEvidence | AccountEvidence | HistoricalEvidence;
-export type ConnectionPause = {
-  reason: 'runtime' | 'pre-send' | 'ambiguous' | 'restart';
-  generation: number;
-  at: number;
-  independentReview: boolean;
-};
-export type Availability = {
-  stage: 'inspect' | 'trial';
-  reason: 'session' | 'quota';
-  delay: number;
-  suspects?: string[];
-};
 export type Connection = typeof aiConnections.$inferSelect;
 export type Binding = typeof aiSubscriptionBindings.$inferSelect;
 export type ConnectionModel = typeof aiConnectionModels.$inferSelect;
@@ -92,6 +87,11 @@ export function activeBinding(db: AiReader, connection: Connection) {
         .from(aiSubscriptionBindings)
         .where(eq(aiSubscriptionBindings.id, connection.activeBinding))
         .get();
+}
+/** The private sign-in a connection uses. Its first one takes its own name. */
+export function loginOf(db: AiReader, connection: Connection) {
+  const evidence = activeBinding(db, connection)?.evidence;
+  return evidence && 'login' in evidence ? evidence.login : connection.id;
 }
 export const connectionModels = (db: AiReader, connectionId: string) =>
   db
@@ -442,6 +442,7 @@ export function disconnect(db: AiWriter, connectionId: string) {
   db.delete(aiConnectionModels)
     .where(eq(aiConnectionModels.connectionId, connectionId))
     .run();
+  settleOpenCalls(db, connectionId);
   if (lostMain || overrides.length)
     saveChoices(db, {
       main,
@@ -452,6 +453,21 @@ export function disconnect(db: AiWriter, connectionId: string) {
         profileId: null,
       })),
     });
+}
+
+/** Sends no one can finish any more. The saved answer to each is unknown. */
+export function settleOpenCalls(db: AiWriter, connectionId: string) {
+  return db
+    .update(aiSubscriptionCalls)
+    .set({ status: 'settled', handoff: 'indeterminate' })
+    .where(
+      and(
+        eq(aiSubscriptionCalls.connectionId, connectionId),
+        ne(aiSubscriptionCalls.status, 'settled'),
+      ),
+    )
+    .returning({ id: aiSubscriptionCalls.id })
+    .all();
 }
 
 export function languageSettingsRow(db: AiReader) {

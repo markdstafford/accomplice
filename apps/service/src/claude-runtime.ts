@@ -3,24 +3,22 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  type ClaudeBinding,
-  type RuntimeCheck,
-  type Recipe,
+  type SessionAccount,
+  type SessionObservation,
   type Tokens,
 } from '@accomplice/ai';
 import { claudeAnswerCutoff } from './claude-deadline.js';
 import { type ClaudeRejectionDiagnostic } from './claude-diagnostics.js';
 import {
   checkedClaudeSession,
-  framedTokensUpperBound,
   type ClaudeBoundary,
   type ClaudeCommand,
+  type ClaudePrepared,
 } from './claude-inspect.js';
 
 export type ClaudeInput = {
   prompt: string;
   completionLimit: number;
-  recipe: Recipe;
 };
 type Reported = {
   tokens?: Partial<Tokens>;
@@ -40,11 +38,9 @@ export type ClaudeCompletion =
       diagnostic?: ClaudeRejectionDiagnostic;
     };
 
+/** An open session that has proved its account and model, but sent nothing. */
 export interface ClaudeSeat {
-  observation: RuntimeCheck;
-  /** Exact model on this execution context, not merely in the model list. */
-  model: string;
-  countInput(input: ClaudeInput): Promise<number>;
+  account: SessionAccount;
   /** Starts one submission without switching or reopening the context. */
   submit(
     input: ClaudeInput,
@@ -53,57 +49,41 @@ export interface ClaudeSeat {
   ): Promise<ClaudeCompletion>;
   close(): void;
 }
+export type ExpectedSession = {
+  identity: string;
+  model: string;
+  /** Longest answer this session may give, in tokens. */
+  limit: number;
+};
+export type ClaudeSession =
+  | { kind: 'matching'; value: ClaudeSeat }
+  /** The right account, which no longer offers the model. */
+  | { kind: 'model-unavailable'; value: SessionAccount }
+  | Exclude<SessionObservation, { kind: 'matching' }>;
 export interface ClaudeRuntime {
-  inspect(): Promise<RuntimeCheck | null>;
+  /** Look at a sign-in. This sends no prompt. */
+  inspect(login: string, signal: AbortSignal): Promise<SessionObservation>;
   prepare(
-    binding: ClaudeBinding,
+    login: string,
+    expected: ExpectedSession,
     signal: AbortSignal,
-    recipe: Recipe,
-    limit: number,
-  ): Promise<ClaudeSeat | null>;
-  inspectSession?(): Promise<ClaudeSessionResult<RuntimeCheck>>;
-  prepareSession?(
-    ...args: Parameters<ClaudeRuntime['prepare']>
-  ): Promise<ClaudeSessionResult<ClaudeSeat>>;
+  ): Promise<ClaudeSession>;
 }
-
-export type ClaudeSessionResult<T> =
-  | { kind: 'matching'; value: T }
-  | { kind: 'incompatible' }
-  | { kind: 'unavailable' };
 
 const unavailable = { kind: 'unavailable' } as const;
 
+/** Every sign-in uses the one this Mac's Claude Code already has. */
 export function installedClaude(
   home: string,
   tempParent: string,
   boundary?: ClaudeBoundary,
 ): ClaudeRuntime {
-  type Expected = NonNullable<
-    Extract<ClaudeCommand, { action: 'prepare' }>['expected']
-  >;
   async function open(
     signal: AbortSignal,
-    expected?: Expected,
-  ): Promise<ClaudeSessionResult<ClaudeSeat>> {
-    if (boundary) {
-      let incompatible = false;
-      const seat = await checkedClaudeSession(
-        home,
-        tempParent,
-        signal,
-        expected,
-        boundary,
-        () => {
-          incompatible = true;
-        },
-      );
-      return seat
-        ? { kind: 'matching', value: seat }
-        : incompatible
-          ? { kind: 'incompatible' }
-          : unavailable;
-    }
+    expected?: ExpectedSession,
+  ): Promise<ClaudeSession> {
+    if (boundary)
+      return checkedClaudeSession(home, tempParent, signal, expected, boundary);
     const cwd = await mkdtemp(join(tempParent, 'accomplice-claude-control-'));
     const child = fork(
       fileURLToPath(new URL('./claude-inspect.js', import.meta.url)),
@@ -157,30 +137,17 @@ export function installedClaude(
       });
     }
     try {
-      const prepared = await exchange<
-        | {
-            observation: RuntimeCheck;
-            model: string;
-          }
-        | { kind: 'incompatible' }
-      >(
+      const prepared = await exchange<ClaudePrepared>(
         { action: 'prepare', ...(expected && { expected }) },
         AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
       );
-      if (!prepared) {
+      if (prepared?.kind !== 'matching') {
         close();
-        return unavailable;
-      }
-      if ('kind' in prepared) {
-        close();
-        return { kind: 'incompatible' };
+        return prepared ?? unavailable;
       }
       let submitted = false;
       const seat: ClaudeSeat = {
-        ...prepared,
-        async countInput(input) {
-          return framedTokensUpperBound(input.prompt);
-        },
+        account: prepared.value,
         async submit(input, active, expiresAt = Infinity) {
           if (submitted || closed || active.aborted || expiresAt <= Date.now())
             return { kind: 'pre-send' };
@@ -212,34 +179,14 @@ export function installedClaude(
       return unavailable;
     }
   }
-  const inspectSession = async (): Promise<
-    ClaudeSessionResult<RuntimeCheck>
-  > => {
-    const prepared = await open(new AbortController().signal);
-    if (prepared.kind !== 'matching') return prepared;
-    const seat = prepared.value;
-    try {
-      return { kind: 'matching', value: seat.observation };
-    } finally {
-      seat.close();
-    }
-  };
-  const prepareSession = (
-    binding: ClaudeBinding,
-    signal: AbortSignal,
-    recipe: Recipe,
-    limit: number,
-  ) => open(signal, { binding, recipe, limit });
   return {
-    inspectSession,
-    prepareSession,
-    async inspect() {
-      const result = await inspectSession();
-      return result.kind === 'matching' ? result.value : null;
+    async inspect(_login, signal) {
+      const found = await open(signal);
+      if (found.kind === 'model-unavailable') return unavailable;
+      if (found.kind !== 'matching') return found;
+      found.value.close();
+      return { kind: 'matching', value: found.value.account };
     },
-    async prepare(...args) {
-      const result = await prepareSession(...args);
-      return result.kind === 'matching' ? result.value : null;
-    },
+    prepare: (_login, expected, signal) => open(signal, expected),
   };
 }

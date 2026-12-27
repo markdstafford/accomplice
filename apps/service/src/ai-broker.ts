@@ -1,148 +1,100 @@
+import type { SessionObservation } from '@accomplice/ai';
 import {
-  checkSteps,
-  languageCall,
-  languageSettings,
-  ProviderFailure,
-  type AiFetch,
-} from '@accomplice/ai';
+  tooLarge,
+  type Adapters,
+  type NotReady,
+  type Ready,
+  type SendResult,
+} from './ai-adapters.js';
 import type {
   BeginCall,
   CallObservation,
   CallPort,
   DispatchIdentity,
 } from './ai-jobs.js';
-import { StorageUnavailable } from './database-client.js';
-import type { ManagedSecrets } from './managed-secrets.js';
+import type { SendPermits } from './ai-send-permits.js';
 
+export type ConnectionObservation = {
+  id: string;
+  /** The generation it was looked at under. A later one wins. */
+  generation: number;
+  value: SessionObservation;
+};
 export interface DispatchDatabase {
   aiInspect(request: DispatchIdentity): Promise<CallObservation>;
   aiBegin(request: BeginCall): Promise<CallObservation>;
+  aiObserveConnection(seen: ConnectionObservation): Promise<void>;
 }
 
-function containsKey(value: unknown, key: string): boolean {
-  if (typeof value === 'string') return value.includes(key);
-  if (Array.isArray(value)) return value.some((item) => containsKey(item, key));
-  if (value !== null && typeof value === 'object')
-    return Object.entries(value).some(
-      ([name, item]) => name.includes(key) || containsKey(item, key),
-    );
-  return false;
-}
-export function safeBody(
-  raw: string | null,
-  key: string | null,
-): string | null {
-  if (raw === null || !key) return raw;
-  if (raw.includes(key)) return null;
-  try {
-    return containsKey(JSON.parse(raw), key) ? null : raw;
-  } catch {
-    return null;
-  }
-}
-
+/**
+ * The only path to a model: prepare without sending, get a permit saved by the
+ * database, then send. Whatever happens in between withdraws the permit, and
+ * the call reports that nothing left.
+ */
 export function broker(
   database: DispatchDatabase,
-  secrets: Pick<ManagedSecrets, 'readAi'>,
-  fetchPort?: AiFetch,
-  credentialUnavailable?: (credential: {
-    id: string;
-    version: number;
-  }) => Promise<void>,
+  adapters: Adapters,
+  permits: SendPermits,
 ): CallPort {
   return async (request, signal) => {
-    // Read and reserve using a credential generation, never a stored Keychain slot.
-    const { inference, ...identity } = request;
+    const { inference: _, ...identity } = request;
     const inspected = await database.aiInspect(identity);
     if (inspected.status === 'dispatch')
       throw new Error('Unexpected inspection');
     if (inspected.status !== 'inspect') return inspected;
-    const { revision, endpoint, binding, credential, nativeSchema } =
-      inspected.value;
-    let key: string | null;
-    try {
-      key = credential ? await secrets.readAi(credential.secretRef) : null;
-    } catch (error) {
-      if (!(error instanceof StorageUnavailable)) throw error;
-      // Unknown presence is not a missing secret. Record readiness before
-      // parking, and use one revalidation loop for every affected job.
-      const generation = credential && {
-        id: credential.id,
-        version: credential.version,
-      };
-      if (generation) await credentialUnavailable?.(generation);
-      return {
-        status: 'credential-unavailable',
-        ...(generation && { credential: generation }),
-      };
-    }
-    if (signal.aborted) return { status: 'stopped' };
-    const observed = {
-      binding,
-      endpointVersion: endpoint.version,
-      credentialVersion: credential?.version ?? null,
-      keyPresent: !!key,
-    };
-    const begun = await database.aiBegin({ request: identity, observed });
-    if (begun.status === 'inspect')
-      throw new Error('Unexpected dispatch reply');
-    if (begun.status !== 'dispatch') return begun;
-    try {
-      signal.throwIfAborted();
-      const settings = languageSettings.parse(revision.settings);
-      // An OpenAI-compatible server may otherwise stop a long grouping answer early.
-      const cap =
-        inference.outputLimit ??
-        (request.task === 'grouping-judge' &&
-        request.recipe &&
-        endpoint.protocol === 'openai-compatible' &&
-        settings.maxOutputTokens === undefined
-          ? checkSteps[request.recipe].output
-          : undefined);
-      const effective =
-        cap === undefined
-          ? revision
-          : {
-              ...revision,
-              settings: {
-                ...settings,
-                maxOutputTokens: Math.min(settings.maxOutputTokens ?? cap, cap),
-              },
-            };
-      const value = await languageCall(
-        { revision: effective, endpoint, nativeSchema },
-        key,
-        inference.prompt,
-        inference.jsonSchema,
-        signal,
-        fetchPort,
-        !!request.probe,
-      );
-      return {
-        status: 'response',
-        finishedAtMs: Date.now(),
-        body: safeBody(value.text, key),
-        tokens: value.tokens,
-        diagnostics: value.diagnostics,
-        ...(value.reported &&
-          !(key && value.reported.currency.includes(key)) && {
-            charge: value.reported,
-          }),
-      };
-    } catch (error) {
+    const { connection } = inspected.value;
+    const adapter = adapters[connection.kind];
+    if (!adapter) throw new Error('No adapter for this connection');
+    const prepared: Ready | NotReady = await adapter.prepare(
+      inspected.value,
+      request,
+      signal,
+    );
+    if ('status' in prepared) {
+      if (prepared.status !== 'seen') return prepared;
       if (signal.aborted) return { status: 'stopped' };
-      const failure = error instanceof ProviderFailure ? error : undefined;
-      return {
-        status: 'failure',
-        finishedAtMs: Date.now(),
-        ...(failure?.diagnostics && { diagnostics: failure.diagnostics }),
-        ...(failure?.retryAfterMs !== undefined && {
-          retryAfterMs: failure.retryAfterMs,
-        }),
-        ...(failure?.configuration && {
-          rejected: { reason: failure.reason },
-        }),
-      };
+      if (prepared.seen.kind === 'incompatible')
+        permits.withdraw(connection.id);
+      await database.aiObserveConnection({
+        id: connection.id,
+        generation: connection.generation,
+        value: prepared.seen,
+      });
+      return { status: 'recheck' };
+    }
+    try {
+      if (signal.aborted) return { status: 'stopped' };
+      const begun = await database.aiBegin({
+        request: identity,
+        observed: {
+          binding: connection.binding,
+          generation: connection.generation,
+          keyPresent: prepared.keyPresent,
+          ...(tooLarge(prepared) && { tooLarge: true as const }),
+        },
+      });
+      if (begun.status === 'inspect')
+        throw new Error('Unexpected dispatch reply');
+      if (begun.status !== 'dispatch') return begun;
+      const permit = permits.issue(connection.id, signal);
+      let result: SendResult | { status: 'unavailable' };
+      let refused: boolean;
+      try {
+        result = await prepared.send(permit);
+        refused = !permit.used && !permit.open;
+      } finally {
+        permits.release(permit);
+      }
+      if (result.status === 'unavailable')
+        return { status: 'withdrawn', unavailable: permit.used };
+      if (refused) return { status: 'withdrawn' };
+      // It failed before the permit was needed, so nothing left.
+      if (!permit.used) return { ...result, delivery: { handoff: 'not-sent' } };
+      if (result.status === 'failure' && result.review)
+        permits.withdraw(connection.id);
+      return signal.aborted ? { status: 'stopped' } : result;
+    } finally {
+      prepared.close();
     }
   };
 }

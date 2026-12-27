@@ -233,7 +233,6 @@ export class OutcomeGrouping {
     private now: () => number,
     private topologyChanged: (tx: DatabaseTransaction, ids: string[]) => void,
     private vectors?: GroupingVectors,
-    private teamSplitPending?: (db: ReadDatabase, key: string) => boolean,
   ) {
     jobs.defineJobType({
       ...run,
@@ -747,15 +746,6 @@ export class OutcomeGrouping {
           .set({ state: 'dirty' })
           .where(eq(groupingWork.key, work.key))
           .run();
-      if (
-        work.kind === 'split' &&
-        !reconsiderSplit &&
-        !options.denied &&
-        work.operands.kind === 'split' &&
-        !work.operands.cut &&
-        this.teamSplitPending?.(tx.db, work.key)
-      )
-        this.#considerSplit(tx, work.operands.conversation, true);
       if (work.kind !== 'split' || reconsiderSplit) {
         if (work.kind !== 'similarity' && !options.denied)
           this.jobs.wakeChangedModelInput(tx, work.key);
@@ -2048,11 +2038,8 @@ export class OutcomeGrouping {
         id,
         readGroupingTuning(this.config, tx.db).splitMessageCount,
       )
-    ) {
-      if (this.teamSplitPending?.(tx.db, keyOf(o)))
-        this.jobs.wakeChangedModelInput(tx, keyOf(o));
+    )
       this.#enqueue(tx, o, live);
-    }
   }
   reconsiderAfterOutcome(
     tx: DatabaseTransaction,
@@ -2162,7 +2149,6 @@ export class OutcomeGrouping {
       o,
       (value) => validateSplit(value, ids, input.citeable),
       'grouping-split',
-      (tx) => this.#depend(tx, key, [], manifest),
     );
     if (result.kind !== 'result')
       return result.kind === 'finished' ? undefined : result;
@@ -2188,15 +2174,8 @@ export class OutcomeGrouping {
         input,
         recordJudgment,
         result.value,
-        !!result.rejectPlacement,
       );
       const accepted = placement !== false;
-      if (!accepted && result.rejectPlacement) {
-        result.rejectPlacement(tx);
-        // The next claim parks on the consumed Team basis. The continuation
-        // doesn't move the scan cursor or publish an invalid judgment.
-        return continueWith(o);
-      }
       recordJudgment();
       if (accepted) {
         // Only fresh messages in an accepted window consume progress. Both
@@ -2244,7 +2223,6 @@ export class OutcomeGrouping {
     input: NonNullable<ReturnType<typeof splitWindow>>,
     recordJudgment: () => string,
     value: z.infer<typeof splitDecision>,
-    strictWitnesses: boolean,
   ) {
     const [root, ...later] = value.segments;
     // Overlap anchors the original outcome; it is never a movable message.
@@ -2274,10 +2252,7 @@ export class OutcomeGrouping {
     if (
       !later.every(
         (segment) =>
-          (input.full &&
-            (!strictWitnesses ||
-              !('relation' in segment) ||
-              segment.relation !== 'related')) ||
+          input.full ||
           ('supportingMessageIds' in segment &&
             this.#splitLink(
               tx.db,

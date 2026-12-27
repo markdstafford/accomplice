@@ -13,6 +13,7 @@ export * from './provider.js';
 export * from './outcomes.js';
 export * from './claude.js';
 export * from './connections.js';
+export * from './sessions.js';
 export * from './routing.js';
 export * from './schema/connections.js';
 export * from './usage.js';

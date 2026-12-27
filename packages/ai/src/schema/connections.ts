@@ -11,13 +11,10 @@ import {
   uniqueIndex,
   type AnySQLiteColumn,
 } from 'drizzle-orm/sqlite-core';
-import type {
-  Availability,
-  BindingEvidence,
-  ConnectionPause,
-} from '../connections.js';
+import type { BindingEvidence } from '../connections.js';
 import type { LanguageCapabilities } from '../models.js';
 import { aiEndpoints, aiProfiles } from '../schema.js';
+import type { Availability, ConnectionPause } from '../sessions.js';
 
 export const connectionStates = ['setup', 'active', 'disconnected'] as const;
 export const billingModes = [
@@ -103,6 +100,7 @@ export const aiSubscriptionBindings = sqliteTable(
   ],
 );
 
+/** One row for each send on any connection, saved before the send starts. */
 export const aiSubscriptionCalls = sqliteTable(
   'ai_subscription_calls',
   {
@@ -112,6 +110,7 @@ export const aiSubscriptionCalls = sqliteTable(
     generation: integer().notNull(),
     basis: text().notNull(),
     input: text().notNull(),
+    /** The language step, or `probe`. */
     recipe: text().notNull(),
     handoff: text({ enum: ['confirmed', 'not-sent', 'indeterminate'] }),
     continuation: integer({ mode: 'boolean' }),

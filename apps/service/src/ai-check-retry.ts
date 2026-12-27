@@ -4,11 +4,13 @@ import {
   connectionById,
   languageSettingsRow,
   resolveCheck,
+  type Connection,
 } from '@accomplice/ai';
 import { modelInputKey, modelInputWait, type Jobs } from '@accomplice/jobs';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { z } from 'zod';
 import type { CallRequest } from './ai-jobs.js';
+import { abandonUsage, unansweredDeadline } from './ai-send-ledger.js';
 import { aiCheckRetry } from './schema/ai-check-retry.js';
 import { aiCheckKind } from './ai-check-kind.js';
 
@@ -58,7 +60,8 @@ export const retryExecutionExhausted = sql`(j.state = 'dead' AND j.last_trigger_
   AND NOT ${retryCanRebind} AND r.state NOT IN ('sending', 'stopped'))`;
 
 // A released carrier may be pending, claimed, or parked on this exact
-// model dependency. A source-held job does not take a place in the batch.
+// model dependency. A source-held job does not take a place in the batch, and
+// neither does a question that may still be with a provider or needs review.
 const releasableCarrier = sql`EXISTS (
   SELECT 1 FROM jobs j WHERE j.id = ${aiCheckRetry.jobId}
     AND (
@@ -71,15 +74,32 @@ const releasableCarrier = sql`EXISTS (
         AND EXISTS (SELECT 1 FROM jobs newer WHERE newer.key = ${aiCheckRetry.jobKey}
           AND newer.id > j.id AND newer.state IN ('pending', 'running', 'blocked')))
     )
+) AND NOT EXISTS (
+  SELECT 1 FROM ai_subscription_calls c
+  WHERE c.input = ${aiCheckRetry.input} AND c.status <> 'settled'
 )`;
 
 const hasSavedSend = (row: Row) =>
   row.phase > 0 || row.sentAt > 0 || row.mode === 'next-day';
 
-/** Phase 0 is the initial unanswered send; phase 1 is the prompt retry. */
-export function unansweredDeadline(phase: number, sentAt: number) {
-  return sentAt + (phase === 0 ? 0 : hour * Math.min(2 ** (phase - 1), 24));
-}
+/** What the retry schedule asks about a connection. */
+export type RetryGate = {
+  /** A result from it is still waiting to be saved. */
+  storageBlocked(destination: string): boolean;
+  /** Close its sends whose caller is gone. */
+  settleUnowned(tx: DatabaseTransaction, destination: string): void;
+  /** How many saved checks it can take, and whose go last. */
+  capacity(
+    db: ReadDatabase,
+    connection: Connection,
+  ): { rows: number; last: readonly string[] } | undefined;
+};
+
+const openGate: RetryGate = {
+  storageBlocked: () => false,
+  settleUnowned: () => {},
+  capacity: () => ({ rows: 2, last: [] }),
+};
 
 export class AiCheckRetries {
   rebindReply?: (
@@ -95,8 +115,7 @@ export class AiCheckRetries {
   constructor(
     private readonly jobs: Jobs,
     private readonly now: () => number,
-    private readonly storageBlocked: (destination: string) => boolean = () =>
-      false,
+    private readonly gate: RetryGate = openGate,
   ) {}
 
   #row(db: ReadDatabase, key: string) {
@@ -211,7 +230,7 @@ export class AiCheckRetries {
     binding: string,
     generation: number,
     reason: RetryReason,
-    state: 'inline' | 'waiting',
+    state: 'inline' | 'waiting' | 'stopped',
   ): Row {
     const now = this.now();
     return {
@@ -352,6 +371,29 @@ export class AiCheckRetries {
     return modelInputWait(basis.logicalKey);
   }
 
+  /** Larger than this connection accepts. A different model may take it. */
+  tooLong(
+    tx: DatabaseTransaction,
+    request: Omit<CallRequest, 'inference'>,
+    connection: Pick<Connection, 'id' | 'activeBinding' | 'generation'>,
+  ) {
+    const { basis } = request;
+    if (!basis?.input) return;
+    this.#save(
+      tx,
+      this.#beforeSend(
+        request,
+        { ...basis, input: basis.input },
+        connection.id,
+        String(connection.activeBinding),
+        connection.generation,
+        'input-too-long',
+        'stopped',
+      ),
+    );
+    this.wake(tx, connection.id);
+  }
+
   #active(tx: DatabaseTransaction, request: Pick<CallRequest, 'basis' | 'id'>) {
     const row = request.basis && this.#row(tx.db, request.basis.logicalKey);
     if (row?.state === 'sending' && row.callId === request.id) return row;
@@ -407,7 +449,7 @@ export class AiCheckRetries {
         },
   ) {
     const row = this.#active(tx, request);
-    if (!row) return;
+    if (!row) return this.#late(tx, request);
     this.#schedule(tx, row.destination, this.now());
     if (!('reason' in outcome)) {
       this.#delete(tx, row.logicalKey);
@@ -459,6 +501,55 @@ export class AiCheckRetries {
       this.#delete(tx, basis.logicalKey);
   }
 
+  /** Its caller stopped waiting, so what became of it is unknown. */
+  interrupted(tx: DatabaseTransaction, request: CallRequest) {
+    const row = this.#active(tx, request);
+    if (!row) return this.#late(tx, request);
+    this.#interrupt(tx, row, 'interrupted');
+    this.wake(tx, row.destination);
+  }
+  /** A call its schedule gave up on no longer keeps the question waiting. */
+  #late(tx: DatabaseTransaction, { basis }: Pick<CallRequest, 'basis'>) {
+    const row = basis && this.#row(tx.db, basis.logicalKey);
+    if (row?.state === 'waiting') this.wake(tx, row.destination);
+  }
+  #interrupt(
+    tx: DatabaseTransaction,
+    row: Row,
+    reason: 'interrupted' | 'service-stopped',
+  ) {
+    const now = this.now();
+    if (row.callId) abandonUsage(tx, row.callId, now);
+    if (row.mode !== 'next-day')
+      tx.db
+        .update(aiInputBudgets)
+        .set({
+          reservations: sql`max(0, ${aiInputBudgets.reservations} - 1)`,
+        })
+        .where(eq(aiInputBudgets.id, row.basis))
+        .run();
+    // A carrier that is reclaimed will encounter the same saved slot.
+    this.#save(tx, {
+      ...row,
+      state: 'waiting',
+      phase: Math.min(row.phase + 1, 6),
+      callId: null,
+      attempt: null,
+      dueAt: unansweredDeadline(row.phase, row.sentAt),
+      batch: false,
+      reason,
+      changedAt: now,
+    });
+    const job = carrier(tx.db, row.jobId);
+    if (job?.state === 'dead' && job.lastError !== 'lease-expired')
+      this.executionExhausted(tx, row.jobKey, {
+        id: job.id,
+        lastTriggerSeq: job.trigger,
+      });
+    this.releaseReply?.(tx, row.jobKey, row.jobId);
+  }
+
+  /** Nothing was sent. The question goes back to where it was. */
   unused(tx: DatabaseTransaction, request: CallRequest) {
     const row = this.#active(tx, request);
     if (!row) return;
@@ -583,10 +674,11 @@ export class AiCheckRetries {
 
   #drain(tx: DatabaseTransaction, destination: string, startup = false) {
     const now = this.now();
-    if (this.storageBlocked(destination)) {
+    if (this.gate.storageBlocked(destination)) {
       this.#schedule(tx, destination, now + leaseCheckMs);
       return;
     }
+    this.gate.settleUnowned(tx, destination);
     const rows = tx.db
       .select()
       .from(aiCheckRetry)
@@ -605,47 +697,18 @@ export class AiCheckRetries {
       `)
       )
         continue;
-      if (row.callId)
-        tx.db
-          .run(sql`UPDATE ai_usage SET outcome = 'indeterminate', finished_at_ms = ${now}
-          WHERE id = ${row.callId} AND outcome = 'started'`);
-      if (row.mode !== 'next-day')
-        tx.db
-          .update(aiInputBudgets)
-          .set({
-            reservations: sql`max(0, ${aiInputBudgets.reservations} - 1)`,
-          })
-          .where(eq(aiInputBudgets.id, row.basis))
-          .run();
-      // A carrier that is reclaimed will encounter the same saved slot.
-      this.#save(tx, {
-        ...row,
-        state: 'waiting',
-        phase: Math.min(row.phase + 1, 6),
-        callId: null,
-        attempt: null,
-        dueAt: unansweredDeadline(row.phase, row.sentAt),
-        batch: false,
-        reason: startup ? 'service-stopped' : 'interrupted',
-        changedAt: now,
-      });
-      const job = carrier(tx.db, row.jobId);
-      if (job?.state === 'dead' && job.lastError !== 'lease-expired')
-        this.executionExhausted(tx, row.jobKey, {
-          id: job.id,
-          lastTriggerSeq: job.trigger,
-        });
-      this.releaseReply?.(tx, row.jobKey, row.jobId);
+      this.#interrupt(tx, row, startup ? 'service-stopped' : 'interrupted');
     }
     // Settling a call can leave its next attempt with another connection.
     this.follow(tx, destination);
     if (destination === needsSetup) return;
     const connection = connectionById(tx.db, destination);
-    const paused =
-      !!connection &&
-      (!languageSettingsRow(tx.db).enabled ||
-        !!tx.db.get(sql`SELECT 1 FROM ai_endpoint_runtime
-          WHERE endpoint_id = ${connection.endpointId} AND state <> 'ready'`));
+    const capacity = !connection
+      ? { rows: 2, last: [] }
+      : languageSettingsRow(tx.db).enabled
+        ? this.gate.capacity(tx.db, connection)
+        : undefined;
+    const last = JSON.stringify(capacity?.last ?? []);
     tx.db.run(sql`UPDATE ai_check_retry SET batch = 0,
         state = CASE WHEN state = 'released' AND EXISTS (SELECT 1 FROM jobs
           WHERE id = ai_check_retry.job_id AND state = 'blocked') THEN 'waiting' ELSE state END
@@ -656,7 +719,7 @@ export class AiCheckRetries {
     const outstanding = tx.db.get(sql`
       SELECT 1 FROM ai_check_retry WHERE destination = ${destination} AND batch = 1
     `);
-    if (!paused && !outstanding) {
+    if (capacity && !outstanding) {
       const due = tx.db
         .select()
         .from(aiCheckRetry)
@@ -670,8 +733,14 @@ export class AiCheckRetries {
             releasableCarrier,
           ),
         )
-        .orderBy(aiCheckRetry.dueAt, aiCheckRetry.jobId)
-        .limit(2)
+        .orderBy(
+          sql`coalesce(${aiCheckRetry.address}, ${aiCheckRetry.logicalKey})
+            IN (SELECT value FROM json_each(${last}))`,
+          ...(capacity.rows === 1 ? [aiCheckRetry.phase] : []),
+          aiCheckRetry.dueAt,
+          aiCheckRetry.jobId,
+        )
+        .limit(capacity.rows)
         .all();
       for (const row of due) {
         let job = carrier(tx.db, row.jobId);
@@ -731,9 +800,9 @@ export class AiCheckRetries {
     const active = tx.db.get(sql`
       SELECT 1 FROM ai_check_retry WHERE destination = ${destination} AND state = 'sending'
     `);
-    if (!paused && next != null && next > now)
+    if (capacity && next != null && next > now)
       this.#schedule(tx, destination, next);
-    if (active || outstanding || (!paused && next != null && next <= now))
+    if (active || outstanding || (capacity && next != null && next <= now))
       this.#schedule(tx, destination, now + leaseCheckMs);
   }
 

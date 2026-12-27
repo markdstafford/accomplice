@@ -15,6 +15,7 @@ import {
   type ProfileInput,
 } from './config.js';
 import {
+  activeBinding,
   bindEndpoint,
   checkModels,
   checkRoutes,
@@ -26,6 +27,7 @@ import {
   credentialOf,
   disconnect,
   languageSettingsRow,
+  loginOf,
   saveCatalog,
   saveChoices,
   saveTypedModels,
@@ -34,6 +36,11 @@ import {
   type Connection,
   type ListedModel,
 } from './connections.js';
+import {
+  endReview,
+  observeSession,
+  type SessionObservation,
+} from './sessions.js';
 import { validateSettings } from './models.js';
 import {
   localReadiness,
@@ -106,6 +113,10 @@ export type Edit =
       expectedVersion: number;
     }
   | { kind: 'disconnect'; id: string; expectedVersion: number }
+  /** A place for an account. It sends nothing until an account is verified. */
+  | { kind: 'subscription'; id: string; provider: string; label: string }
+  | { kind: 'recheck'; id: string; expectedVersion: number }
+  | { kind: 'review-hold'; id: string; expectedVersion: number; call: string }
   | {
       kind: 'configuration';
       expectedVersion: number;
@@ -126,6 +137,18 @@ export type CheckResult = {
   models: ListedModel[] | 'unlisted' | null;
 };
 
+/** Health changes on its own and must not get in the way of an owner's edit. */
+function editable(connection: Connection) {
+  const {
+    generation: _generation,
+    pause: _pause,
+    availability: _availability,
+    nextCheckAtMs: _nextCheckAtMs,
+    trialCall: _trialCall,
+    ...rest
+  } = connection;
+  return rest;
+}
 /** Everything an edit can depend on. An edit commits only if it is unchanged. */
 export function snapshot(db: AiReader) {
   return {
@@ -134,7 +157,7 @@ export function snapshot(db: AiReader) {
       .from(aiCredentials)
       .orderBy(aiCredentials.id)
       .all(),
-    connections: connectionsInUse(db),
+    connections: connectionsInUse(db).map(editable),
     endpoints: endpointsInUse(db),
     revisions: activeProfiles(db),
     settings: languageSettingsRow(db),
@@ -246,9 +269,32 @@ export function safeRevision(row: Revision) {
     target,
   };
 }
-export function safeConnection(row: Connection) {
+export type StorageSince = (connectionId: string) => number | undefined;
+export function safeConnection(
+  db: AiReader,
+  row: Connection,
+  storageSince?: StorageSince,
+) {
   const { id, kind, label, endpointId, state, billing, version } = row;
-  return { id, kind, label, endpointId, state, billing, version };
+  const { pause } = row;
+  const evidence = activeBinding(db, row)?.evidence;
+  const health = connectionHealth(db, row, storageSince);
+  return {
+    id,
+    kind,
+    label,
+    endpointId,
+    state,
+    billing,
+    version,
+    account: evidence && 'identity' in evidence ? evidence.label : null,
+    reason: health?.reason ?? null,
+    nextCheckAtMs: health?.nextCheckAtMs ?? null,
+    review:
+      pause?.call === undefined
+        ? null
+        : { call: pause.call, ready: pause.matchedAt !== undefined },
+  };
 }
 function safeProfile(db: AiReader, revision: Revision) {
   const check = modelCheck(db, revision.id);
@@ -290,28 +336,73 @@ export function resolveSearch(db: AiReader): Readiness & {
   };
 }
 
-function runtimeFor(db: AiReader, endpoint: Endpoint | undefined) {
-  if (!endpoint) return null;
-  const credential = credentialOf(db, endpoint);
-  const row = db
-    .select()
-    .from(aiEndpointRuntime)
-    .where(eq(aiEndpointRuntime.endpointId, endpoint.id))
-    .get();
+/** What stops a connection from taking calls now, or null. */
+function connectionHealth(
+  db: AiReader,
+  connection: Connection,
+  storageSince?: StorageSince,
+) {
+  const storage = storageSince?.(connection.id);
+  if (storage !== undefined)
+    return {
+      state: 'paused' as const,
+      failureClass: 'storage' as const,
+      sinceMs: storage,
+      nextCheckAtMs: null,
+      reason: 'storage-unavailable' as const,
+    };
+  const { pause, availability, nextCheckAtMs } = connection;
+  if (pause)
+    return {
+      state: 'paused' as const,
+      failureClass: 'unauthorized' as const,
+      sinceMs: pause.at,
+      nextCheckAtMs: null,
+      reason: pause.reason,
+    };
+  if (availability && availability.stage !== 'ready') {
+    const quota = availability.reason === 'quota';
+    return {
+      state:
+        availability.stage === 'trial'
+          ? ('checking' as const)
+          : ('paused' as const),
+      failureClass: quota ? ('quota' as const) : ('network' as const),
+      sinceMs: availability.since,
+      nextCheckAtMs,
+      reason: quota
+        ? ('allowance-reached' as const)
+        : ('not-responding' as const),
+    };
+  }
+  const row =
+    connection.endpointId === null
+      ? undefined
+      : db
+          .select()
+          .from(aiEndpointRuntime)
+          .where(eq(aiEndpointRuntime.endpointId, connection.endpointId))
+          .get();
   if (
     !row ||
     row.state === 'ready' ||
-    row.endpointVersion !== endpoint.version ||
-    row.credentialVersion !== (credential?.version ?? null) ||
+    row.binding !== String(connection.activeBinding) ||
     !row.failureClass ||
     row.sinceMs === null
   )
     return null;
+  const { failureClass } = row;
   return {
     state: row.state,
-    failureClass: row.failureClass,
+    failureClass,
     sinceMs: row.sinceMs,
     nextCheckAtMs: row.state === 'checking' ? null : row.nextCheckAtMs,
+    reason:
+      failureClass === 'unauthorized'
+        ? ('key-rejected' as const)
+        : failureClass === 'quota' || failureClass === 'rate-limited'
+          ? ('allowance-reached' as const)
+          : ('not-responding' as const),
   };
 }
 
@@ -335,22 +426,17 @@ export type Read =
 export function readConfiguration(
   db: AiReader,
   read: Read,
-  storageSince?: (id: string) => number | undefined,
-  recovering?: (id: string) => boolean,
+  storageSince?: StorageSince,
+  recovering?: (connectionId: string) => boolean,
 ): unknown {
-  const health = (endpoint: Endpoint | undefined) => {
-    const sinceMs = endpoint && storageSince?.(endpoint.id);
-    return sinceMs === undefined
-      ? runtimeFor(db, endpoint)
-      : {
-          state: 'paused',
-          failureClass: 'storage',
-          sinceMs,
-          nextCheckAtMs: null,
-        };
+  const health = (connection: Connection | undefined) => {
+    const found = connection && connectionHealth(db, connection, storageSince);
+    if (!found) return null;
+    const { reason: _, ...runtime } = found;
+    return runtime;
   };
-  const recoveryNotice = (endpoint: Endpoint | undefined) =>
-    endpoint && !health(endpoint) && recovering?.(endpoint.id)
+  const recoveryNotice = (connection: Connection | undefined) =>
+    connection && !health(connection) && recovering?.(connection.id)
       ? { catchingUp: true }
       : {};
   switch (read.kind) {
@@ -376,7 +462,7 @@ export function readConfiguration(
         mainProfileId,
         checks: recipes.map((recipe) => {
           const route = resolveCheck(db, recipe);
-          const endpoint = route.selected?.endpoint;
+          const connection = route.selected?.connection;
           return {
             check: checkSteps[recipe].check,
             step: checkSteps[recipe].step,
@@ -384,8 +470,8 @@ export function readConfiguration(
             followsMain: route.followsMain,
             status: route.status,
             reason: route.reason,
-            runtime: health(endpoint),
-            ...recoveryNotice(endpoint),
+            runtime: health(connection),
+            ...recoveryNotice(connection),
             outputWarning: outputWarning(db, route),
           };
         }),
@@ -393,7 +479,9 @@ export function readConfiguration(
     }
     case 'connections':
       return {
-        items: connectionsInUse(db).map((row) => safeConnection(row)),
+        items: connectionsInUse(db).map((row) =>
+          safeConnection(db, row, storageSince),
+        ),
       };
     case 'credentials':
       return {
@@ -406,11 +494,14 @@ export function readConfiguration(
       };
     case 'endpoints':
       return {
-        items: endpointsInUse(db).map((endpoint) => ({
-          ...safeEndpoint(endpoint),
-          runtime: health(endpoint),
-          ...recoveryNotice(endpoint),
-        })),
+        items: endpointsInUse(db).map((endpoint) => {
+          const connection = connectionForEndpoint(db, endpoint.id);
+          return {
+            ...safeEndpoint(endpoint),
+            runtime: health(connection),
+            ...recoveryNotice(connection),
+          };
+        }),
       };
     case 'profiles':
       return { items: activeProfiles(db).map((row) => safeProfile(db, row)) };
@@ -424,7 +515,7 @@ export function readConfiguration(
               step: checkSteps[recipe].step,
               status,
               reason,
-              runtime: health(selected?.endpoint),
+              runtime: health(selected?.connection),
             };
           }),
           {
@@ -502,6 +593,8 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
   let choices: Parameters<typeof saveChoices>[1] | undefined;
   /** Providers whose model list this edit has to read. */
   const listed: Endpoint[] = [];
+  /** The sign-in this edit has to look at. */
+  let session: { kind: string; login: string } | undefined;
   switch (raw.kind) {
     case 'credential': {
       const previous =
@@ -598,11 +691,29 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
     }
     case 'typed-models':
     case 'disconnect':
+    case 'review-hold':
       agree(
         required(find(current.connections, raw.id)).version,
         raw.expectedVersion,
       );
       break;
+    case 'subscription':
+      if (current.connections.length >= connectionLimit)
+        throw new ConfigError('invalid_config');
+      break;
+    case 'recheck': {
+      const connection = required(find(current.connections, raw.id));
+      agree(connection.version, raw.expectedVersion);
+      const { endpointId, kind, id } = connection;
+      if (endpointId !== null)
+        listed.push(required(find(current.endpoints, endpointId)));
+      else
+        session = {
+          kind,
+          login: loginOf(db, required(connectionById(db, id))),
+        };
+      break;
+    }
     case 'configuration':
       agree(current.settings.version, raw.expectedVersion);
       choices = planChoices(db, current, raw);
@@ -615,6 +726,7 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
     endpoint,
     revision,
     choices,
+    ...(session && { session }),
     checks: listed.map((item): CheckRequest => {
       const key =
         item.credentialId === null
@@ -755,6 +867,7 @@ export function applyEdit(
   nonce: string,
   now: number,
   unblock: Unblock,
+  observed?: SessionObservation,
 ) {
   const { db } = tx;
   const { edit, credential, endpoint, revision, choices } = plan;
@@ -803,6 +916,17 @@ export function applyEdit(
   if (edit.kind === 'typed-models')
     saveTypedModels(db, edit.id, edit.models, now);
   if (edit.kind === 'disconnect') disconnect(db, edit.id);
+  if (edit.kind === 'subscription')
+    createConnection(db, {
+      id: edit.id,
+      kind: edit.provider,
+      label: edit.label,
+      endpointId: null,
+      billing: 'subscription',
+    });
+  if (edit.kind === 'recheck' && plan.session)
+    observeSession(db, edit.id, required(observed), now);
+  if (edit.kind === 'review-hold') endReview(db, edit.id, edit.call);
   for (const request of plan.checks) saveCheck(db, request, results, now);
   if (edit.kind === 'profile')
     checkModels(db, edit.value.target.connectionId, now);
@@ -817,7 +941,10 @@ export function applyEdit(
       return safeProfile(db, required(revision));
     case 'typed-models':
     case 'disconnect':
-      return safeConnection(required(connectionById(db, edit.id)));
+    case 'subscription':
+    case 'recheck':
+    case 'review-hold':
+      return safeConnection(db, required(connectionById(db, edit.id)));
     case 'configuration':
       return readConfiguration(db, { kind: 'configuration' });
     case 'test': {

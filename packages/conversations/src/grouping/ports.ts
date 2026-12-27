@@ -18,7 +18,6 @@ export interface GroupingJudge {
     payload: unknown,
     validate: (value: T) => boolean,
     recipe: 'grouping-pair' | 'grouping-split' | 'grouping-cut-recheck',
-    onTeamSplitStopped?: (tx: DatabaseTransaction) => void,
   ): Promise<
     | Disposition
     | { kind: 'finished' }
@@ -26,7 +25,6 @@ export interface GroupingJudge {
         kind: 'result';
         value: T;
         provenance: GroupingProvenance;
-        rejectPlacement?: (tx: DatabaseTransaction) => void;
       }
   >;
 }

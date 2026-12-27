@@ -116,7 +116,11 @@ export const onConnection = (target: Target): target is ConnectionTarget =>
   target.kind === 'remote' && 'connectionId' in target;
 export class ConfigError extends Error {
   constructor(
-    readonly code: 'invalid_config' | 'not_found' | 'ai_edit_conflict',
+    readonly code:
+      | 'invalid_config'
+      | 'not_found'
+      | 'ai_edit_conflict'
+      | 'ai_account_connected',
   ) {
     super(code);
   }

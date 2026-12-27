@@ -82,6 +82,7 @@ export const errors = {
     'Choice cannot be assigned to this participant',
   ],
   ai_edit_conflict: [409, 'AI configuration changed; reload and try again'],
+  ai_account_connected: [409, 'This account is already connected.'],
   payload_too_large: [413, 'Payload too large'],
   unknown_namespace: [404, 'Unknown configuration namespace'],
   storage_unavailable: [503, 'Storage unavailable'],
@@ -157,6 +158,7 @@ const aiEditErrors = [
   'not_found',
   'invalid_config',
   'ai_edit_conflict',
+  'ai_account_connected',
 ] as const;
 
 const noContent = { schema: z.undefined(), mediaType: '' };
@@ -380,6 +382,15 @@ export const routes = {
     method: 'GET',
     path: '/v1/ai/connections',
     responses: { 200: json(ai.aiItems(ai.aiConnection)) },
+  }),
+  createAiConnection: endpoint({
+    operationId: 'createAiConnection',
+    method: 'POST',
+    path: '/v1/ai/connections',
+    action: 'receipt',
+    body: ai.createConnectionBody,
+    errors: aiEditErrors,
+    responses: { 201: json(ai.aiConnection) },
   }),
   changeAiConnection: endpoint({
     operationId: 'changeAiConnection',

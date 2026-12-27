@@ -300,4 +300,4 @@ export async function languageCall(
   }
 }
 
-export { ProviderFailure, type AiFetch };
+export { directFetch, ProviderFailure, type AiFetch };

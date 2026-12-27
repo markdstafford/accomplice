@@ -131,9 +131,11 @@ export function readIncompleteChecks(
   )`;
   const stopped = sql`(r.state = 'stopped' OR ${exhausted})`;
   const saving = sql`(NOT ${stopped} AND ${storage})`;
-  const providerPaused = sql`EXISTS(SELECT 1 FROM ai_endpoint_runtime e
-    JOIN ai_connections c ON c.endpoint_id = e.endpoint_id
-    WHERE c.id = r.destination AND e.state <> 'ready')`;
+  const providerPaused = sql`EXISTS(SELECT 1 FROM ai_connections c
+    LEFT JOIN ai_endpoint_runtime e ON e.endpoint_id = c.endpoint_id
+    WHERE c.id = r.destination AND (c.pause IS NOT NULL
+      OR coalesce(json_extract(c.availability, '$.stage'), 'ready') <> 'ready'
+      OR coalesce(e.state, 'ready') <> 'ready'))`;
   const diagnosticPending = sql`EXISTS(SELECT 1 FROM ai_timeout_diagnostics d
     WHERE d.id = r.diagnostic AND d.state <> 'completed')`;
   const reason = sql`CASE

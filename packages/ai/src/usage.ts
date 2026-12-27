@@ -6,7 +6,7 @@ import type {
   Revision,
 } from './configuration.js';
 import { aiProfileRevisions, aiUsage } from './schema.js';
-import { aiSubscriptionCalls } from './schema/connections.js';
+import { aiConnections, aiSubscriptionCalls } from './schema/connections.js';
 import { cost, emptyTokens, type Charge, type Tokens } from './rates.js';
 import type { Task } from './tasks.js';
 import type { FailureDiagnostics, OutputDiagnostics } from './outcomes.js';
@@ -72,13 +72,6 @@ export function finishCall(
     .where(and(eq(aiUsage.id, call.id), eq(aiUsage.outcome, 'started')))
     .run();
 }
-/** Called only from the producer's guarded placement transaction. */
-export function rejectCallPlacement(db: AiWriter, id: string) {
-  db.update(aiUsage)
-    .set({ outcome: 'invalid-output', invalidOutputReason: 'schema-mismatch' })
-    .where(and(eq(aiUsage.id, id), eq(aiUsage.outcome, 'success')))
-    .run();
-}
 const tokenKeys = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
 function group(id: string) {
   return {
@@ -93,7 +86,7 @@ function group(id: string) {
   };
 }
 export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
-  const subscription = sql<number>`(${aiSubscriptionCalls.id} IS NOT NULL)`;
+  const subscription = sql<number>`coalesce(${aiConnections.billing} = 'subscription', 0)`;
   const subscriptionBuckets = new Map<
     string,
     {
@@ -130,8 +123,15 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
     })
     .from(aiUsage)
     .leftJoin(aiSubscriptionCalls, eq(aiUsage.id, aiSubscriptionCalls.id))
+    .leftJoin(
+      aiConnections,
+      eq(aiConnections.id, aiSubscriptionCalls.connectionId),
+    )
     .where(
       and(
+        // A call that was never sent costs nothing. A subscription still shows
+        // it as a reservation.
+        sql`(${subscription} OR ${aiSubscriptionCalls.handoff} IS NOT 'not-sent')`,
         gte(aiUsage.startedAtMs, Date.parse(from)),
         lt(aiUsage.startedAtMs, Date.parse(to)),
       ),
@@ -229,21 +229,4 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
         };
       }),
   };
-}
-
-export function recoverMaintenanceCalls(db: AiWriter) {
-  db.update(aiUsage)
-    .set({
-      outcome: 'indeterminate',
-      costKind: 'unknown',
-      amount: null,
-      currency: null,
-    })
-    .where(
-      and(
-        eq(aiUsage.attemptKind, 'maintenance'),
-        eq(aiUsage.outcome, 'started'),
-      ),
-    )
-    .run();
 }

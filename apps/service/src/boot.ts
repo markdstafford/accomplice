@@ -15,9 +15,13 @@ import { profileLive } from './profile-live.js';
 import { topicsLive } from './topics-live.js';
 import { AttentionHttp } from './attention-http.js';
 import { ConversationHttp } from './conversation-http.js';
+import { apiAdapter, claudeAdapter, type Adapters } from './ai-adapters.js';
 import { broker } from './ai-broker.js';
+import { SendPermits } from './ai-send-permits.js';
+import { claudeDiagnosticAppender } from './claude-diagnostics.js';
+import { installedClaude, type ClaudeRuntime } from './claude-runtime.js';
 import { AiHttp } from './ai-http.js';
-import type { AiFetch } from '@accomplice/ai';
+import { claudeKind, type AiFetch } from '@accomplice/ai';
 import {
   createSlackValidator,
   createSlackReadTransport,
@@ -79,6 +83,9 @@ interface BootDependencies {
   jobFixture?: JobFixture;
   liveProviders?: readonly LiveProvider[];
   aiFetch?: AiFetch;
+  claudeRuntime?: ClaudeRuntime;
+  /** Wraps the senders, so that a test can stop one just before it sends. */
+  aiAdapters?: (adapters: Adapters) => Adapters;
   downloadLocalModel?: true;
   installed?: true;
   installedFixture?: {
@@ -419,19 +426,43 @@ export async function boot(
               ),
           );
           managedSecrets.start();
-          deps.ai = ai = new AiHttp(
-            worker,
-            managedSecrets,
-            reader,
-            injected.aiFetch,
-            permit,
-          );
-          const aiHttp = deps.ai;
-          worker.attachBroker(
-            broker(worker, managedSecrets, injected.aiFetch, (credential) =>
-              aiHttp.credentialUnavailable(credential),
+          const permits = new SendPermits();
+          // Without a private secret store this Mac's Claude sign-in is off limits.
+          const claude =
+            injected.claudeRuntime ??
+            (memoryMode
+              ? undefined
+              : installedClaude(home, settings.dataDirectory));
+          const available: Adapters = {
+            api: apiAdapter(
+              managedSecrets,
+              injected.aiFetch,
+              async (credential) => ai?.credentialUnavailable(credential),
             ),
+            ...(claude && {
+              [claudeKind]: claudeAdapter(
+                claude,
+                claudeDiagnosticAppender(() => logFd),
+              ),
+            }),
+          };
+          const adapters = injected.aiAdapters?.(available) ?? available;
+          const aiHttp =
+            (deps.ai =
+            ai =
+              new AiHttp(
+                worker,
+                managedSecrets,
+                reader,
+                adapters,
+                permits,
+                injected.aiFetch,
+                permit,
+              ));
+          worker.attachBroker(broker(worker, adapters, permits), () =>
+            aiHttp.scheduleChecks(),
           );
+          aiHttp.scheduleChecks();
           void deps.ai.reconcile().catch(() => {
             if (!stopping)
               app?.log.warn(

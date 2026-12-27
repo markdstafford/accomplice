@@ -9,6 +9,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   checkProvider,
   ConfigError,
+  connectionsInUse,
+  languageSettingsRow,
+  loginOf,
   readConfiguration,
   recipes,
   checkSteps,
@@ -16,6 +19,7 @@ import {
   type AiFetch,
   type Edit,
   type Recipe,
+  type SessionObservation,
 } from '@accomplice/ai';
 import { routes, type ErrorCode, type OperationId } from '@accomplice/contract';
 import type { ActionIdentity, CommittedReader } from '@accomplice/store';
@@ -27,6 +31,8 @@ import {
   type InFlightActions,
 } from './actions.js';
 import type { AiDatabase } from './database-protocol.js';
+import type { Adapters } from './ai-adapters.js';
+import type { SendPermits } from './ai-send-permits.js';
 import type { AiRead } from './ai-writer.js';
 import type { Input } from './http-contract.js';
 import type { PublicationPermit } from './live/permit.js';
@@ -41,9 +47,15 @@ export class AiHttp {
   #closed = false;
   #delay = 1_000;
 
+  readonly #checks = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #looking = new Set<string>();
+  readonly #stop = new AbortController();
+
   close() {
     this.#closed = true;
+    this.#stop.abort();
     clearTimeout(this.#timer);
+    for (const timer of this.#checks.values()) clearTimeout(timer);
   }
 
   async credentialUnavailable(observation: { id: string; version: number }) {
@@ -68,9 +80,57 @@ export class AiHttp {
     private readonly db: AiDatabase,
     private readonly secrets: ManagedSecrets,
     private readonly reader: CommittedReader,
+    private readonly adapters: Adapters,
+    private readonly permits: SendPermits,
     private readonly fetchPort?: AiFetch,
     private readonly permit?: PublicationPermit,
   ) {}
+
+  /**
+   * Look at each signed-in account when its time comes, while AI is on. The
+   * time is saved, so a restart or a pause in service keeps it.
+   */
+  scheduleChecks() {
+    for (const timer of this.#checks.values()) clearTimeout(timer);
+    this.#checks.clear();
+    if (this.#closed) return;
+    const waiting = this.reader.readCommitted((db) =>
+      languageSettingsRow(db).enabled
+        ? connectionsInUse(db).map((connection) => ({
+            ...connection,
+            login: loginOf(db, connection),
+          }))
+        : [],
+    );
+    for (const connection of waiting) {
+      const { id, nextCheckAtMs } = connection;
+      const inspect = this.adapters[connection.kind]?.inspect;
+      if (nextCheckAtMs === null || !inspect || this.#looking.has(id)) continue;
+      const timer = setTimeout(
+        () => {
+          this.#looking.add(id);
+          void inspect(connection.login, this.#stop.signal)
+            .then((value) => this.observe(connection, value))
+            .catch(() => {})
+            .finally(() => {
+              this.#looking.delete(id);
+              this.scheduleChecks();
+            });
+        },
+        Math.max(0, nextCheckAtMs - Date.now()),
+      );
+      timer.unref();
+      this.#checks.set(id, timer);
+    }
+  }
+  async observe(
+    { id, generation }: { id: string; generation: number },
+    value: SessionObservation,
+  ) {
+    if (this.#closed) return;
+    if (value.kind === 'incompatible') this.permits.withdraw(id);
+    await this.db.aiObserveConnection({ id, generation, value });
+  }
 
   reconcile() {
     return (this.#reconciliation ??= this.#reconcile().finally(() => {
@@ -198,12 +258,27 @@ export class AiHttp {
           return checkProvider(check, key, this.fetchPort);
         }),
       );
-      return this.db.aiCommit({
-        request,
-        stamp: prepared.stamp,
-        slot,
-        results,
-      });
+      const { session } = prepared;
+      const observed =
+        session &&
+        ((await this.adapters[session.kind]?.inspect?.(
+          session.login,
+          this.#stop.signal,
+        )) ?? { kind: 'unavailable' as const });
+      try {
+        return await this.db.aiCommit({
+          request,
+          stamp: prepared.stamp,
+          slot,
+          results,
+          ...(observed && { observed }),
+        });
+      } finally {
+        // A request that was allowed before this edit must not leave after it.
+        // The edit may have committed even when its reply was lost.
+        this.permits.withdraw();
+        this.scheduleChecks();
+      }
     };
     return secret === undefined
       ? commit(null)
@@ -268,11 +343,20 @@ export function aiHandlers(
       return mutate(
         'changeAiConnection',
         input,
-        body.action === 'disconnect'
-          ? { kind: 'disconnect', id, expectedVersion }
-          : { kind: 'typed-models', id, expectedVersion, models: body.models },
+        body.action === 'edit-typed-models'
+          ? { kind: 'typed-models', id, expectedVersion, models: body.models }
+          : body.action === 'review-hold'
+            ? { kind: body.action, id, expectedVersion, call: body.call }
+            : { kind: body.action, id, expectedVersion },
       );
     },
+    createAiConnection: (input: Input<'createAiConnection'>) =>
+      mutate('createAiConnection', input, {
+        kind: 'subscription',
+        id: randomUUID(),
+        provider: input.body.kind,
+        label: input.body.name ?? 'Claude',
+      }),
     listAiCredentials: () => get().read({ kind: 'credentials' }),
     listAiEndpoints: () => get().read({ kind: 'endpoints' }),
     listAiProfiles: () => get().read({ kind: 'profiles' }),

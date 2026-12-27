@@ -28,6 +28,7 @@ import type {
   CallObservation,
   CallResult,
 } from './ai-jobs.js';
+import type { ConnectionObservation } from './ai-broker.js';
 import type {
   AiCommit,
   AiEditRequest,
@@ -124,6 +125,7 @@ export interface AiDatabase {
   aiPrepare(request: AiEditRequest): Promise<AiPrepared>;
   aiCommit(commit: AiCommit): Promise<ContractReply>;
   aiObserveCredential(observation: BindingObservation): Promise<void>;
+  aiObserveConnection(seen: ConnectionObservation): Promise<void>;
 }
 
 export interface SecretActivation {
@@ -262,6 +264,7 @@ export type Operation =
   | { op: 'ai_prepare'; request: AiEditRequest }
   | { op: 'ai_commit'; commit: AiCommit }
   | { op: 'ai_observe_credential'; observation: BindingObservation }
+  | { op: 'ai_observe_connection'; seen: ConnectionObservation }
   | { op: 'slack_state'; now: number }
   | { op: 'source_lookup'; action: ActionIdentity }
   | { op: 'source_reserve_pair' }
@@ -304,6 +307,8 @@ export type Response =
   | { type: 'covered_offer'; id: number; read: CoveredOffer }
   | { type: 'ai_call'; request: CallRequest }
   | { type: 'ai_cancel'; callId: string }
+  /** A signed-in connection has a new time to be looked at. */
+  | { type: 'ai_connections' }
   | { type: 'head' }
   | { type: 'writer_wait'; ms: number }
   | { type: 'rebuild_trace'; trace: RebuildTrace }

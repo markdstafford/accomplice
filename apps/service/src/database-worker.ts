@@ -311,6 +311,7 @@ async function start({
       unblockCheck(jobs),
       readiness,
       fixtureClock?.clock.now,
+      (tx) => db.afterCommit(tx, () => send({ type: 'ai_connections' })),
     );
     const calls = new AiJobs(
       db,
@@ -1746,6 +1747,10 @@ async function start({
             break;
           case 'ai_observe_credential':
             ai.observeCredential(operation.observation);
+            value = true;
+            break;
+          case 'ai_observe_connection':
+            ai.observeConnection(operation.seen);
             value = true;
             break;
           case 'setup_request':

@@ -4,22 +4,21 @@ import {
   applyEdit,
   blockedCheck,
   ConfigError,
-  connectionById,
-  connectionForEndpoint,
   planEdit,
   readConfiguration,
+  notifyReadiness,
   readinessChange,
+  readinessState,
   readUsage,
   recoverAi,
-  sameDestination,
-  snapshot,
   observeCredentialPresence,
   type CredentialPresence,
   type CheckResult,
-  type CheckRequest,
   type Edit,
+  type EditPlan,
   type Read,
   type ReadinessKey,
+  type SessionObservation,
   type UsageQuery,
 } from '@accomplice/ai';
 import {
@@ -39,6 +38,7 @@ import {
 } from '@accomplice/store';
 import type { Jobs } from '@accomplice/jobs';
 import { errorReply } from './actions.js';
+import type { ConnectionObservation } from './ai-broker.js';
 import type { AiRuntime } from './ai-runtime.js';
 
 export type AiEditRequest = {
@@ -48,12 +48,15 @@ export type AiEditRequest = {
   at: number;
 };
 export type AiPrepared =
-  { reply: ContractReply } | { stamp: string; checks: CheckRequest[] };
+  | { reply: ContractReply }
+  | ({ stamp: string } & Pick<EditPlan, 'checks' | 'session'>);
 export type AiCommit = {
   request: AiEditRequest;
   stamp: string;
   slot: string | null;
   results: CheckResult[];
+  /** What a look at the account found, for an edit that asked for one. */
+  observed?: SessionObservation;
 };
 export type AiRead =
   | Read
@@ -96,6 +99,15 @@ export class AiWriter {
       this.readinessChanged?.(tx);
     });
   }
+  /** A signed-in account was looked at outside an edit. */
+  observeConnection(seen: ConnectionObservation) {
+    this.database.transaction((tx) => {
+      const before = readinessState(tx.db);
+      this.runtime?.observed(tx, seen);
+      notifyReadiness(tx, before, this.unblock(tx));
+      this.readinessChanged?.(tx);
+    });
+  }
   observeCredential({ id, version, presence }: BindingObservation) {
     this.database.transaction((tx) => {
       observeCredentialPresence(
@@ -123,21 +135,21 @@ export class AiWriter {
               : readConfiguration(
                   db,
                   read,
-                  (id) => {
-                    const connection = connectionForEndpoint(db, id);
-                    return (
-                      connection && this.runtime?.storageSince(connection.id)
-                    );
-                  },
+                  (id) => this.runtime?.storageSince(id),
                   (id) =>
                     !!db.get(sql`
-                      SELECT 1 FROM ai_endpoint_runtime e
-                      JOIN ai_connections c ON c.endpoint_id = e.endpoint_id
+                      SELECT 1 FROM ai_connections c
+                      LEFT JOIN ai_endpoint_runtime e
+                        ON e.endpoint_id = c.endpoint_id AND e.state = 'ready'
+                        AND e.binding = c.active_binding
                       JOIN ai_check_retry r ON r.destination = c.id
-                      WHERE e.endpoint_id = ${id} AND e.state = 'ready'
-                        AND e.recovered_at_ms IS NOT NULL AND r.binding = e.binding
+                      WHERE c.id = ${id} AND r.binding = c.active_binding
                         AND r.state IN ('waiting', 'released')
-                        AND (r.changed_at <= e.recovered_at_ms OR r.batch = 1)
+                        AND (r.batch = 1 OR r.changed_at <= coalesce(
+                          e.recovered_at_ms,
+                          json_extract(c.availability, '$.recoveredAt')))
+                        AND coalesce(e.recovered_at_ms,
+                          json_extract(c.availability, '$.recoveredAt')) IS NOT NULL
                       LIMIT 1
                     `),
                 ),
@@ -164,13 +176,23 @@ export class AiWriter {
           return { reply: errorReply('idempotency_key_reused') };
         if (previous.state === 'replay') return { reply: previous.reply };
         const plan = planEdit(db, request.edit, request.nonce, request.at);
-        return { stamp: stamp(plan.stamp), checks: plan.checks };
+        return {
+          stamp: stamp(plan.stamp),
+          checks: plan.checks,
+          ...(plan.session && { session: plan.session }),
+        };
       });
     } catch (error) {
       return { reply: this.#configurationError(error) };
     }
   }
-  commit({ request, stamp: expected, slot, results }: AiCommit): ContractReply {
+  commit({
+    request,
+    stamp: expected,
+    slot,
+    results,
+    observed,
+  }: AiCommit): ContractReply {
     const { action, edit, nonce, at } = request;
     const staged = edit.kind === 'credential' && edit.stage;
     if (staged !== (slot !== null)) throw new Error('Invalid AI activation');
@@ -186,49 +208,25 @@ export class AiWriter {
               throw new ConfigError('ai_edit_conflict');
             if (staged)
               this.metadata.bind(tx, plan.credential!.secretRef, slot);
-            const before = snapshot(tx.db);
-            const choices = this.runtime?.choices(tx.db);
-            const body = applyEdit(
-              tx,
-              plan,
-              results,
-              nonce,
-              at,
-              this.unblock(tx),
-            );
-            const after = snapshot(tx.db);
-            if (plan.endpoint) {
-              const previous = before.endpoints.find(
-                (row) => row.id === plan.endpoint?.id,
-              );
-              this.runtime?.configurationChanged(
+            const write = () =>
+              applyEdit(
                 tx,
-                plan.endpoint,
-                after.credentials.find(
-                  (row) => row.id === plan.endpoint?.credentialId,
-                ),
-                !!previous && sameDestination(previous, plan.endpoint),
+                plan,
+                results,
+                nonce,
+                at,
+                this.unblock(tx),
+                observed,
               );
-            }
-            if (edit.kind === 'credential' && plan.credential)
-              for (const endpoint of after.endpoints)
-                if (endpoint.credentialId === plan.credential.id)
-                  this.runtime?.configurationChanged(
-                    tx,
-                    endpoint,
-                    plan.credential,
-                    !edit.stage,
-                  );
-            if (edit.kind === 'disconnect') {
-              const endpoint = connectionById(tx.db, edit.id)?.endpointId;
-              if (endpoint) this.runtime?.disconnected(tx, endpoint);
-            }
-            if (choices) this.runtime?.choicesChanged(tx, choices);
+            const body = this.runtime ? this.runtime.edit(tx, write) : write();
+            if (edit.kind === 'recheck' && !plan.session)
+              this.runtime?.rechecked(tx, edit.id);
             this.readinessChanged?.(tx);
             const created = [
               'createAiCredential',
               'createAiEndpoint',
               'createAiProfile',
+              'createAiConnection',
             ].includes(action.route);
             return { status: created ? 201 : 200, body };
           },

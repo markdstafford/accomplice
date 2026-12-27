@@ -340,6 +340,30 @@ export const aiConnection = z.strictObject({
   state: z.enum(['setup', 'active', 'disconnected']),
   billing: z.enum(['pay-as-you-go', 'subscription', 'unknown']),
   version,
+  /** The signed-in account. An API provider has none. */
+  account: name.nullable(),
+  /** Why no check can use it now, and when it is looked at again. */
+  reason: z
+    .enum([
+      'sign-in-required',
+      'account-changed',
+      'account-unverified',
+      'allowance-reached',
+      'not-responding',
+      'version-unsupported',
+      'isolation-unverified',
+      'key-rejected',
+      'review-required',
+      'storage-unavailable',
+    ])
+    .nullable(),
+  nextCheckAtMs: time.nullable(),
+  /** A send to review. It can end once the account has checked out again. */
+  review: z.strictObject({ call: id, ready: z.boolean() }).nullable(),
+});
+export const createConnectionBody = z.strictObject({
+  kind: z.literal('claude-subscription'),
+  name: name.optional(),
 });
 export const connectionActionBody = z.discriminatedUnion('action', [
   z.strictObject({
@@ -350,6 +374,17 @@ export const connectionActionBody = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('disconnect'),
     expectedVersion: version,
+  }),
+  /** Look at the provider or account again. This sends no prompt. */
+  z.strictObject({
+    action: z.literal('recheck'),
+    expectedVersion: version,
+  }),
+  z.strictObject({
+    action: z.literal('review-hold'),
+    expectedVersion: version,
+    call: id,
+    acknowledge: z.literal(true),
   }),
 ]);
 export const aiProfile = z.strictObject({

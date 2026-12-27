@@ -227,7 +227,6 @@ export class Conversations {
       judge: GroupingJudge;
       identityAuthors?: AuthorLookup;
       vectors?: GroupingVectors;
-      teamSplitPending?(db: ReadDatabase, key: string): boolean;
     },
     generated?: GeneratedOptions,
     private readonly traceRebuild?: (
@@ -252,7 +251,6 @@ export class Conversations {
           this.#schedule(tx);
         },
         grouping.vectors,
-        grouping.teamSplitPending,
       );
     this.#maintenance = new Maintenance(
       db,

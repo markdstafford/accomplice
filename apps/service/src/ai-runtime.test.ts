@@ -15,7 +15,8 @@ import { AiRuntime, apiModel, callBasis } from './ai-runtime.js';
 import type { CallRequest } from './ai-jobs.js';
 import { pruneAiState } from './ai-recover-dead.js';
 import { aiCheckRetry, aiTimeoutDiagnostics } from './schema/ai-check-retry.js';
-import { unansweredDeadline, nextDayDelayMs } from './ai-check-retry.js';
+import { nextDayDelayMs } from './ai-check-retry.js';
+import { unansweredDeadline } from './ai-send-ledger.js';
 
 const failure = (
   failureClass: FailureClass,

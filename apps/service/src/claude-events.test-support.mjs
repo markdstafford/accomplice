@@ -18,7 +18,6 @@ export function safeDiagnostics(output) {
 }
 
 const model = 'claude-haiku-5-5';
-const email = 'invented-account-secret@example.test';
 const organization = 'Invented Team';
 const session_id = 'invented-session-secret';
 const guard = { name: 'cc-plugin-sec-default', path: 'builtin' };
@@ -49,7 +48,7 @@ const success = {
   subtype: 'success',
   is_error: false,
   stop_reason: 'end_turn',
-  result: '{"summary":"Synthetic Team summary."}',
+  result: '{"summary":"Synthetic Claude summary."}',
   usage: {
     input_tokens: 8,
     output_tokens: 12,
@@ -120,8 +119,46 @@ const cases = {
   ambiguity: [init, { type: 'assistant', error: 'unrelated' }],
 };
 
-export function checkedTeamFixture(directory, getMode, onSubmission) {
-  const runtime = installedClaude(directory, directory, {
+/** The accounts in `cutOff` cannot be reached, so work for them only waits. */
+export const reachable = (runtime, cutOff) => ({
+  inspect: async (login, signal) =>
+    cutOff.has(login)
+      ? { kind: 'unavailable' }
+      : runtime.inspect(login, signal),
+  prepare: async (login, expected, signal) =>
+    cutOff.has(login)
+      ? { kind: 'unavailable' }
+      : runtime.prepare(login, expected, signal),
+});
+
+/** The real session checks over invented events, with an account for each login. */
+export function checkedClaudeFixture(directory, getMode, onSubmission) {
+  const accounts = new Map();
+  const at = (login) => {
+    if (!accounts.has(login))
+      accounts.set(
+        login,
+        checkedAccount(
+          directory,
+          `invented-account-secret-${login}@example.test`,
+          getMode,
+          (limit) => onSubmission(login, limit),
+        ),
+      );
+    return accounts.get(login);
+  };
+  return {
+    inspect: (login, signal) => at(login).inspect(login, signal),
+    async prepare(login, expected, signal) {
+      const session = await at(login).prepare(login, expected, signal);
+      if (session.kind !== 'matching') return session;
+      return { ...session, value: faulty(session.value, getMode) };
+    },
+  };
+}
+
+function checkedAccount(directory, email, getMode, onSubmission) {
+  return installedClaude(directory, directory, {
     async version() {
       return '2.1.328 (Claude Code)';
     },
@@ -183,10 +220,7 @@ export function checkedTeamFixture(directory, getMode, onSubmission) {
                 (await prompt[Symbol.asyncIterator]().next()).done
               )
                 throw new Error('Fixture missing handoff');
-              onSubmission({
-                recipe: 'summary',
-                limit: +options.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS,
-              });
+              onSubmission(+options.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS);
               for (const frame of cases[mode] ?? [
                 init,
                 start,
@@ -206,41 +240,36 @@ export function checkedTeamFixture(directory, getMode, onSubmission) {
       };
     },
   });
+}
+
+/** Damage a reply between the session and the adapter. */
+function faulty(seat, getMode) {
   return {
-    ...runtime,
-    // Keep fault injection on the fixture's wrapped preparation path.
-    prepareSession: undefined,
-    async prepare(...args) {
-      const seat = await runtime.prepare(...args);
-      if (!seat) return null;
-      return {
-        ...seat,
-        async submit(...params) {
-          const mode = getMode();
-          const result = await seat.submit(...params);
-          if (
-            mode === 'assistant-error-absent' ||
-            mode === 'invalid-init-post-absent'
-          )
-            return { kind: result.kind, handedOff: result.handedOff };
-          if (mode === 'invalid-init-post-invalid')
-            return {
-              ...result,
-              diagnostic: {
-                ...result.diagnostic,
-                initCheckCodes: ['invented-init-code-secret'],
-              },
-            };
-          if (mode === 'assistant-error-invalid')
-            return {
-              ...result,
-              diagnostic: { ...result.diagnostic, observedStreamStarts: '0' },
-            };
-          if (mode === 'lost-reply')
-            throw new Error('Fixture transport lost the reply');
-          return result;
-        },
-      };
+    ...seat,
+    async submit(...params) {
+      const mode = getMode();
+      const result = await seat.submit(...params);
+      if (
+        mode === 'assistant-error-absent' ||
+        mode === 'invalid-init-post-absent'
+      )
+        return { kind: result.kind, handedOff: result.handedOff };
+      if (mode === 'invalid-init-post-invalid')
+        return {
+          ...result,
+          diagnostic: {
+            ...result.diagnostic,
+            initCheckCodes: ['invented-init-code-secret'],
+          },
+        };
+      if (mode === 'assistant-error-invalid')
+        return {
+          ...result,
+          diagnostic: { ...result.diagnostic, observedStreamStarts: '0' },
+        };
+      if (mode === 'lost-reply')
+        throw new Error('Fixture transport lost the reply');
+      return result;
     },
   };
 }

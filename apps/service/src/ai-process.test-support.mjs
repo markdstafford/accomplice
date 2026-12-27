@@ -11,10 +11,12 @@ import { ConversationHttp } from '../dist/conversation-http.js';
 import { PublicationPermit } from '../dist/live/permit.js';
 import { DatabaseWorker } from '../dist/database-client.js';
 import { AiHttp } from '../dist/ai-http.js';
-import { ClaudeHandoff } from '../dist/claude-runtime.js';
+import { apiAdapter, claudeAdapter } from '../dist/ai-adapters.js';
+import { SendPermits } from '../dist/ai-send-permits.js';
 import { claudeDiagnosticAppender } from '../dist/claude-diagnostics.js';
 import {
-  checkedTeamFixture,
+  checkedClaudeFixture,
+  reachable,
   safeDiagnostics,
 } from './claude-events.test-support.mjs';
 import { broker } from '../dist/ai-broker.js';
@@ -22,7 +24,7 @@ import { ManagedSecrets } from '../dist/managed-secrets.js';
 import { openPrivateLog, readSettings } from '../dist/settings.js';
 
 process.once('message', async (init) => {
-  const { directory, bearer, fixture, trackedKeys, transfer, count, team } =
+  const { directory, bearer, fixture, trackedKeys, transfer, count, claude } =
     init;
   const safe = (value) =>
     !trackedKeys.some((key) => JSON.stringify(value).includes(key));
@@ -49,7 +51,7 @@ process.once('message', async (init) => {
       publicationGate: permit.buffer,
       ...(transfer && { downloadLocalModel: true }),
       ...(fixture && { jobFixture: fixture }),
-      ...(team && {
+      ...(claude && {
         conversationFixture: true,
         conversationFixtureClock: true,
       }),
@@ -235,218 +237,201 @@ process.once('message', async (init) => {
     slots,
     () => {},
   );
-  const teamCalls = [];
-  const teamRuntime = { prepares: 0, inputCounts: 0 };
-  const teamReview = {
-    identity: 'fixture-seat',
-    label: 'Invented Team',
-    models: ['claude-haiku-5-5'],
-    code: '2.1.328',
-    sdk: '0.3.346',
-    isolation: true,
-    sameContext: true,
-    recipes: Object.fromEntries(
-      [
-        'grouping-pair',
-        'grouping-split',
-        'grouping-cut-recheck',
-        'properties',
-        'summary',
-        'outcome-evidence',
-        'topic-assignment',
-        'ask-generation',
-        'ask-reply',
-        'unstructured-rules',
-      ].map((name) => [
-        name,
-        {
-          completion: name === 'grouping-split' ? 16384 : 8192,
-          context: 65536,
-        },
-      ]),
-    ),
+  /** Every prompt that left for a Claude account. */
+  const claudeCalls = [];
+  let prepares = 0;
+  /** Hold the next session, permitted send or answer until it is released. */
+  const held = {
+    preparing: undefined,
+    permitted: undefined,
+    answer: undefined,
   };
-  let releaseTeam;
-  let releasePreparation;
+  const hold = (point) =>
+    new Promise((done) => {
+      held[point] = done;
+    });
+  /** The step behind a prompt that is leaving, from its saved send. */
+  const recipeOf = (login, prompt) => {
+    const split = !!prompt?.includes('\nREVIEWED\n');
+    const open = reader.readCommitted((db) =>
+      db.all(sql`
+        SELECT recipe FROM ai_subscription_calls
+        WHERE connection_id = ${login} AND status = 'possible'
+      `),
+    );
+    const send = open.find(
+      ({ recipe }) => (recipe === 'grouping-split') === split,
+    );
+    if (!send) throw new Error('Prompt released without a saved send');
+    return send.recipe;
+  };
   const logPath = join(directory, 'service.log');
-  let logFd = team === 'installed' ? openPrivateLog(logPath) : undefined;
+  let logFd = claude === 'installed' ? openPrivateLog(logPath) : undefined;
   let diagnosticAttempts = 0;
   const append = claudeDiagnosticAppender(() =>
     mode === 'invalid-init-post-sink-failure' ? -1 : logFd,
   );
-  const checkedRuntime = checkedTeamFixture(
+  // A provider stays out of reach across a restart.
+  const cutOffPath = join(directory, 'cut-off');
+  const cutOff = new Set(
+    await readFile(cutOffPath, 'utf8').then(JSON.parse, () => []),
+  );
+  const changed = new Set();
+  const account = (login) => ({
+    identity: changed.has(login) ? 'another-seat' : 'fixture-seat-' + login,
+    label: 'Invented account',
+    models: ['claude-haiku-5-5', 'claude-sonnet-5-6'],
+  });
+  const look = (login) => ({ kind: 'matching', value: account(login) });
+  const answer = async (recipe, { prompt, completionLimit }) => {
+    if (recipe === 'grouping-split' && mode === 'split-truncated')
+      return {
+        kind: 'truncated',
+        tokens: { output: completionLimit },
+      };
+    if (
+      recipe === 'grouping-split' &&
+      ['split-invalid', 'split-malformed', 'split-semantic'].includes(mode)
+    )
+      return {
+        kind: 'complete',
+        text:
+          mode === 'split-malformed'
+            ? '{'
+            : mode === 'split-semantic'
+              ? '{"segments":[{"messageIds":["wrong-id"],"outcome":"Synthetic"}]}'
+              : '{"segments":[]}',
+        tokens: { output: 7 },
+      };
+    if (
+      recipe === 'grouping-split' &&
+      ['split-large', 'split-multi', 'split-progress-fail'].includes(mode)
+    ) {
+      if (
+        mode === 'split-progress-fail' &&
+        claudeCalls.filter(({ recipe }) => recipe === 'grouping-split').length >
+          1
+      )
+        return {
+          kind: 'truncated',
+          tokens: { output: completionLimit },
+        };
+      if (completionLimit < 5000)
+        return {
+          kind: 'truncated',
+          tokens: { output: completionLimit },
+        };
+      const ids = reviewedIds(prompt);
+      const segments =
+        mode === 'split-multi'
+          ? [
+              {
+                messageIds: ids.slice(0, 2),
+                outcome: 'First sample outcome',
+              },
+              {
+                messageIds: ids.slice(2),
+                outcome: 'Second sample outcome',
+                relation: 'unrelated',
+                supportingMessageIds: [],
+              },
+            ]
+          : [
+              {
+                messageIds: ids,
+                outcome: 'Synthetic partition',
+              },
+            ];
+      return {
+        kind: 'complete',
+        text: JSON.stringify({ segments }),
+        tokens: { output: 5000 },
+      };
+    }
+    if (mode === 'barrier') await hold('answer');
+    if (['quota', 'ambiguous', 'refused', 'truncated'].includes(mode))
+      return { kind: mode };
+    if (recipe === 'fixture')
+      return { kind: 'complete', text: '{"same":true}' };
+    return {
+      kind: 'complete',
+      text: JSON.stringify({
+        summary: mode === 'invalid' ? '' : 'Synthetic Claude summary.',
+      }),
+      tokens: { output: 7 },
+    };
+  };
+  const scripted = {
+    inspect: async (login) => look(login),
+    async prepare(login) {
+      prepares++;
+      if (mode === 'prepare-barrier') await hold('preparing');
+      return {
+        kind: 'matching',
+        value: {
+          account: account(login),
+          async submit(input) {
+            const recipe = recipeOf(login, input.prompt);
+            claudeCalls.push({ recipe, limit: input.completionLimit, login });
+            return answer(
+              input.prompt.startsWith('Synthetic fixture:')
+                ? 'fixture'
+                : recipe,
+              input,
+            );
+          },
+          close() {},
+        },
+      };
+    },
+  };
+  const checked = checkedClaudeFixture(
     directory,
     () => mode,
-    (call) => {
-      const reserved = reader.readCommitted((db) =>
-        db.get(sql`
-        SELECT id FROM ai_subscription_calls WHERE recipe = 'summary' AND status = 'possible'
-      `),
-      );
-      if (!reserved)
-        throw new Error('Handoff without a committed possible send');
-      teamCalls.push(call);
-    },
+    (login, limit) =>
+      claudeCalls.push({ recipe: recipeOf(login), limit, login }),
   );
-  const claude = team
-    ? {
-        handoff: new ClaudeHandoff(
-          team === 'installed'
-            ? async (record) => {
-                diagnosticAttempts++;
-                if (mode === 'assistant-error-sink-failure')
-                  throw new Error('invented-sink-exception-secret');
-                append(record);
-              }
-            : undefined,
-        ),
-        runtime:
-          team === 'installed'
-            ? checkedRuntime
-            : {
-                async inspect() {
-                  return teamReview;
-                },
-                async prepare() {
-                  teamRuntime.prepares++;
-                  const observation = structuredClone(teamReview);
-                  if (mode === 'prepare-barrier')
-                    await new Promise((done) => {
-                      releasePreparation = done;
-                    });
-                  if (mode === 'account-changed')
-                    observation.identity = 'different-fixture-seat';
-                  return {
-                    observation,
-                    model: teamReview.models[0],
-                    async countInput(input) {
-                      teamRuntime.inputCounts++;
-                      return Buffer.byteLength(input.prompt);
-                    },
-                    async submit(input) {
-                      teamCalls.push({
-                        recipe: input.recipe,
-                        limit: input.completionLimit,
-                      });
-                      if (
-                        input.recipe === 'grouping-split' &&
-                        mode === 'split-truncated'
-                      )
-                        return {
-                          kind: 'truncated',
-                          tokens: { output: input.completionLimit },
-                        };
-                      if (
-                        input.recipe === 'grouping-split' &&
-                        [
-                          'split-invalid',
-                          'split-malformed',
-                          'split-semantic',
-                        ].includes(mode)
-                      )
-                        return {
-                          kind: 'complete',
-                          text:
-                            mode === 'split-malformed'
-                              ? '{'
-                              : mode === 'split-semantic'
-                                ? '{"segments":[{"messageIds":["wrong-id"],"outcome":"Synthetic"}]}'
-                                : '{"segments":[]}',
-                          tokens: { output: 7 },
-                        };
-                      if (
-                        input.recipe === 'grouping-split' &&
-                        [
-                          'split-large',
-                          'split-multi',
-                          'split-progress-fail',
-                        ].includes(mode)
-                      ) {
-                        if (
-                          mode === 'split-progress-fail' &&
-                          teamCalls.filter(
-                            ({ recipe }) => recipe === 'grouping-split',
-                          ).length > 1
-                        )
-                          return {
-                            kind: 'truncated',
-                            tokens: { output: input.completionLimit },
-                          };
-                        if (input.completionLimit < 5000)
-                          return {
-                            kind: 'truncated',
-                            tokens: { output: input.completionLimit },
-                          };
-                        const ids = reviewedIds(input.prompt);
-                        const segments =
-                          mode === 'split-multi'
-                            ? [
-                                {
-                                  messageIds: ids.slice(0, 2),
-                                  outcome: 'First sample outcome',
-                                },
-                                {
-                                  messageIds: ids.slice(2),
-                                  outcome: 'Second sample outcome',
-                                  relation: 'unrelated',
-                                  supportingMessageIds: [],
-                                },
-                              ]
-                            : [
-                                {
-                                  messageIds: ids,
-                                  outcome: 'Synthetic partition',
-                                },
-                              ];
-                        return {
-                          kind: 'complete',
-                          text: JSON.stringify({ segments }),
-                          tokens: { output: 5000 },
-                        };
-                      }
-                      if (mode === 'barrier' || mode === 'drop-barrier') {
-                        const completion =
-                          mode === 'drop-barrier'
-                            ? { kind: 'ambiguous' }
-                            : undefined;
-                        await new Promise((done) => {
-                          releaseTeam = done;
-                        });
-                        if (completion) return completion;
-                      }
-                      if (
-                        ['quota', 'ambiguous', 'refused', 'truncated'].includes(
-                          mode,
-                        )
-                      )
-                        return { kind: mode };
-                      return {
-                        kind: 'complete',
-                        text: JSON.stringify({
-                          summary:
-                            mode === 'invalid' ? '' : 'Synthetic Team summary.',
-                        }),
-                        tokens: { output: 7 },
-                      };
-                    },
-                    close() {},
-                  };
-                },
-              },
-      }
-    : undefined;
-  const ai = new AiHttp(worker, secrets, reader, provider, undefined, claude);
-  worker.attachBroker(
-    broker(
-      worker,
-      secrets,
-      provider,
-      (credential) => ai.credentialUnavailable(credential),
-      claude,
-    ),
+  const permits = new SendPermits();
+  const adapters = Object.fromEntries(
+    Object.entries({
+      api: apiAdapter(secrets, provider, (credential) =>
+        ai.credentialUnavailable(credential),
+      ),
+      'claude-subscription': claudeAdapter(
+        reachable(claude === 'installed' ? checked : scripted, cutOff),
+        claude === 'installed'
+          ? async (record) => {
+              diagnosticAttempts++;
+              if (mode === 'assistant-error-sink-failure')
+                throw new Error('invented-sink-exception-secret');
+              append(record);
+            }
+          : undefined,
+      ),
+    }).map(([kind, adapter]) => [
+      kind,
+      {
+        ...adapter,
+        async prepare(...args) {
+          const ready = await adapter.prepare(...args);
+          if ('status' in ready) return ready;
+          return {
+            ...ready,
+            async send(permit) {
+              if (mode === 'permit-barrier') await hold('permitted');
+              return ready.send(permit);
+            },
+          };
+        },
+      },
+    ]),
   );
+  const ai = new AiHttp(worker, secrets, reader, adapters, permits, provider);
+  worker.attachBroker(broker(worker, adapters, permits), () =>
+    ai.scheduleChecks(),
+  );
+  ai.scheduleChecks();
   worker.startEmbeddings();
-  void ai.recoverSubscription(Buffer.from(bearer, 'base64url'));
   const settings = readSettings({});
   const app = buildApp({
     settings,
@@ -507,8 +492,15 @@ process.once('message', async (init) => {
         process.send({ id: command.id, result: response.json() });
       } else if (command.op === 'state') {
         if (command.mode) mode = command.mode;
-        if (command.releaseTeam) releaseTeam?.();
-        if (command.releasePreparation) releasePreparation?.();
+        if (command.release) {
+          held[command.release]?.();
+          held[command.release] = undefined;
+        }
+        if (command.cutOff) {
+          cutOff.add(command.cutOff);
+          await writeFile(cutOffPath, JSON.stringify([...cutOff]));
+        }
+        if (command.changeAccount) changed.add(command.changeAccount);
         if (command.failStage !== undefined) failStage = command.failStage;
         if (command.failPresenceFor !== undefined) {
           failPresenceSlot =
@@ -524,9 +516,9 @@ process.once('message', async (init) => {
         process.send({
           id: command.id,
           calls,
-          teamCalls,
-          teamRuntime,
-          preparing: !!releasePreparation,
+          claudeCalls,
+          prepares,
+          holding: Object.keys(held).filter((point) => held[point]),
           secretReads,
           presenceChecks,
           diagnosticAttempts,

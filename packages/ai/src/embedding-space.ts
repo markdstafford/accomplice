@@ -50,9 +50,5 @@ export function spaceMembership(db: Reader, revisionId: string) {
     .where(eq(aiEmbeddingSpaceMembers.revisionId, revisionId))
     .get()?.space;
 }
-export function acceptsResultFrom(db: Reader, revisionId: string): boolean {
-  const status = spaceMembership(db, revisionId)?.status;
-  return status === 'serving' || status === 'building';
-}
 
 export const embeddingCleanupGraceMs = 86_400_000;

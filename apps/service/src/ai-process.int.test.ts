@@ -7,25 +7,21 @@ import { join } from 'node:path';
 import Sqlite from 'better-sqlite3';
 import { afterEach, beforeEach, expect, onTestFailed, test, vi } from 'vitest';
 import {
-  configureTeam,
-  exactTeamModel,
-  postTeamMessage,
-  seedTeamSource as seedTeamDatabase,
-} from './claude-team.test-support.js';
+  claudeModel,
+  connectionById,
+  postMessage,
+  recheck,
+  seedSource as seedDatabase,
+  setUpSummary,
+} from './claude-service.test-support.js';
+import { configureAi, connectProvider } from './ai-setup.test-support.js';
 import type { ConversationFixture } from './database-protocol.js';
 import { waitFor } from './wait-for.test-support.js';
-import { ApiError, createClient } from '@accomplice/sdk';
-import { aiTasks, type AiEmbeddingConflict } from '@accomplice/contract';
-import { ApplicationDatabase, openCommittedReader } from '@accomplice/store';
+import { createClient } from '@accomplice/sdk';
+import { aiCheckSteps, aiTasks } from '@accomplice/contract';
+import { ApplicationDatabase } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
-import {
-  tasks,
-  defaultRoutes,
-  defaultLocal,
-  pendingModels,
-  identityKey,
-  acceptsResultFrom,
-} from '@accomplice/ai';
+import { tasks, defaultLocal, identityKey } from '@accomplice/ai';
 
 const providerKey = 'accomplice-test-key-68ba2ed9';
 const rotatedKey = 'accomplice-rotated-key-1c980532';
@@ -53,7 +49,7 @@ async function launch(
   guardPublisher = false,
   transfer = false,
   count?: number,
-  team: boolean | 'installed' = false,
+  claude: boolean | 'installed' = false,
 ) {
   const child = fork(
     new URL('./ai-process.test-support.mjs', import.meta.url),
@@ -149,7 +145,7 @@ async function launch(
       trackedKeys,
       transfer,
       count,
-      team,
+      claude,
     }),
   ).toEqual({
     ready: true,
@@ -203,9 +199,9 @@ async function launch(
           probe?: boolean;
           time?: number;
         }[];
-        teamCalls: { recipe: string; limit: number }[];
-        teamRuntime: { prepares: number; inputCounts: number };
-        preparing: boolean;
+        claudeCalls: { recipe: string; limit: number; login: string }[];
+        prepares: number;
+        holding: ('preparing' | 'permitted' | 'answer')[];
         safe: boolean;
         diagnosticSafe: boolean;
         diagnosticAttempts: number;
@@ -315,11 +311,11 @@ test('the emitted worker preserves authenticated core reads while writing a held
     (await server.raw({ url: '/health', headers: { authorization: '' } }))
       .status,
   ).toBe(401);
-  const routes = await server.client.listAiRoutes({});
-  expect(routes.items.find((item) => item.task === 'embedding')?.status).toBe(
+  const readiness = await server.client.listAiReadiness({});
+  expect(readiness.items.find((item) => item.check === 'search')?.status).toBe(
     'pending-download',
   );
-  expect(routes.items.some((item) => item.task !== 'embedding')).toBe(true);
+  expect(readiness.items.some((item) => item.check !== 'search')).toBe(true);
   await server.stop();
 }, 30_000);
 
@@ -331,51 +327,61 @@ const job = () =>
       )
       .get(),
   );
-const history = (
-  client: Awaited<ReturnType<typeof launch>>['client'],
-  id: string,
-) => client.listAiProfileRevisions({ params: { id }, query: {} });
-async function chooseModels(
-  client: Awaited<ReturnType<typeof launch>>['client'],
+type Client = Awaited<ReturnType<typeof launch>>['client'];
+const history = (client: Client, id: string) =>
+  client.listAiProfileRevisions({ params: { id }, query: {} });
+/** The connection that `connect` made for its address and key. */
+const anthropic = async (client: Client) =>
+  (await client.listAiConnections({})).items.find(
+    ({ endpointId }) => endpointId !== null,
+  )!;
+async function saveModel(
+  client: Client,
+  connectionId: string,
+  model: string,
+  settings: { maxOutputTokens?: number } = {},
 ) {
-  for (const [id, model] of [
-    ['fast', 'claude-haiku-4-5-20251001'],
-    ['stronger', 'claude-sonnet-4-6'],
-  ] as const) {
-    await client.updateAiProfile({
-      params: { id },
-      body: {
-        name: id,
-        model,
-        kind: 'language',
-        settings: {},
-        expectedRevisionId: id + ':1',
-        target: { kind: 'remote', endpointId: 'anthropic-default' },
-      },
-    });
-  }
+  return client.createAiProfile({
+    body: {
+      name: model,
+      model,
+      kind: 'language',
+      settings,
+      target: { kind: 'remote', connectionId },
+    },
+  });
 }
-async function connect(
-  client: Awaited<ReturnType<typeof launch>>['client'],
-  secret: string,
-) {
+/** Haiku for every check but the summary, and AI turned on. */
+async function chooseModels(client: Client, enabled = true) {
+  const { id } = await anthropic(client);
+  const fast = await saveModel(client, id, 'claude-haiku-4-5-20251001');
+  const stronger = await saveModel(client, id, 'claude-sonnet-4-6');
+  await configureAi(client, {
+    mainProfileId: fast.id,
+    enabled,
+    checks: [{ check: 'summary', step: 'summary', profileId: stronger.id }],
+  });
+  return { fast, stronger };
+}
+const groupingPair = async (client: Client) =>
+  (await client.getAiConfiguration({})).checks.find(
+    ({ check, step }) => check === 'grouping' && step === 'pair',
+  )!;
+async function connect(client: Client, secret: string) {
   const cred = await client.createAiCredential({
     body: { name: 'Test key', secret },
   });
-  const endpoint = (await client.listAiEndpoints({})).items[0]!;
-  await client.updateAiEndpoint({
-    params: { id: endpoint.id },
+  await client.createAiEndpoint({
     body: {
-      name: endpoint.name,
-      protocol: endpoint.protocol,
+      name: 'Anthropic',
+      protocol: 'anthropic-messages',
       credentialId: cred.id,
-      baseAddress: endpoint.baseAddress,
-      expectedVersion: endpoint.version,
+      baseAddress: 'https://api.anthropic.com',
     },
   });
   return cred;
 }
-const usage = (client: Awaited<ReturnType<typeof launch>>['client']) =>
+const usage = (client: Client) =>
   client.getAiUsage({
     query: {
       from: '2026-01-01T00:00:00Z',
@@ -395,20 +401,19 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
   const server = await launch('seed-ai'),
     { client } = server;
   expect(aiTasks).toEqual(tasks);
-  const defaults = (await client.listAiRoutes({})).items;
-  expect(defaults.map(({ task, profileId }) => ({ task, profileId }))).toEqual(
-    defaultRoutes,
+  const empty = await client.getAiConfiguration({});
+  expect(empty).toMatchObject({ enabled: false, mainProfileId: null });
+  expect(empty.checks.map(({ check, step }) => ({ check, step }))).toEqual(
+    aiCheckSteps,
   );
-  expect(defaults.map(({ status, reason }) => [status, reason])).toEqual([
-    ...Array.from({ length: 6 }, () => ['needs-setup', 'missing-credential']),
-    ['pending-download', 'model-file-missing'],
-  ]);
-  const profiles = (await client.listAiProfiles({})).items;
-  const local = profiles.find((p) => p.id === 'local')!.current;
-  expect(local).toMatchObject(defaultLocal);
-  expect(
-    profiles.filter((p) => p.kind === 'language').map((p) => p.current.model),
-  ).toEqual(pendingModels);
+  for (const check of empty.checks)
+    expect(check).toMatchObject({
+      status: 'needs-setup',
+      followsMain: true,
+      profileId: null,
+    });
+  // Nothing is chosen for the owner, and Search keeps its own model.
+  expect((await client.listAiProfiles({})).items).toEqual([]);
   expect((await client.listAiEmbeddingSpaces({})).items).toEqual([
     {
       id: 'space:default',
@@ -425,7 +430,7 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
     {
       id: 'space:normalized-v2:local',
       definingRevisionId: 'local:normalized-v2:local:2',
-      createdAtMs: local.createdAtMs,
+      createdAtMs: expect.any(Number),
       status: 'building',
     },
   ]);
@@ -434,18 +439,20 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
       expect(job()).toMatchObject({
         state: 'blocked',
         attempts: 0,
-        blocked_reason: 'needs-setup:route:grouping-judge',
+        blocked_reason: 'needs-setup:check:grouping-pair',
       }),
     { timeout: 5000, interval: 100 },
   );
   expect(
     db((sql) => sql.prepare('SELECT * FROM ai_job_resolutions').all()),
   ).toEqual([]);
-  await chooseModels(client);
   const cred = await connect(client, rejectedKey);
-  expect((await client.listAiReadiness({})).items[0]).toMatchObject({
-    status: 'invalid',
-    reason: 'unauthorized',
+  const { fast } = await chooseModels(client, false);
+  expect((await client.listAiCredentials({})).items[0]).toMatchObject({
+    check: { status: 'invalid' },
+  });
+  await expect(configureAi(client, { enabled: true })).rejects.toMatchObject({
+    code: 'invalid_config',
   });
   expect(job()).toMatchObject({ state: 'blocked', attempts: 0 });
   const rotation = {
@@ -469,8 +476,9 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
     check: { status: 'valid' },
   });
   expect(await client.updateAiCredential(rotation)).toEqual(result);
+  const { endpointId } = await anthropic(client);
   const testInput = {
-    params: { id: 'anthropic-default' },
+    params: { id: endpointId! },
     identity: 'first-endpoint-test',
   };
   const beforeCount = (await server.state()).calls.filter((call) =>
@@ -492,6 +500,8 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
       call.path.endsWith('/models'),
     ),
   ).toHaveLength(beforeCount + 2);
+  expect(job()).toMatchObject({ state: 'blocked', attempts: 0 });
+  await configureAi(client, { enabled: true });
   await vi.waitFor(
     () => expect(job()).toMatchObject({ state: 'done', attempts: 1 }),
     { timeout: 4000 },
@@ -501,12 +511,11 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
   ) as { value: string; provenance: string };
   expect(JSON.parse(row.value)).toEqual({ same: true });
   expect(JSON.parse(row.provenance)).toMatchObject({
-    profileId: 'fast',
-    revisionNumber: 3,
+    profileId: fast.id,
+    revisionNumber: 1,
     task: 'grouping-judge',
     model: 'claude-haiku-4-5-20251001',
-    endpointId: 'anthropic-default',
-    protocol: 'anthropic-messages',
+    provider: 'anthropic-messages',
     settings: {},
   });
   expect(
@@ -532,22 +541,16 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
   await server.stop();
 }, 15_000);
 
-test('withdrawn pin gets a same-key successor on the replacement destination with no new input', async () => {
+test('a new address continues the same question on the replacement with no new input', async () => {
   const server = await launch('seed-ai'),
     { client } = server;
-  await chooseModels(client);
-  await server.state({ mode: 'fail-once' });
   const credential = await connect(client, providerKey);
+  await server.state({ mode: 'fail-once' });
+  await chooseModels(client);
   await vi.waitFor(
     () => expect(job()).toMatchObject({ state: 'blocked', attempts: 0 }),
     { timeout: 4000 },
   );
-  const pinned = db((sql) =>
-    sql
-      .prepare('SELECT job_id,profile_revision_id FROM ai_job_resolutions')
-      .get(),
-  );
-  expect(pinned).toBeDefined();
   await server.state({ mode: 'ok' });
   const endpoint = (await client.listAiEndpoints({})).items[0]!;
   await client.updateAiEndpoint({
@@ -560,7 +563,6 @@ test('withdrawn pin gets a same-key successor on the replacement destination wit
       expectedVersion: endpoint.version,
     },
   });
-  const current = (await client.listAiRoutes({})).items[0]!;
   await vi.waitFor(
     () => expect(job()).toMatchObject({ state: 'done', attempts: 1 }),
     { timeout: 7500 },
@@ -577,26 +579,6 @@ test('withdrawn pin gets a same-key successor on the replacement destination wit
       sql.prepare('SELECT COUNT(*) FROM fixture_ai_triggers').pluck().get(),
     ),
   ).toBe(1);
-  expect(
-    db((sql) =>
-      sql
-        .prepare(
-          'SELECT job_id,profile_revision_id FROM ai_job_resolutions ORDER BY job_id',
-        )
-        .all(),
-    ),
-  ).toEqual([
-    pinned,
-    expect.objectContaining({ profile_revision_id: current.revisionId }),
-  ]);
-  expect(
-    db((sql) =>
-      sql
-        .prepare('SELECT COUNT(*) FROM change_log WHERE kind = ?')
-        .pluck()
-        .get('ai.job.handoff'),
-    ),
-  ).toBe(1);
   expect((await usage(client)).items[0]).toMatchObject({
     calls: 2,
     unknownCost: 2,
@@ -606,191 +588,7 @@ test('withdrawn pin gets a same-key successor on the replacement destination wit
   await server.stop();
 }, 15_000);
 
-async function confirmation(
-  action: Promise<unknown>,
-): Promise<AiEmbeddingConflict> {
-  try {
-    await action;
-  } catch (error) {
-    if (error instanceof ApiError && error.embedding) return error.embedding;
-    throw error;
-  }
-  throw new Error('Expected embedding confirmation');
-}
-test('space confirmation is fenced by revisions; reactivation uses a fresh revision and never accepts old results', async () => {
-  // Seed the serving space before starting the service. Once ready, the
-  // worker owns all writes, including deferred embedding reconciliation.
-  const setup = new ApplicationDatabase(join(directory, 'db.sqlite'));
-  try {
-    setup.migrate();
-    setup.transaction(({ db }) =>
-      db.run(sql`UPDATE embedding_spaces SET status = 'serving'
-        WHERE id = 'space:normalized-v2:local'`),
-    );
-  } finally {
-    setup.close();
-  }
-  const server = await launch(),
-    { client } = server;
-  const local = (name: string, dimension: number) => ({
-    name,
-    kind: 'embedding' as const,
-    model: defaultLocal.model,
-    target: defaultLocal.target,
-    settings: { ...defaultLocal.settings, dimension },
-  });
-  const initialVersion = (await client.listAiRoutes({})).items.find(
-    (route) => route.task === 'embedding',
-  )!.version;
-  const b = await client.createAiProfile({ body: local('B', 512) });
-  const c = await client.createAiProfile({ body: local('C', 256) });
-  const change = (
-    profileId: string,
-    versionOffset: number,
-    identity?: string,
-    embeddingConfirmation?: string,
-  ) =>
-    client.updateAiRoute({
-      params: { task: 'embedding' },
-      body: {
-        profileId,
-        expectedVersion: initialVersion + versionOffset,
-        ...(embeddingConfirmation && { embeddingConfirmation }),
-      },
-      ...(identity && { identity }),
-    });
-  const countReceipts = () =>
-    db((db) =>
-      db.prepare('SELECT COUNT(*) FROM action_requests').pluck().get(),
-    );
-  const countEvents = () =>
-    db((db) => db.prepare('SELECT COUNT(*) FROM change_log').pluck().get());
-  const receipts = countReceipts(),
-    events = countEvents();
-  const previewB = await confirmation(change(b.id, 0, 'preview-b'));
-  expect(previewB.impact).toMatchObject({
-    kind: 'start-build',
-    servingSpaceId: 'space:normalized-v2:local',
-    buildingSpaceId: null,
-  });
-  expect(countReceipts()).toBe(receipts);
-  expect(countEvents()).toBe(events);
-  const routeB = await change(
-    b.id,
-    0,
-    'confirm-b',
-    previewB.embeddingConfirmation,
-  );
-  expect(routeB.revisionId).toBe(b.current.id);
-  const previewStaleC = await confirmation(change(c.id, 1));
-  const newC = await client.updateAiProfile({
-    params: { id: c.id },
-    body: { ...local('C updated', 384), expectedRevisionId: c.current.id },
-  });
-  const beforeStale = [countReceipts(), countEvents()];
-  await expect(
-    change(c.id, 1, 'stale-c', previewStaleC.embeddingConfirmation),
-  ).rejects.toMatchObject({ code: 'ai_edit_conflict' });
-  expect([countReceipts(), countEvents()]).toEqual(beforeStale);
-  const previewC = await confirmation(change(c.id, 1));
-  const routeC = await change(
-    c.id,
-    1,
-    'confirm-c',
-    previewC.embeddingConfirmation,
-  );
-  expect(routeC.revisionId).toBe(newC.current.id);
-  const spaces = (await client.listAiEmbeddingSpaces({})).items;
-  expect(
-    spaces.map((space) => [space.definingRevisionId, space.status]),
-  ).toEqual(
-    expect.arrayContaining([
-      ['local:normalized-v2:local:2', 'serving'],
-      [b.current.id, 'discarded'],
-      [newC.current.id, 'building'],
-    ]),
-  );
-  const again = await confirmation(change(b.id, 2));
-  const current = await change(
-    b.id,
-    2,
-    'activate-b-again',
-    again.embeddingConfirmation,
-  );
-  expect(current.revisionId).not.toBe(b.current.id);
-  expect(
-    await change(b.id, 2, 'activate-b-again', again.embeddingConfirmation),
-  ).toEqual(current);
-  expect(
-    (await history(client, b.id)).items.map((revision) => revision.id),
-  ).toEqual([current.revisionId, b.current.id]);
-  expect(
-    (await client.listAiProfiles({})).items.find(
-      (profile) => profile.id === b.id,
-    )?.current.id,
-  ).toBe(current.revisionId);
-  await expect(
-    client.updateAiProfile({
-      params: { id: b.id },
-      body: { ...local('old editor', 256), expectedRevisionId: b.current.id },
-    }),
-  ).rejects.toMatchObject({ code: 'ai_edit_conflict' });
-  expect(
-    db((db) =>
-      db
-        .prepare(
-          'SELECT e.status FROM ai_embedding_space_members m JOIN embedding_spaces e ON e.id=m.space_id WHERE m.revision_id = ?',
-        )
-        .pluck()
-        .get(b.current.id),
-    ),
-  ).toBe('discarded');
-  const cancel = await confirmation(change('local', 3));
-  expect(cancel.impact.kind).toBe('cancel-build');
-  const reader = openCommittedReader(join(directory, 'db.sqlite'));
-  try {
-    reader.readCommitted((db) => {
-      expect(acceptsResultFrom(db, 'local:normalized-v2:local:2')).toBe(true);
-      expect(acceptsResultFrom(db, current.revisionId)).toBe(true);
-      expect(acceptsResultFrom(db, b.current.id)).toBe(false);
-      expect(acceptsResultFrom(db, newC.current.id)).toBe(false);
-      expect(acceptsResultFrom(db, 'never-assigned')).toBe(false);
-    });
-    await change('local', 3, 'cancel', cancel.embeddingConfirmation);
-    reader.readCommitted((db) => {
-      expect(acceptsResultFrom(db, 'local:normalized-v2:local:2')).toBe(true);
-      expect(acceptsResultFrom(db, current.revisionId)).toBe(false);
-    });
-  } finally {
-    reader.close();
-  }
-
-  expect(
-    (await client.listAiEmbeddingSpaces({})).items.filter((space) =>
-      ['serving', 'building'].includes(space.status),
-    ),
-  ).toMatchObject([{ id: 'space:normalized-v2:local', status: 'serving' }]);
-  const spaceEvents = db((db) =>
-    db
-      .prepare(
-        "SELECT data FROM change_log WHERE kind='embedding-space.changed' ORDER BY position",
-      )
-      .pluck()
-      .all(),
-  ) as string[];
-  expect(spaceEvents.map((value) => JSON.parse(value).status)).toEqual([
-    'building',
-    'discarded',
-    'building',
-    'discarded',
-    'building',
-    'discarded',
-  ]);
-  expect((await server.state()).calls).toEqual([]);
-  await server.stop();
-}, 15_000);
-
-test('endpoint and route writes reject invalid configuration and seed replay preserves revisions and routing', async () => {
+test('invalid configuration is refused, and a restart keeps models and choices', async () => {
   const server = await launch(),
     { client } = server;
   const create = (address: string, allowInsecureLoopback?: boolean) =>
@@ -824,63 +622,36 @@ test('endpoint and route writes reject invalid configuration and seed replay pre
     baseAddress: 'http://127.0.0.1:1234/v1',
     check: { status: 'valid' },
   });
-  const invalidRoute = {
-    params: { task: 'attention' } as const,
-    body: { profileId: 'local', expectedVersion: 1 },
-  };
-  await expect(client.updateAiRoute(invalidRoute)).rejects.toMatchObject({
-    code: 'invalid_config',
-  });
+  await expect(
+    configureAi(client, {
+      checks: [{ check: 'attention', step: 'rules', profileId: 'local' }],
+    }),
+  ).rejects.toMatchObject({ code: 'invalid_config' });
+  const { id: connectionId } = (await client.listAiConnections({})).items.find(
+    ({ endpointId }) => endpointId === endpoint.id,
+  )!;
   await expect(
     client.createAiProfile({
       body: {
         name: 'Embeddings',
         kind: 'embedding',
         model: 'other',
-        target: { kind: 'remote', endpointId: 'anthropic-default' },
+        target: { kind: 'remote', connectionId },
         settings: defaultLocal.settings,
-      },
+      } as never,
     }),
-  ).rejects.toMatchObject({ code: 'invalid_config' });
-  const profile = await client.updateAiProfile({
-    params: { id: 'stronger' },
-    body: {
-      name: 'Capable',
-      kind: 'language',
-      model: 'fixture-chat',
-      target: { kind: 'remote', endpointId: endpoint.id },
-      settings: {},
-      expectedRevisionId: 'stronger:1',
-    },
+  ).rejects.toThrow();
+  const profile = await saveModel(client, connectionId, 'fixture-chat');
+  const saved = await configureAi(client, {
+    mainProfileId: profile.id,
+    checks: [{ check: 'attention', step: 'rules', profileId: profile.id }],
   });
-  const changed = await client.updateAiRoute({
-    params: { task: 'attention' },
-    body: { profileId: 'stronger', expectedVersion: 1 },
-  });
-  const migration = readFileSync(
-    new URL(
-      '../../../packages/store/migrations/0006_ai_configuration.sql',
-      import.meta.url,
-    ),
-    'utf8',
-  );
-  const seed = migration.slice(migration.indexOf('PRAGMA defer_foreign_keys'));
-  // The seed replay is an offline maintenance write. Don't race it against
-  // an active writer's recovery/maintenance transactions.
   await server.stop();
-  db((db) => {
-    db.pragma('foreign_keys=ON');
-    db.transaction(() => db.exec(seed))();
-  }, false);
   const restarted = await launch();
-  expect(
-    (await restarted.client.listAiRoutes({})).items.find(
-      (route) => route.task === 'attention',
-    ),
-  ).toEqual({ ...changed, runtime: null, outputWarning: null });
-  expect(
-    (await history(restarted.client, 'stronger')).items.map((row) => row.id),
-  ).toEqual([profile.current.id, 'stronger:1']);
+  expect(await restarted.client.getAiConfiguration({})).toEqual(saved);
+  expect((await history(restarted.client, profile.id)).items).toEqual([
+    profile.current,
+  ]);
   const key = db((db) =>
     db
       .prepare(
@@ -895,9 +666,11 @@ test('endpoint and route writes reject invalid configuration and seed replay pre
   expect(() =>
     db(
       (db) =>
-        db.exec(
-          "UPDATE ai_profile_revisions SET model='edited history' WHERE id='stronger:1'",
-        ),
+        db
+          .prepare(
+            "UPDATE ai_profile_revisions SET model='edited history' WHERE id=?",
+          )
+          .run(profile.current.id),
       false,
     ),
   ).toThrow('immutable');
@@ -959,61 +732,54 @@ test('usage separates currencies and costs and uses the start-time half-open int
   await server.stop();
 }, 15_000);
 
-test('a route edit keeps a retry pinned to its original revision', async () => {
+test('a new model answers a question that is waiting to be asked again', async () => {
   const server = await launch('seed-ai'),
     { client } = server;
-  await chooseModels(client);
-  await server.state({ mode: 'fail-once' });
   await connect(client, providerKey);
+  await server.state({ mode: 'fail-once' });
+  const { stronger } = await chooseModels(client);
   await vi.waitFor(
     () => expect(job()).toMatchObject({ state: 'blocked', attempts: 0 }),
     { timeout: 4000 },
   );
-  const revision = (await client.listAiRoutes({})).items[0]!.revisionId;
-  const updated = await client.updateAiRoute({
-    params: { task: 'grouping-judge' },
-    body: { profileId: 'stronger', expectedVersion: 1 },
-  });
-  expect(updated.revisionId).not.toBe(revision);
+  await configureAi(client, { mainProfileId: stronger.id });
   await server.state({ mode: 'ok' });
   await vi.waitFor(
     () => expect(job()).toMatchObject({ state: 'done', attempts: 1 }),
     { timeout: 18_000 },
   );
-  expect(
-    (await server.state()).calls
-      .filter((call) => call.model)
-      .map((call) => call.model),
-  ).toEqual(Array(3).fill('claude-haiku-4-5-20251001'));
+  const models = (await server.state()).calls.flatMap(({ model }) =>
+    model ? [model] : [],
+  );
+  expect(models[0]).toBe('claude-haiku-4-5-20251001');
+  expect(models.at(-1)).toBe('claude-sonnet-4-6');
   const actual = db((sql) =>
     sql.prepare('SELECT provenance FROM fixture_ai_results').pluck().get(),
   ) as string;
-  expect(JSON.parse(actual)).toMatchObject({ revisionId: revision });
-  expect(
-    db((sql) =>
-      sql.prepare('SELECT COUNT(*) FROM ai_job_resolutions').pluck().get(),
-    ),
-  ).toBe(1);
+  expect(JSON.parse(actual)).toMatchObject({
+    revisionId: stronger.current.id,
+  });
   await server.stop();
 }, 25_000);
 
 test('a withdrawn retry survives a parked successor and restart before replacement setup', async () => {
   let server = await launch('seed-ai');
-  await chooseModels(server.client);
-  await server.state({ mode: 'fail-once' });
   const credential = await connect(server.client, providerKey);
+  await server.state({ mode: 'fail-once' });
+  await chooseModels(server.client);
   await vi.waitFor(
     () => expect(job()).toMatchObject({ state: 'blocked', attempts: 0 }),
     { timeout: 4000 },
   );
+  const { endpointId } = await anthropic(server.client);
   await server.client.updateAiEndpoint({
-    params: { id: 'anthropic-default' },
+    params: { id: endpointId! },
     body: {
       name: 'Replacement',
       protocol: 'anthropic-messages',
       credentialId: null,
       baseAddress: 'https://new.test',
-      expectedVersion: 2,
+      expectedVersion: 1,
     },
   });
   await vi.waitFor(
@@ -1027,13 +793,13 @@ test('a withdrawn retry survives a parked successor and restart before replaceme
   server = await launch('resume-ai');
   expect(job()).toMatchObject({ state: 'blocked', attempts: 0 });
   await server.client.updateAiEndpoint({
-    params: { id: 'anthropic-default' },
+    params: { id: endpointId! },
     body: {
       name: 'Replacement',
       protocol: 'anthropic-messages',
       credentialId: credential.id,
       baseAddress: 'https://new.test',
-      expectedVersion: 3,
+      expectedVersion: 2,
     },
   });
   await vi.waitFor(
@@ -1053,30 +819,33 @@ test('a withdrawn retry survives a parked successor and restart before replaceme
   await server.stop();
 }, 15_000);
 
+/** An OpenAI-compatible provider on this Mac, for every check. */
+async function useLoopback(
+  client: Client,
+  settings: { maxOutputTokens?: number } = {},
+) {
+  const { profiles } = await connectProvider(client, {
+    main: 'fixture-chat',
+  });
+  let mainProfileId = profiles.main!;
+  if (settings.maxOutputTokens !== undefined) {
+    const { items } = await client.listAiProfiles({});
+    const { current } = items.find(({ id }) => id === mainProfileId)!;
+    if (current.target.kind !== 'remote' || !('connectionId' in current.target))
+      throw new Error('Expected a connection');
+    const { connectionId } = current.target;
+    mainProfileId = (
+      await saveModel(client, connectionId, 'fixture-chat', settings)
+    ).id;
+  }
+  await configureAi(client, { mainProfileId, enabled: true });
+}
+
 test('compatible loopback does not spend beyond two invalid outputs across restart', async () => {
   let server = await launch('seed-ai');
   const { client } = server;
   await server.state({ mode: 'invalid' });
-  const endpoint = await client.createAiEndpoint({
-    body: {
-      name: 'Local provider',
-      protocol: 'openai-compatible',
-      baseAddress: 'http://127.0.0.1:7777/v1',
-      credentialId: null,
-      allowInsecureLoopback: true,
-    },
-  });
-  await client.updateAiProfile({
-    params: { id: 'fast' },
-    body: {
-      name: 'Local fast',
-      kind: 'language',
-      model: 'fixture-chat',
-      settings: {},
-      expectedRevisionId: 'fast:1',
-      target: { kind: 'remote', endpointId: endpoint.id },
-    },
-  });
+  await useLoopback(client);
   await vi.waitFor(
     () => expect(job()).toMatchObject({ state: 'blocked', attempts: 0 }),
     { timeout: 4000 },
@@ -1120,21 +889,19 @@ test.each([
   'a provider 400 (%s) parks without spending an attempt; only explicit model rejection invalidates readiness',
   async (mode, status, reason) => {
     const server = await launch('seed-ai');
-    await chooseModels(server.client);
-    await server.state({ mode });
     await connect(server.client, providerKey);
+    await server.state({ mode });
+    await chooseModels(server.client);
     await vi.waitFor(
       () => expect(job()).toMatchObject({ state: 'blocked', attempts: 0 }),
       { timeout: 4000 },
     );
-    const routes = (await server.client.listAiRoutes({})).items;
-    expect(routes.find((row) => row.task === 'grouping-judge')).toMatchObject({
-      status,
-      reason,
+    const { checks } = await server.client.getAiConfiguration({});
+    const pair = checks.find(({ step }) => step === 'pair')!;
+    expect(pair).toMatchObject({ status, reason });
+    expect(checks.find(({ check }) => check === 'summary')).toMatchObject({
+      status: 'ready',
     });
-    expect(
-      routes.find((row) => row.task === 'conversation-summary'),
-    ).toMatchObject({ status: 'ready' });
     expect(
       db((db) => db.prepare('SELECT outcome FROM ai_usage').pluck().all()),
     ).toEqual(['failed']);
@@ -1143,14 +910,12 @@ test.each([
         db.prepare('SELECT COUNT(*) FROM fixture_ai_results').pluck().get(),
       ),
     ).toBe(0);
-    expect(
-      routes.find((row) => row.task === 'grouping-judge')?.runtime,
-    ).toBeNull();
+    expect(pair.runtime).toBeNull();
     expect(job()).toMatchObject({
       blocked_reason:
         mode === 'prompt-too-long'
           ? expect.stringMatching(/^ai-failed-input:/)
-          : 'needs-setup:route:grouping-judge',
+          : 'needs-setup:check:grouping-pair',
     });
     await server.stop();
   },
@@ -1160,28 +925,28 @@ test.each([
 test('AI GETs check presence without reading credentials and isolate a Keychain failure', async () => {
   const server = await launch(),
     { client } = server;
-  await chooseModels(client);
   const active = await connect(client, providerKey);
+  await chooseModels(client);
   const spare = await client.createAiCredential({
     body: { name: 'Spare', secret: rotatedKey },
   });
   const before = await server.state();
   expect(before.secretReads).toBeGreaterThan(0); // endpoint validation actually read the active key
   const readSettings = async () => {
-    const routes = await client.listAiRoutes({});
+    const pair = await groupingPair(client);
     await client.listAiReadiness({});
     await client.listAiProfiles({});
     await client.listAiEndpoints({});
-    return { routes, credentials: await client.listAiCredentials({}) };
+    return { pair, credentials: await client.listAiCredentials({}) };
   };
-  expect((await readSettings()).routes.items[0]).toMatchObject({
+  expect((await readSettings()).pair).toMatchObject({
     status: 'ready',
   });
   await server.state({ failPresenceFor: active.id });
   await vi.waitFor(
     async () => {
       const failed = await readSettings();
-      expect(failed.routes.items[0]).toMatchObject({
+      expect(failed.pair).toMatchObject({
         status: 'invalid',
         reason: 'credential-unavailable',
       });
@@ -1199,7 +964,7 @@ test('AI GETs check presence without reading credentials and isolate a Keychain 
   await vi.waitFor(
     async () => {
       const restored = await readSettings();
-      expect(restored.routes.items[0]).toMatchObject({ status: 'ready' });
+      expect(restored.pair).toMatchObject({ status: 'ready' });
       expect(
         restored.credentials.items.find((row) => row.id === active.id),
       ).toMatchObject({ keyPresent: true });
@@ -1217,11 +982,13 @@ test('AI GETs check presence without reading credentials and isolate a Keychain 
 test('two profile edits preserve all three immutable revisions and their original settings', async () => {
   const server = await launch(),
     { client } = server;
+  await connect(client, providerKey);
+  const { id: connectionId } = await anthropic(client);
   const input = {
     name: 'Versioned',
     kind: 'language' as const,
-    model: 'claude-opus-5-5',
-    target: { kind: 'remote' as const, endpointId: 'anthropic-default' },
+    model: 'claude-sonnet-4-6',
+    target: { kind: 'remote' as const, connectionId },
     settings: {
       effort: 'low' as const,
       thinking: 'adaptive' as const,
@@ -1266,9 +1033,9 @@ test('two profile edits preserve all three immutable revisions and their origina
 
 test('the emitted writer keeps inference quota paused after a successful configuration check and across restart', async () => {
   let server = await launch('seed-ai');
-  await chooseModels(server.client);
-  await server.state({ mode: 'quota' });
   await connect(server.client, providerKey);
+  await server.state({ mode: 'quota' });
+  await chooseModels(server.client);
   await vi.waitFor(
     () =>
       expect(job()).toMatchObject({
@@ -1360,9 +1127,9 @@ function fixtureLoad() {
 
 test('a continuous inference outage parks 1,000 logical keys without dead jobs or probe churn', async () => {
   const server = await launch('seed-ai', false, false, 1000);
-  await chooseModels(server.client);
-  await server.state({ mode: 'quota' });
   await connect(server.client, providerKey);
+  await server.state({ mode: 'quota' });
+  await chooseModels(server.client);
   await vi.waitFor(
     () =>
       expect(fixtureLoad()).toEqual([
@@ -1420,9 +1187,9 @@ test('a continuous inference outage parks 1,000 logical keys without dead jobs o
 
 test('five distinct bare 400s pause inference and one successful probe re-drives each stopped basis once', async () => {
   const server = await launch('seed-ai', false, false, 5);
-  await chooseModels(server.client);
-  await server.state({ mode: 'bare-400' });
   await connect(server.client, providerKey);
+  await server.state({ mode: 'bare-400' });
+  await chooseModels(server.client);
   await vi.waitFor(
     async () =>
       expect(
@@ -1491,26 +1258,10 @@ test.each([undefined, 1000, 4096, 8192])(
   async (cap) => {
     const server = await launch('seed-ai');
     await server.state({ mode: 'length-always' });
-    const endpoint = await server.client.createAiEndpoint({
-      body: {
-        name: 'Synthetic local gateway',
-        protocol: 'openai-compatible',
-        baseAddress: 'http://127.0.0.1:7777/v1',
-        credentialId: null,
-        allowInsecureLoopback: true,
-      },
-    });
-    await server.client.updateAiProfile({
-      params: { id: 'fast' },
-      body: {
-        name: 'Synthetic language model',
-        kind: 'language',
-        model: 'fixture-chat',
-        settings: cap === undefined ? {} : { maxOutputTokens: cap },
-        expectedRevisionId: 'fast:1',
-        target: { kind: 'remote', endpointId: endpoint.id },
-      },
-    });
+    await useLoopback(
+      server.client,
+      cap === undefined ? {} : { maxOutputTokens: cap },
+    );
     await vi.waitFor(
       () =>
         expect(job()).toMatchObject({
@@ -1539,10 +1290,8 @@ test.each([undefined, 1000, 4096, 8192])(
         amount_millionths: 130,
       },
     ]);
-    const route = (await server.client.listAiRoutes({})).items.find(
-      ({ task }) => task === 'grouping-judge',
-    );
-    expect(route?.outputWarning).toEqual(
+    const { outputWarning } = await groupingPair(server.client);
+    expect(outputWarning).toEqual(
       cap === undefined || cap >= 4096
         ? null
         : {
@@ -1557,9 +1306,22 @@ test.each([undefined, 1000, 4096, 8192])(
   15_000,
 );
 
-const seedTeamSource = () => seedTeamDatabase(join(directory, 'db.sqlite'));
+const seedSource = () => seedDatabase(join(directory, 'db.sqlite'));
 
-function teamSummaryAttempts() {
+type Server = Awaited<ReturnType<typeof launch>>;
+/** A signed-in account for the summary only. AI stays off until `turn`. */
+const summaryAccount = (server: Server) =>
+  setUpSummary(server.client, (id) => server.state({ cutOff: id }));
+const turn = (server: Server, enabled: boolean) =>
+  configureAi(server.client, { enabled });
+
+/** Other checks wait for the other account, so look only at the summary. */
+const incompleteSummary = async (server: Server) =>
+  (await server.client.listAiIncompleteChecks({ query: {} })).items.find(
+    ({ check }) => check === 'summary',
+  );
+
+function summaryAttempts() {
   return db((db) =>
     db
       .prepare(
@@ -1571,33 +1333,18 @@ function teamSummaryAttempts() {
   );
 }
 
-test('emitted Team summary waits for Enable and publishes through the normal job', async () => {
-  seedTeamSource();
+test('a Claude summary waits until AI is turned on and publishes through the normal job', async () => {
+  seedSource();
   const server = await launch(undefined, false, false, undefined, 'installed');
   const { client } = server;
-  const { ready, scope, profile } = await configureTeam(server);
-  const { address, messageId } = await postTeamMessage(server);
-  expect((await server.state()).teamCalls).toEqual([]);
+  const { connection, profile } = await summaryAccount(server);
+  const { address, messageId } = await postMessage(server);
+  await server.state({ advance: 60_000 });
+  expect(await server.state()).toMatchObject({ claudeCalls: [], calls: [] });
   expect(
-    db((db) =>
-      db
-        .prepare(
-          "SELECT count(*) AS count FROM jobs WHERE type = 'conversations.conversation-summary'",
-        )
-        .get(),
-    ),
-  ).toEqual({ count: 0 });
-  expect(
-    (
-      await client.updateAiSubscription({
-        body: {
-          ...scope,
-          action: 'enable',
-          expectedVersion: ready.version,
-        },
-      })
-    ).enabled,
-  ).toEqual(scope.selections);
+    db((db) => db.prepare('SELECT count(*) FROM ai_usage').pluck().get()),
+  ).toBe(0);
+  expect(await turn(server, true)).toMatchObject({ enabled: true });
   await vi
     .waitFor(
       async () => {
@@ -1607,11 +1354,11 @@ test('emitted Team summary waits for Enable and publishes through the normal job
             properties: {
               summary: {
                 state: 'set',
-                value: 'Synthetic Team summary.',
+                value: 'Synthetic Claude summary.',
                 provenance: {
                   task: 'conversation-summary',
-                  provider: 'claude-team',
-                  model: exactTeamModel,
+                  provider: 'claude-subscription',
+                  model: claudeModel,
                   profileId: profile.id,
                   profileRevision: profile.current.revisionNumber,
                   messagesRead: [
@@ -1641,14 +1388,14 @@ test('emitted Team summary waits for Enable and publishes through the normal job
       throw new Error(
         JSON.stringify({
           ...details,
-          teamCalls: (await server.state()).teamCalls,
+          claudeCalls: (await server.state()).claudeCalls,
         }),
         { cause: error },
       );
     });
   expect(await server.state()).toMatchObject({
     calls: [],
-    teamCalls: [{ recipe: 'summary', limit: 4096 }],
+    claudeCalls: [{ recipe: 'summary', limit: 4096, login: connection.id }],
     secretReads: 0,
     safe: true,
     diagnosticSafe: true,
@@ -1684,7 +1431,7 @@ test('emitted Team summary waits for Enable and publishes through the normal job
     {
       id: 'conversation-summary',
       calls: 1,
-      team: {
+      subscription: {
         reservations: 1,
         submissions: 1,
         indeterminate: 0,
@@ -1701,19 +1448,17 @@ test('emitted Team summary waits for Enable and publishes through the normal job
   await server.stop();
 }, 30_000);
 
-test('a Team handoff interrupted by restart retries without using answered allowance', async () => {
-  seedTeamSource();
+test('a Claude send interrupted by a restart is asked again without using up an answer', async () => {
+  seedSource();
   const before = await launch(undefined, false, false, undefined, true);
-  const { ready, scope } = await configureTeam(before);
+  await summaryAccount(before);
   await before.state({ mode: 'barrier' });
-  const { address } = await postTeamMessage(before);
-  await before.client.updateAiSubscription({
-    body: { ...scope, action: 'enable', expectedVersion: ready.version },
-  });
+  const { address } = await postMessage(before);
+  await turn(before, true);
   await vi.waitFor(
     async () => {
       await before.state({ advance: 5000 });
-      expect((await before.state()).teamCalls).toHaveLength(1);
+      expect((await before.state()).claudeCalls).toHaveLength(1);
     },
     { timeout: 6000, interval: 50 },
   );
@@ -1729,7 +1474,7 @@ test('a Team handoff interrupted by restart retries without using answered allow
     },
     { timeout: 9000, interval: 50 },
   );
-  expect((await after.state()).teamCalls).toHaveLength(1);
+  expect((await after.state()).claudeCalls).toHaveLength(1);
   const settlements = summarySettlements();
   expect(settlements).toHaveLength(2);
   expect(settlements).toEqual(
@@ -1741,88 +1486,90 @@ test('a Team handoff interrupted by restart retries without using answered allow
   await after.stop();
 }, 30_000);
 
-test.each(['prepare-barrier', 'barrier'] as const)(
-  'disabling Team fences %s without losing its summary job',
-  async (mode) => {
-    seedTeamSource();
+test.each([
+  ['prepare-barrier', 'preparing'],
+  ['permit-barrier', 'permitted'],
+  ['barrier', 'answer'],
+] as const)(
+  'turning AI off at the %s keeps the summary job',
+  async (mode, point) => {
+    seedSource();
     const server = await launch(undefined, false, false, undefined, true);
-    const { ready, scope } = await configureTeam(server);
+    await summaryAccount(server);
     await server.state({ mode });
-    const { address } = await postTeamMessage(server);
-    const enabled = await server.client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: ready.version },
-    });
+    const { address } = await postMessage(server);
+    await turn(server, true);
     await vi.waitFor(
-      async () => {
-        const observed = await server.state({ advance: 5000 });
-        if (mode === 'prepare-barrier') expect(observed.preparing).toBe(true);
-        else expect(observed.teamCalls).toHaveLength(1);
-      },
+      async () =>
+        expect((await server.state({ advance: 5000 })).holding).toEqual([
+          point,
+        ]),
       { timeout: 5_000 },
     );
-    expect(
-      await server.client.updateAiSubscription({
-        body: { action: 'disable', expectedVersion: enabled.version },
-      }),
-    ).toMatchObject({ status: 'dispatch-off', enabled: [] });
-    await server.state({ releasePreparation: true, releaseTeam: true });
-    await vi.waitFor(
-      async () => {
-        await server.state({ advance: 1000 });
-        expect(
-          db((db) =>
-            db
-              .prepare(
-                "SELECT state, blocked_reason FROM jobs WHERE type = 'conversations.conversation-summary' ORDER BY id DESC LIMIT 1",
-              )
-              .get(),
-          ),
-        ).toEqual({
-          state: 'blocked',
-          blocked_reason: 'needs-setup:route:conversation-summary',
-        });
-      },
-      { timeout: 5_000 },
-    );
-    expect((await server.state()).teamCalls).toHaveLength(
-      mode === 'barrier' ? 1 : 0,
-    );
-    expect(
-      db((db) => db.prepare('SELECT outcome FROM ai_usage').all()),
-    ).toEqual(mode === 'barrier' ? [{ outcome: 'success' }] : []);
-    expect(await server.conversationRead(address)).toMatchObject({
-      row: { properties: { summary: { state: 'pending' } } },
-    });
+    await turn(server, false);
+    await server.state({ mode: 'ok', release: point });
+    const summary = async () =>
+      expect(await server.conversationRead(address)).toMatchObject({
+        row: { properties: { summary: { state: 'set' } } },
+      });
+    // An answer to a question that had already left is still used.
+    if (mode === 'barrier') await vi.waitFor(summary, { timeout: 5_000 });
+    else {
+      await vi.waitFor(
+        async () => {
+          await server.state({ advance: 1000 });
+          expect(summaryAttempts().at(-1)).toMatchObject({
+            state: 'blocked',
+            blocked_reason: 'needs-setup:check:summary',
+          });
+        },
+        { timeout: 5_000 },
+      );
+      expect((await server.state({ advance: 60_000 })).claudeCalls).toEqual([]);
+      expect(
+        db((db) =>
+          db.prepare('SELECT status, handoff FROM ai_subscription_calls').all(),
+        ),
+      ).toEqual(
+        mode === 'permit-barrier'
+          ? [{ status: 'settled', handoff: 'not-sent' }]
+          : [],
+      );
+      await turn(server, true);
+      await vi.waitFor(
+        async () => {
+          await server.state({ advance: 5000 });
+          await summary();
+        },
+        { timeout: 6_000 },
+      );
+    }
+    expect((await server.state()).claudeCalls).toHaveLength(1);
     await server.stop();
   },
   30_000,
 );
 
-test('matching Team inspection allows one real trial without a manual Resume', async () => {
-  seedTeamSource();
+test('a matching look at the account allows one real trial', async () => {
+  seedSource();
   const server = await launch(undefined, false, false, undefined, true);
-  const { ready, scope } = await configureTeam(server);
+  const { connection } = await summaryAccount(server);
   await server.state({ mode: 'quota' });
-  const { address } = await postTeamMessage(server);
-  await server.client.updateAiSubscription({
-    body: { ...scope, action: 'enable', expectedVersion: ready.version },
-  });
+  const { address } = await postMessage(server);
+  await turn(server, true);
   const paused = await waitFor(
     async () => {
       await server.state({ advance: 5000 });
-      const s = await server.client.getAiSubscription({});
-      return s.availability?.reason === 'quota' ? s : undefined;
+      const s = await connectionById(server.client, connection.id);
+      return s.reason === 'allowance-reached' ? s : undefined;
     },
     { description: 'automatic quota wait', deadlineMs: 5000, intervalMs: 50 },
   );
-  expect(paused.pause).toBeNull();
-  expect((await server.state({ mode: 'ok' })).teamCalls).toHaveLength(1);
-  const inspected = await server.client.updateAiSubscription({
-    body: { action: 'check', expectedVersion: paused.version },
-  });
-  expect(inspected.availability).toEqual({
-    reason: 'quota',
-    nextCheckAt: null,
+  expect(paused.nextCheckAtMs).not.toBeNull();
+  expect((await server.state({ mode: 'ok' })).claudeCalls).toHaveLength(1);
+  expect(await recheck(server.client, connection.id)).toMatchObject({
+    reason: 'allowance-reached',
+    nextCheckAtMs: null,
   });
   await vi.waitFor(
     async () => {
@@ -1833,37 +1580,26 @@ test('matching Team inspection allows one real trial without a manual Resume', a
     },
     { timeout: 6000, interval: 50 },
   );
-  expect((await server.state()).teamCalls).toHaveLength(2);
-  expect(
-    (await server.client.getAiSubscription({})).availability,
-  ).toBeUndefined();
+  expect((await server.state()).claudeCalls).toHaveLength(2);
+  expect(await connectionById(server.client, connection.id)).toMatchObject({
+    reason: null,
+  });
   await server.stop();
 }, 30_000);
 
 test.each([false, true])(
-  'moving the only Team task to API preserves its late retry slot (owner hold: %s)',
-  async (ownerHold) => {
-    seedTeamSource();
+  'moving a check to an API key keeps its late retry slot (AI off first: %s)',
+  async (offFirst) => {
+    seedSource();
     const server = await launch(undefined, false, false, undefined, true);
     const { client } = server;
-    const { ready, scope } = await configureTeam(server);
-    const api = await client.updateAiProfile({
-      params: { id: 'stronger' },
-      body: {
-        name: 'Synthetic API summary',
-        kind: 'language',
-        model: 'claude-sonnet-4-6',
-        settings: {},
-        expectedRevisionId: 'stronger:1',
-        target: { kind: 'remote', endpointId: 'anthropic-default' },
-      },
-    });
+    const { connection } = await summaryAccount(server);
     await connect(client, providerKey);
+    const gateway = await anthropic(client);
+    const api = await saveModel(client, gateway.id, 'claude-sonnet-4-6');
     await server.state({ mode: 'ambiguous' });
-    const { address } = await postTeamMessage(server);
-    await client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: ready.version },
-    });
+    const { address } = await postMessage(server);
+    await turn(server, true);
     const hour = 3_600_000;
     const saved = () =>
       db((reader) =>
@@ -1895,7 +1631,7 @@ test.each([false, true])(
         return row?.phase === 2 && row.jobState === 'blocked' ? row : undefined;
       },
       {
-        description: 'Team prompt retry settled',
+        description: 'prompt retry settled',
         deadlineMs: 5000,
         intervalMs: 25,
       },
@@ -1912,7 +1648,7 @@ test.each([false, true])(
             : undefined;
         },
         {
-          description: `Team retry phase ${phase}`,
+          description: `retry phase ${phase}`,
           deadlineMs: 5000,
           intervalMs: 25,
         },
@@ -1920,97 +1656,53 @@ test.each([false, true])(
     }
     expect(before).toMatchObject({
       state: 'waiting',
-      destination: 'subscription:claude-team',
+      destination: connection.id,
       blocked_reason: expect.stringMatching(/^ai-failed-input:/),
     });
     expect(before.due_at - before.sent_at).toBe(16 * hour);
-    if (ownerHold) {
-      const current = await client.getAiSubscription({});
-      const held = await client.updateAiSubscription({
-        body: { action: 'disable', expectedVersion: current.version },
-      });
-      expect(held.enabled).toEqual([]);
-      expect(await client.listAiIncompleteChecks({ query: {} })).toMatchObject({
-        items: [
-          { check: 'summary', condition: 'team-review', retryAtMs: null },
-        ],
+    if (offFirst) {
+      await turn(server, false);
+      expect(await incompleteSummary(server)).toMatchObject({
+        condition: 'off',
+        retryAtMs: null,
       });
     }
 
     await server.state({ mode: 'fail-once' });
-    const route = await client.updateAiRoute({
-      params: { task: 'conversation-summary' },
-      body: {
-        profileId: api.id,
-        expectedVersion: scope.selections[0]!.routeVersion,
-      },
+    await configureAi(client, {
+      enabled: true,
+      checks: [{ check: 'summary', step: 'summary', profileId: api.id }],
     });
-    const team = await client.getAiSubscription({});
-    expect(team.enabled).toEqual([]);
-    expect(team.pause).toBeNull();
-    expect(await client.listAiIncompleteChecks({ query: {} })).toMatchObject({
-      items: [
-        {
-          check: 'summary',
-          condition: 'dated',
-          retryAtMs: before.due_at,
-          team: false,
-        },
-      ],
+    expect(await incompleteSummary(server)).toMatchObject({
+      condition: 'dated',
+      retryAtMs: before.due_at,
     });
     expect(saved()).toMatchObject({
       job_id: before.job_id,
       phase: 6,
       due_at: before.due_at,
-      destination: 'anthropic-default',
+      destination: gateway.id,
     });
     const wire = async () => {
       const state = await server.state();
       return {
         api: state.calls.filter(({ model }) => model).map(({ model }) => model),
-        team: state.teamCalls.length,
+        claude: state.claudeCalls.length,
       };
     };
     await server.state({ advance: 15 * hour });
-    expect(await wire()).toEqual({ api: [], team: 6 });
+    expect(await wire()).toEqual({ api: [], claude: 6 });
 
     await server.state({ advance: hour + 5000 });
-    const continued = await waitFor(
-      () => {
-        const row = saved();
-        return row?.jobState === 'pending' && row.job_id !== before.job_id
-          ? row
-          : undefined;
-      },
-      {
-        description: 'retry now belongs to the API continuation',
-        deadlineMs: 5000,
-        intervalMs: 25,
-      },
-    );
-    expect(continued).toMatchObject({
-      phase: 6,
-      due_at: before.due_at,
-      state: 'released',
-    });
-    expect(
-      db((reader) =>
-        reader
-          .prepare('SELECT state FROM jobs WHERE id = ?')
-          .pluck()
-          .get(before.job_id),
-      ),
-    ).toBe('done');
-    await server.state({ advance: 60_000 }); // Normal summary-job debounce.
     const after = await waitFor(
       () => {
         const row = saved();
-        return row && row.job_id !== before.job_id && row.jobState === 'blocked'
+        return row && row.sent_at > before.sent_at && row.jobState === 'blocked'
           ? row
           : undefined;
       },
       {
-        description: 'API continuation settled its first unanswered send',
+        description: 'the API key settled its first unanswered send',
         deadlineMs: 5000,
         intervalMs: 25,
       },
@@ -2018,11 +1710,11 @@ test.each([false, true])(
     expect(after).toMatchObject({
       phase: 6,
       state: 'waiting',
-      destination: 'anthropic-default',
+      destination: gateway.id,
     });
     expect(after.sent_at).toBeGreaterThanOrEqual(before.due_at);
     expect(after.due_at - after.sent_at).toBe(24 * hour);
-    expect(await wire()).toEqual({ api: ['claude-sonnet-4-6'], team: 6 });
+    expect(await wire()).toEqual({ api: ['claude-sonnet-4-6'], claude: 6 });
 
     await server.state({ mode: 'route-summary', advance: 24 * hour + 5000 });
     await vi.waitFor(
@@ -2039,7 +1731,7 @@ test.each([false, true])(
     );
     expect(await wire()).toEqual({
       api: Array(3).fill('claude-sonnet-4-6'),
-      team: 6,
+      claude: 6,
     });
     expect(
       db((reader) =>
@@ -2048,7 +1740,7 @@ test.each([false, true])(
             `SELECT attempt_kind AS kind, count(*) AS n
         FROM ai_usage WHERE profile_revision_id = ? GROUP BY attempt_kind ORDER BY attempt_kind`,
           )
-          .all(route.revisionId),
+          .all(api.current.id),
       ),
     ).toEqual([
       { kind: 'job', n: 2 },
@@ -2061,20 +1753,18 @@ test.each([false, true])(
 );
 
 test.each([
-  ['invalid', 'schema-mismatch', 2],
-  ['refused', 'refusal', 1],
-  ['truncated', 'truncated', 1],
+  ['invalid', 'schema-mismatch', 2, 'dated'],
+  ['refused', 'refusal', 1, 'dated'],
+  ['truncated', 'truncated', 1, 'stopped'],
 ] as const)(
-  'Team summary %s records %s without publishing',
-  async (mode, reason, attempts) => {
-    seedTeamSource();
+  'a Claude summary that is %s records %s without publishing',
+  async (mode, reason, attempts, condition) => {
+    seedSource();
     const server = await launch(undefined, false, false, undefined, true);
-    const { ready, scope } = await configureTeam(server);
+    const { connection } = await summaryAccount(server);
     await server.state({ mode });
-    const { address } = await postTeamMessage(server);
-    await server.client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: ready.version },
-    });
+    const { address } = await postMessage(server);
+    await turn(server, true);
     await vi.waitFor(
       async () => {
         await server.state({ advance: 5000 });
@@ -2099,7 +1789,7 @@ test.each([
     if (mode !== 'invalid') {
       await vi.waitFor(
         () =>
-          expect(teamSummaryAttempts()).toEqual([
+          expect(summaryAttempts()).toEqual([
             {
               state: 'blocked',
               blocked_reason: expect.stringMatching(/^ai-failed-input:/),
@@ -2109,57 +1799,31 @@ test.each([
         { timeout: 5_000 },
       );
     }
-    const { teamCalls, teamRuntime } = await server.state();
-    expect(teamCalls).toHaveLength(attempts);
-    const status = await server.client.listAiIncompleteChecks({
-      query: { limit: '1' },
+    const { claudeCalls, prepares } = await server.state();
+    expect(claudeCalls).toHaveLength(attempts);
+    expect(await incompleteSummary(server)).toMatchObject({
+      conversation: { id: 'r-' + address },
+      condition,
+      reason: reason === 'schema-mismatch' ? 'unreadable' : reason,
     });
-    expect(status).toMatchObject({
-      items: [
-        {
-          conversation: { id: 'r-' + address },
-          check: 'summary',
-          condition: 'stopped',
-          reason: reason === 'schema-mismatch' ? 'unreadable' : reason,
-        },
-      ],
-      next: null,
-    });
-    if (mode !== 'invalid')
-      expect(teamRuntime).toEqual({ prepares: 1, inputCounts: 1 });
+    if (mode !== 'invalid') expect(prepares).toBe(1);
     await server.stop();
   },
   30_000,
 );
 
-async function enableTeamSplit(server: Awaited<ReturnType<typeof launch>>) {
-  const { client } = server;
-  const { scope, profile } = await configureTeam(server);
-  const before = (await client.listAiRoutes({})).items.find(
-    (route) => route.task === 'grouping-judge',
-  )!;
-  const route = await client.updateAiRoute({
-    params: { task: 'grouping-judge' },
-    body: { profileId: profile.id, expectedVersion: before.version },
+/** The same account for grouping too, with AI on. */
+async function enableSplit(server: Server) {
+  const account = await summaryAccount(server);
+  await configureAi(server.client, {
+    enabled: true,
+    checks: (['pair', 'split', 'cut-recheck'] as const).map((step) => ({
+      check: 'grouping' as const,
+      step,
+      profileId: account.profile.id,
+    })),
   });
-  const current = await client.getAiSubscription({});
-  await client.updateAiSubscription({
-    body: {
-      ...scope,
-      evidence: current.evidence,
-      selections: [
-        ...scope.selections,
-        {
-          task: 'grouping-judge',
-          revisionId: profile.current.id,
-          routeVersion: route.version,
-        },
-      ],
-      action: 'enable',
-      expectedVersion: current.version,
-    },
-  });
-  return profile;
+  return account;
 }
 
 function splitUsage() {
@@ -2173,18 +1837,18 @@ function splitUsage() {
 }
 
 test.each([
-  ['split-truncated', 'truncated'],
-  ['split-invalid', 'schema-mismatch'],
-  ['split-malformed', 'schema-mismatch'],
-  ['split-semantic', 'schema-mismatch'],
+  ['split-truncated', 'truncated', 1],
+  ['split-invalid', 'schema-mismatch', 2],
+  ['split-malformed', 'schema-mismatch', 2],
+  ['split-semantic', 'schema-mismatch', 2],
 ] as const)(
-  'isolated Team split acceptance: %s leaves grouping intact and keeps unrelated work moving',
-  async (mode, reason) => {
-    seedTeamSource();
+  'Claude split acceptance: %s leaves grouping intact and keeps unrelated work moving',
+  async (mode, reason, attempts) => {
+    seedSource();
     const server = await launch(undefined, false, false, undefined, true);
-    await enableTeamSplit(server);
+    await enableSplit(server);
     await server.state({ mode });
-    const affected = await postTeamMessage(server, 5);
+    const affected = await postMessage(server, 5);
     await vi.waitFor(
       async () => {
         await server.state({ advance: 5000 });
@@ -2196,8 +1860,8 @@ test.each([
       { timeout: 7000 },
     );
     // Post this only after the split fails. A separate conversation's summary
-    // must still be able to dispatch and publish through the same fake Team seat.
-    const independent = await postTeamMessage(server, 1, 'CUNRELATED');
+    // must still be able to dispatch and publish through the same made-up account.
+    const independent = await postMessage(server, 1, 'CUNRELATED');
     await vi.waitFor(
       async () => {
         await server.state({ advance: 5000 });
@@ -2221,24 +1885,26 @@ test.each([
       ),
     ).toEqual([]);
     expect(
-      state.teamCalls.filter(
+      state.claudeCalls.filter(
         ({ recipe }: { recipe: string }) => recipe === 'grouping-split',
       ),
-    ).toHaveLength(1);
-    expect(splitUsage()).toEqual([{ outcome: 'invalid-output', reason }]);
+    ).toHaveLength(attempts);
+    expect(splitUsage()).toEqual(
+      Array(attempts).fill({ outcome: 'invalid-output', reason }),
+    );
     await server.stop();
   },
   30_000,
 );
 
 test.each(['split-large', 'split-multi'] as const)(
-  'isolated Team split acceptance: %s at 16384 tokens',
+  'Claude split acceptance: %s at 16384 tokens',
   async (mode) => {
-    seedTeamSource();
+    seedSource();
     const server = await launch(undefined, false, false, undefined, true);
-    await enableTeamSplit(server);
+    const { connection } = await enableSplit(server);
     await server.state({ mode });
-    const affected = await postTeamMessage(server, 5);
+    const affected = await postMessage(server, 5);
     await vi.waitFor(
       async () => {
         await server.state({ advance: 5000 });
@@ -2248,10 +1914,12 @@ test.each(['split-large', 'split-multi'] as const)(
     );
     const state = await server.state();
     expect(
-      state.teamCalls.filter(
+      state.claudeCalls.filter(
         ({ recipe }: { recipe: string }) => recipe === 'grouping-split',
       ),
-    ).toEqual([{ recipe: 'grouping-split', limit: 16384 }]);
+    ).toEqual([
+      { recipe: 'grouping-split', limit: 16384, login: connection.id },
+    ]);
     await vi.waitFor(
       () => {
         expect(splitUsage()).toEqual([{ outcome: 'success', reason: null }]);
@@ -2285,12 +1953,12 @@ test.each(['split-large', 'split-multi'] as const)(
   30_000,
 );
 
-test('a failed Team continuation survives restart and an append outside the window, but a material edit can send', async () => {
-  seedTeamSource();
+test('a failed continuation survives restart and an append outside the window, but a material edit can send', async () => {
+  seedSource();
   const before = await launch(undefined, false, false, undefined, true);
-  await enableTeamSplit(before);
+  await enableSplit(before);
   await before.state({ mode: 'split-progress-fail' });
-  const { messages, messageIds } = await postTeamMessage(
+  const { messages, messageIds } = await postMessage(
     before,
     40,
     'CPLAN',
@@ -2327,18 +1995,9 @@ test('a failed Team continuation survives restart and an append outside the wind
   await before.stop();
 
   const after = await launch(undefined, false, false, undefined, true);
-  await vi.waitFor(async () =>
-    expect((await after.client.getAiSubscription({})).status).toBe('enabled'),
-  );
   await after.state({ mode: 'split-invalid' });
   const last = messages.at(-1)!;
-  await postTeamMessage(
-    after,
-    1,
-    'CPLAN',
-    last.markup.text,
-    last.sourceTime + 100,
-  );
+  await postMessage(after, 1, 'CPLAN', last.markup.text, last.sourceTime + 100);
   await vi.waitFor(async () => {
     await after.state({ advance: 5000 });
     expect(
@@ -2390,87 +2049,51 @@ test('a failed Team continuation survives restart and an append outside the wind
 }, 45_000);
 
 test.each([undefined, 4096, 8192])(
-  'an explicit remote reroute of a known invalid Team window sends the prior cap %s',
+  'a window that Claude could not read goes to an API key with the prior cap %s',
   async (cap) => {
-    seedTeamSource();
+    seedSource();
     const server = await launch(undefined, false, false, undefined, true);
-    const teamProfile = await enableTeamSplit(server);
+    await enableSplit(server);
     await server.state({ mode: 'split-invalid' });
-    await postTeamMessage(server, 5);
+    await postMessage(server, 5);
+    const unreadable = { outcome: 'invalid-output', reason: 'schema-mismatch' };
     await vi.waitFor(async () => {
       await server.state({ advance: 5000 });
-      expect(splitUsage()).toEqual([
-        { outcome: 'invalid-output', reason: 'schema-mismatch' },
-      ]);
+      expect(splitUsage()).toEqual([unreadable, unreadable]);
     });
     const { client } = server;
-    const target = teamProfile.current.target;
-    if (target.kind !== 'subscription')
-      throw new Error('Expected Team profile');
-    const revised = await client.updateAiProfile({
-      params: { id: teamProfile.id },
-      body: {
-        name: 'Edited synthetic Team',
-        kind: 'language',
-        target,
-        model: exactTeamModel,
-        settings: {},
-        expectedRevisionId: teamProfile.current.id,
-      },
-    });
-    const getRoute = async () =>
-      (await client.listAiRoutes({})).items.find(
-        ({ task }) => task === 'grouping-judge',
-      )!;
-    const team = await client.getAiSubscription({});
-    const selection = {
-      task: 'grouping-judge' as const,
-      revisionId: revised.current.id,
-      routeVersion: (await getRoute()).version,
-    };
-    await client.updateAiSubscription({
-      body: {
-        action: 'enable',
-        expectedVersion: team.version,
-        binding: team.binding!.revision,
-        evidence: team.evidence,
-        selections: [selection],
-      },
-    });
-    await server.state({ advance: 5000 });
-    expect(splitUsage()).toHaveLength(1);
     await connect(client, providerKey);
-    const remote = await client.createAiProfile({
-      body: {
-        name: 'Synthetic remote grouping',
-        kind: 'language',
-        target: { kind: 'remote', endpointId: 'anthropic-default' },
-        model: 'claude-haiku-4-5-20251001',
-        settings: cap === undefined ? {} : { maxOutputTokens: cap },
-      },
-    });
+    const remote = await saveModel(
+      client,
+      (await anthropic(client)).id,
+      'claude-haiku-4-5-20251001',
+      cap === undefined ? {} : { maxOutputTokens: cap },
+    );
     await server.state({ mode: 'split-remote' });
-    const route = await getRoute();
-    await client.updateAiRoute({
-      params: { task: 'grouping-judge' },
-      body: { expectedVersion: route.version, profileId: remote.id },
+    await configureAi(client, {
+      checks: [{ check: 'grouping', step: 'split', profileId: remote.id }],
     });
+    // The question keeps its place in line, whoever answers it.
+    await server.state({ advance: 60_000 });
+    expect(splitUsage()).toHaveLength(2);
+    await server.state({ advance: 24 * 3_600_000 });
     await vi.waitFor(
       async () => {
         await server.state({ advance: 5000 });
         expect(splitUsage()).toEqual([
-          { outcome: 'invalid-output', reason: 'schema-mismatch' },
+          unreadable,
+          unreadable,
           { outcome: 'success', reason: null },
         ]);
       },
       { timeout: 8_000 },
     );
-    const { calls, teamCalls } = await server.state();
+    const { calls, claudeCalls } = await server.state();
     expect(
-      teamCalls.filter(
+      claudeCalls.filter(
         ({ recipe }: { recipe: string }) => recipe === 'grouping-split',
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(
       calls.filter(({ model }) => model).map(({ outputLimit }) => outputLimit),
     ).toEqual([cap ?? 4096]);
@@ -2484,10 +2107,11 @@ function summarySettlements() {
     reader
       .prepare(
         `
-    SELECT c.status, c.handoff, c.continuation, b.reservations, u.outcome,
-      u.provider_error_code, u.input_tokens, u.output_tokens, u.cost_kind, u.amount_millionths
+    SELECT c.status, c.handoff, c.continuation,
+      coalesce(b.reservations, 0) AS reservations, u.outcome,
+      u.failure_class, u.input_tokens, u.output_tokens, u.cost_kind, u.amount_millionths
     FROM ai_subscription_calls c
-    JOIN ai_input_budgets b ON b.id = c.basis JOIN ai_usage u ON u.id = c.id
+    LEFT JOIN ai_input_budgets b ON b.id = c.basis JOIN ai_usage u ON u.id = c.id
     WHERE c.recipe = 'summary'
     ORDER BY u.finished_at_ms
   `,
@@ -2497,12 +2121,12 @@ function summarySettlements() {
 }
 
 const rejectionSettlement = {
-  status: 'settled',
-  handoff: 'indeterminate',
+  status: 'held',
+  handoff: 'confirmed',
   continuation: null,
   reservations: 0,
-  outcome: 'indeterminate',
-  provider_error_code: 'claude-team-identity-or-billing',
+  outcome: 'failed',
+  failure_class: 'network',
   input_tokens: null,
   output_tokens: null,
   cost_kind: 'unknown',
@@ -2535,9 +2159,9 @@ test.each([
   ['ambiguity', null],
   ['lost-reply', null],
 ] as const)(
-  'emitted Team summary: %s keeps accounting separate from the private log',
+  'a Claude summary that ends in %s keeps accounting separate from the private log',
   async (mode, entry) => {
-    seedTeamSource();
+    seedSource();
     const server = await launch(
       undefined,
       false,
@@ -2545,36 +2169,26 @@ test.each([
       undefined,
       'installed',
     );
-    const { ready, scope } = await configureTeam(server);
+    const { connection } = await summaryAccount(server);
     await server.state({ mode });
-    const { address } = await postTeamMessage(
+    const { address } = await postMessage(
       server,
       1,
       'CPLAN',
       'invented-prompt-secret',
     );
-    await server.client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: ready.version },
-    });
+    await turn(server, true);
     const quota = mode === 'quota';
     const ambiguous = mode === 'ambiguity' || mode === 'lost-reply';
     const expected = {
       ...rejectionSettlement,
-      ...(mode === 'invalid-init' && { handoff: 'not-sent' }),
+      ...(mode === 'invalid-init' && {
+        status: 'settled',
+        handoff: 'not-sent',
+      }),
+      ...(ambiguous && { status: 'settled' }),
       ...(mode === 'lost-reply' && { handoff: 'indeterminate' }),
-      ...(mode === 'ambiguity' && { handoff: 'confirmed' }),
-      ...(ambiguous && {
-        status: 'settled',
-        reservations: 0,
-        provider_error_code: 'claude-team-ambiguous',
-      }),
-      ...(quota && {
-        handoff: 'confirmed',
-        status: 'settled',
-        reservations: 0,
-        outcome: 'failed',
-        provider_error_code: 'claude-team-quota',
-      }),
+      ...(quota && { status: 'settled', failure_class: 'quota' }),
     };
     await vi.waitFor(
       async () => {
@@ -2585,33 +2199,32 @@ test.each([
         expect(state.diagnosticAttempts).toBe(
           Number(entry !== null || mode.endsWith('-sink-failure')),
         );
-        expect(teamSummaryAttempts().at(-1)).toMatchObject({
+        expect(summaryAttempts().at(-1)).toMatchObject({
           state: 'blocked',
           outcome: 'blocked',
         });
       },
       { timeout: 6000 },
     );
-    const availability = await server.client.getAiSubscription({});
+    const paused = await connectionById(server.client, connection.id);
     if (quota)
-      expect(availability).toMatchObject({
-        status: 'paused',
-        pause: null,
-        availability: { reason: 'quota' },
-        enabled: [],
+      expect(paused).toMatchObject({
+        reason: 'allowance-reached',
+        review: null,
       });
     else if (ambiguous)
-      expect(availability).toMatchObject({ status: 'enabled', pause: null });
+      expect(paused).toMatchObject({ reason: null, review: null });
     else {
-      expect(availability).toMatchObject({
-        status: 'paused',
-        pause: { reason: 'ambiguous', independentReview: true },
-        enabled: [],
+      expect(paused).toMatchObject({
+        reason: 'review-required',
+        review: { ready: false },
       });
-      const rechecked = await server.client.updateAiSubscription({
-        body: { action: 'check', expectedVersion: availability.version },
+      // A later look at the account can only make the send ready for review.
+      await server.state({ mode: 'normal' });
+      expect(await recheck(server.client, connection.id)).toMatchObject({
+        reason: 'review-required',
+        review: { call: paused.review!.call, ready: true },
       });
-      expect(rechecked.pause).toEqual(availability.pause);
     }
     expect(await server.conversationRead(address)).toMatchObject({
       row: { properties: { summary: { state: 'pending' } } },
@@ -2619,9 +2232,10 @@ test.each([
 
     expect(await server.state()).toMatchObject({
       calls: [],
-      teamCalls: Array.from({ length: ambiguous ? 2 : 1 }, () => ({
+      claudeCalls: Array.from({ length: ambiguous ? 2 : 1 }, () => ({
         recipe: 'summary',
         limit: 4096,
+        login: connection.id,
       })),
       diagnosticSafe: true,
     });
@@ -2663,7 +2277,7 @@ test.each([
 ] as const)(
   'a %s summary cannot replace a previously permitted one',
   async (mode) => {
-    seedTeamSource();
+    seedSource();
     const server = await launch(
       undefined,
       false,
@@ -2671,22 +2285,20 @@ test.each([
       undefined,
       'installed',
     );
-    const { ready, scope } = await configureTeam(server);
+    const { connection } = await summaryAccount(server);
     await server.state({ mode: 'valid-none-init' });
     const {
       address,
       messages: [original],
-    } = await postTeamMessage(server);
-    await server.client.updateAiSubscription({
-      body: { ...scope, action: 'enable', expectedVersion: ready.version },
-    });
+    } = await postMessage(server);
+    await turn(server, true);
     await vi.waitFor(
       async () => {
         await server.state({ advance: 5000 });
         expect(await server.conversationRead(address)).toMatchObject({
           row: {
             properties: {
-              summary: { state: 'set', value: 'Synthetic Team summary.' },
+              summary: { state: 'set', value: 'Synthetic Claude summary.' },
             },
           },
         });
@@ -2729,13 +2341,13 @@ test.each([
     // The existing guards may mark the old permitted output stale, but a rejected reply
     // cannot replace it with a new value.
     expect(publication).toMatchObject({
-      row: { properties: { summary: { value: 'Synthetic Team summary.' } } },
+      row: { properties: { summary: { value: 'Synthetic Claude summary.' } } },
     });
     expect(await server.state({ advance: 60 * 60_000 })).toMatchObject({
       calls: [],
-      teamCalls: [
-        { recipe: 'summary', limit: 4096 },
-        { recipe: 'summary', limit: 4096 },
+      claudeCalls: [
+        { recipe: 'summary', limit: 4096, login: connection.id },
+        { recipe: 'summary', limit: 4096, login: connection.id },
       ],
       diagnosticSafe: true,
     });
@@ -2744,47 +2356,51 @@ test.each([
   30_000,
 );
 
-test('an admitted Team identity mismatch retries once after the owner checks the binding and resumes', async () => {
-  seedTeamSource();
+test('a send from the wrong account is asked again once, after a fresh look and the owner’s review', async () => {
+  seedSource();
   const server = await launch(undefined, false, false, undefined, 'installed');
-  const { ready, scope } = await configureTeam(server);
+  const { connection } = await summaryAccount(server);
   await server.state({ mode: 'invalid-stream-model' });
-  const { address } = await postTeamMessage(
+  const { address } = await postMessage(
     server,
     1,
     'CPLAN',
     'Synthetic summary',
   );
-  await server.client.updateAiSubscription({
-    body: { ...scope, action: 'enable', expectedVersion: ready.version },
-  });
+  await turn(server, true);
   const paused = await waitFor(
     async () => {
       await server.state({ advance: 5000 });
-      const state = await server.client.getAiSubscription({});
-      return state.pause?.reason === 'ambiguous' ? state : undefined;
+      const state = await connectionById(server.client, connection.id);
+      return state.review ? state : undefined;
     },
-    { description: 'Team mismatch hold', deadlineMs: 6000, intervalMs: 25 },
+    { description: 'review hold', deadlineMs: 6000, intervalMs: 25 },
   );
   expect(summarySettlements()).toEqual([rejectionSettlement]);
-  expect(
-    await server.client.listAiIncompleteChecks({ query: {} }),
-  ).toMatchObject({
-    items: [{ check: 'summary', condition: 'team-review', retryAtMs: null }],
+  expect(await incompleteSummary(server)).toMatchObject({
+    condition: 'provider',
+    reason: 'send-unknown',
   });
   await server.state({ mode: 'normal', advance: 20_000 });
-  expect((await server.state()).teamCalls).toHaveLength(1);
-  const checked = await server.client.updateAiSubscription({
-    body: { action: 'check', expectedVersion: paused.version },
+  expect((await server.state()).claudeCalls).toHaveLength(1);
+  const review = (expectedVersion: number) =>
+    server.client.changeAiConnection({
+      params: { id: connection.id },
+      body: {
+        action: 'review-hold',
+        expectedVersion,
+        call: paused.review!.call,
+        acknowledge: true,
+      },
+    });
+  await expect(review(paused.version)).rejects.toMatchObject({
+    code: 'ai_edit_conflict',
   });
-  await server.client.updateAiSubscription({
-    body: {
-      ...scope,
-      action: 'resume',
-      expectedVersion: checked.version,
-      pauseGeneration: paused.pause!.generation,
-      acknowledgeHold: true,
-    },
+  const checked = await recheck(server.client, connection.id);
+  expect(checked.review).toMatchObject({ ready: true });
+  expect(await review(checked.version)).toMatchObject({
+    reason: null,
+    review: null,
   });
   await vi.waitFor(async () => {
     await server.state({ advance: 5_000 });
@@ -2792,15 +2408,13 @@ test('an admitted Team identity mismatch retries once after the owner checks the
       row: { properties: { summary: { state: 'set' } } },
     });
   });
-  expect((await server.state({ advance: 100_000 })).teamCalls).toHaveLength(2);
+  expect((await server.state({ advance: 100_000 })).claudeCalls).toHaveLength(
+    2,
+  );
   expect(summarySettlements()).toMatchObject([
-    { outcome: 'indeterminate' },
-    { outcome: 'success' },
+    { status: 'settled', outcome: 'failed' },
+    { status: 'settled', outcome: 'success' },
   ]);
-  expect(
-    await server.client.listAiIncompleteChecks({ query: {} }),
-  ).toMatchObject({
-    items: [],
-  });
+  expect(await incompleteSummary(server)).toBeUndefined();
   await server.stop();
 });

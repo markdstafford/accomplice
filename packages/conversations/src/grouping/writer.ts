@@ -746,7 +746,11 @@ export class OutcomeGrouping {
           .set({ state: 'dirty' })
           .where(eq(groupingWork.key, work.key))
           .run();
-      if (work.kind !== 'split' || reconsiderSplit) {
+      if (
+        work.kind !== 'split' ||
+        reconsiderSplit ||
+        (!options.denied && this.jobs.waitsOnModelInput(tx, work.key))
+      ) {
         if (work.kind !== 'similarity' && !options.denied)
           this.jobs.wakeChangedModelInput(tx, work.key);
         this.#enqueue(tx, work.operands);
@@ -2141,6 +2145,8 @@ export class OutcomeGrouping {
         })(),
       (db) => this.#work(db, key)?.generation === work.generation,
     );
+    // A window that gets no usable answer is asked again once a message changes.
+    this.database.transaction((tx) => this.#depend(tx, key, [], manifest));
     const result = await this.call(
       ctx,
       input.prompt,

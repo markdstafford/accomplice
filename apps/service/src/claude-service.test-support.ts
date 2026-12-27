@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import {
   initialHealth,
@@ -7,12 +8,13 @@ import {
 } from '@accomplice/sources';
 import { ApplicationDatabase } from '@accomplice/store';
 import type { createClient } from '@accomplice/sdk';
+import { configureAi } from './ai-setup.test-support.js';
 import type { ConversationFixture } from './database-protocol.js';
 import { waitFor } from './wait-for.test-support.js';
 
-const teamSource = 'synthetic-team-source';
-export const exactTeamModel = 'claude-haiku-5-5';
-export function seedTeamSource(filename: string, { offline = false } = {}) {
+const source = 'synthetic-source';
+export const claudeModel = 'claude-haiku-5-5';
+export function seedSource(filename: string, { offline = false } = {}) {
   const database = new ApplicationDatabase(filename);
   try {
     database.migrate();
@@ -21,7 +23,7 @@ export function seedTeamSource(filename: string, { offline = false } = {}) {
     database.transaction((tx) => {
       writeSlackConnection(
         tx,
-        teamSource,
+        source,
         {
           workspaceId: 'TSYNTH',
           workspaceName: 'Invented workspace',
@@ -36,7 +38,7 @@ export function seedTeamSource(filename: string, { offline = false } = {}) {
       );
       writeSourceHealth(
         tx,
-        teamSource,
+        source,
         {
           ...initialHealth(now),
           // The boot fixture has no Slack credentials. Defer its startup check
@@ -56,96 +58,81 @@ export function seedTeamSource(filename: string, { offline = false } = {}) {
   }
 }
 
-export async function configureTeam(server: {
-  client: ReturnType<typeof createClient>;
-}) {
-  const { client } = server;
-  const empty = await client.getAiSubscription({});
-  expect(empty.status).toBe('not-connected');
-  const action = { action: 'check', expectedVersion: empty.version } as const;
-  const identity = 'b740447b-c991-4dcd-853a-23db4ff0400e';
-  const checked = await client.updateAiSubscription({ body: action, identity });
-  expect(await client.updateAiSubscription({ body: action, identity })).toEqual(
-    checked,
-  );
-  expect(checked.candidate).toMatchObject({
-    label: expect.stringContaining('Invented Team'),
-    models: [exactTeamModel],
+type Client = ReturnType<typeof createClient>;
+/** Sign in to a made-up account and save a model on it, as Settings does. */
+export async function signIn(client: Client, name = 'Invented account') {
+  const request = {
+    body: { kind: 'claude-subscription' as const, name },
+    identity: randomUUID(),
+  };
+  const created = await client.createAiConnection(request);
+  expect(await client.createAiConnection(request)).toEqual(created);
+  expect(created).toMatchObject({ state: 'setup', account: null });
+  const connection = await recheck(client, created.id);
+  expect(connection).toMatchObject({
+    state: 'active',
+    billing: 'subscription',
+    account: expect.stringMatching(/^(Invented account|invented-account-)/),
+    reason: null,
   });
-  expect(JSON.stringify(checked)).not.toContain('fixture-seat');
-  const binding = await client.updateAiSubscription({
-    body: {
-      action: 'select',
-      expectedVersion: checked.version,
-      model: exactTeamModel,
-    },
-  });
-  expect(binding.status).toBe('dispatch-off');
+  expect(JSON.stringify(connection)).not.toContain('fixture-seat');
   const profile = await client.createAiProfile({
     body: {
-      name: 'Invented Team summary',
+      name: name + ' model',
       kind: 'language',
-      target: {
-        kind: 'subscription',
-        connectionId: 'claude-team',
-        bindingRevision: binding.binding!.revision,
-      },
-      model: exactTeamModel,
+      target: { kind: 'remote', connectionId: connection.id },
+      model: claudeModel,
       settings: {},
     },
   });
-  expect(
-    (await client.listAiProfiles({})).items.some((p) => p.id === profile.id),
-  ).toBe(false);
-  expect((await client.listAiExtendedProfiles({})).items).toContainEqual(
-    profile,
-  );
-  const routes = (await client.listAiRoutes({})).items;
-  const embedding = routes.find((r) => r.task === 'embedding')!;
-  const decline = client.updateAiRoute({
-    params: { task: 'embedding' },
-    body: { profileId: profile.id, expectedVersion: embedding.version },
+  return { connection, profile };
+}
+export const connectionById = async (client: Client, id: string) =>
+  (await client.listAiConnections({})).items.find((item) => item.id === id)!;
+export async function recheck(client: Client, id: string) {
+  const { version } = await connectionById(client, id);
+  return client.changeAiConnection({
+    params: { id },
+    body: { action: 'recheck', expectedVersion: version },
   });
-  await expect(decline).rejects.toMatchObject({ status: 400 });
-  expect((await client.listAiRoutes({})).items).toEqual(routes);
-  const before = routes.find((r) => r.task === 'conversation-summary')!;
-  const routed = await client.updateAiRoute({
-    params: { task: 'conversation-summary' },
-    body: { profileId: profile.id, expectedVersion: before.version },
+}
+/**
+ * One account for the summary, and a second as the main model. The caller cuts
+ * the second off, so that nothing but the summary is sent.
+ */
+export async function setUpSummary(
+  client: Client,
+  cutOff: (connectionId: string) => Promise<unknown>,
+) {
+  const main = await signIn(client, 'Other account');
+  const summary = await signIn(client);
+  const settings = await configureAi(client, {
+    mainProfileId: main.profile.id,
+    checks: [
+      { check: 'summary', step: 'summary', profileId: summary.profile.id },
+    ],
   });
-  expect(routed.status).toBe('needs-setup');
-  const ready = await client.getAiSubscription({});
-  expect(ready.status).toBe('ready-to-enable');
-  return {
-    ready,
-    profile,
-    scope: {
-      binding: binding.binding!.revision,
-      evidence: ready.evidence,
-      selections: [
-        {
-          task: 'conversation-summary' as const,
-          revisionId: profile.current.id,
-          routeVersion: routed.version,
-        },
-      ],
-    },
-  };
+  expect(settings.enabled).toBe(false);
+  await cutOff(main.connection.id);
+  expect(await recheck(client, main.connection.id)).toMatchObject({
+    reason: 'not-responding',
+  });
+  return { ...summary, main };
 }
 
-export async function postTeamMessage(
+export async function postMessage(
   server: { conversation<T>(command: ConversationFixture): Promise<T> },
   count = 1,
   channel = 'CPLAN',
   text = 'A synthetic decision: use the blue cover.',
   sourceTime = Date.now() - 5_000,
 ) {
-  const place = { sourceId: teamSource, identifier: channel };
+  const place = { sourceId: source, identifier: channel };
   const messages = Array.from({ length: count }, (_, i) => {
     const at = sourceTime + i * 100;
     const timestamp = (at / 1000).toFixed(6);
     return {
-      sourceId: teamSource,
+      sourceId: source,
       identifier: channel + '/' + timestamp,
       place,
       timestamp,

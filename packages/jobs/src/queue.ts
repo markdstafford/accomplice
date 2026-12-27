@@ -661,6 +661,13 @@ export class Queue {
     );
   }
 
+  /** The work under this key asked its question and may not ask it again. */
+  waitsOnModelInput(tx: DatabaseTransaction, key: string) {
+    return (
+      this.#waitingHandler(tx, key)?.blockedReason ===
+      modelInputWait(modelInputKey(key))
+    );
+  }
   wakeChangedModelInput(
     tx: DatabaseTransaction,
     key: string,

@@ -864,16 +864,7 @@ export class AiJobs {
       if (choice.status !== 'ready') {
         // Say that this check waits for the switch. Turning AI on wakes it.
         if (choice.status === 'off')
-          whileCurrent((tx) =>
-            retries.parkBeforeSend(
-              tx,
-              identity,
-              connection.id,
-              String(connection.activeBinding),
-              0,
-              'needs-setup',
-            ),
-          );
+          whileCurrent((tx) => retries.parkOff(tx, identity, connection));
         return { kind: 'blocked', reason: blockedReason } as const;
       }
       whileCurrent((tx) =>

@@ -299,3 +299,29 @@ test('a refused question that comes back during an outage holds up no other', as
   await s.turn(3_600_000);
   expect(s.published.sort()).toEqual(['one', 'down', ...others].sort());
 });
+
+test('turning AI off keeps the reason a model refused a check', async () => {
+  const s = (service = aiService());
+  s.answers.models = () => list('api-model');
+  const key = await provider(s, 'One', 'first');
+  await s.configure({ main: await s.profile(key, 'api-model'), enabled: true });
+  s.jobs.start();
+  const { api, models } = s.answers;
+  s.answers.api = () =>
+    Response.json({ error: { code: 'model_not_found' } }, { status: 404 });
+  s.ask('summary', 'one');
+  await s.turn();
+  const stop = { state: 'stopped', reason: 'settings' };
+  expect(s.retries()).toMatchObject([stop]);
+  await s.configure({ enabled: false });
+  // A new key wakes the check, and the model is still missing.
+  s.answers.models = () => list('other-model');
+  await s.change(replace(s, key), 'second');
+  await s.turn();
+  expect(s.retries()).toMatchObject([stop]);
+  Object.assign(s.answers, { api, models });
+  await s.act(key, 'recheck');
+  await s.configure({ enabled: true });
+  await s.turn();
+  expect(s.published).toEqual(['one']);
+});

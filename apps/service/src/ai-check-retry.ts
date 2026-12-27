@@ -157,8 +157,8 @@ export class AiCheckRetries {
     if (!basis?.input) return;
     const row = this.#row(db, basis.logicalKey);
     if (!row || row.input !== basis.input) return;
-    // This stop was about the model. While that is unusable the check waits for
-    // it, so a check that gets this far has a model that works again.
+    // This stop was about the model. With AI on, a check gets this far only
+    // once that works again. With AI off, `parkOff` keeps the stop.
     if (row.state === 'stopped' && row.reason === 'settings') return;
     // Preserve an unanswered phase across a route move, not answered policy.
     if (
@@ -375,6 +375,25 @@ export class AiCheckRetries {
     if (previous?.batch) this.wake(tx, previous.destination);
     this.wake(tx, destination);
     return modelInputWait(basis.logicalKey);
+  }
+
+  /** Say that this check waits for the switch, unless its model refused it. */
+  parkOff(
+    tx: DatabaseTransaction,
+    request: Omit<CallRequest, 'inference'>,
+    connection: Pick<Connection, 'id' | 'activeBinding'>,
+  ) {
+    const { basis } = request;
+    const row = basis && this.#row(tx.db, basis.logicalKey);
+    if (row?.state === 'stopped' && row.basis === basis?.id) return;
+    this.parkBeforeSend(
+      tx,
+      request,
+      connection.id,
+      String(connection.activeBinding),
+      0,
+      'needs-setup',
+    );
   }
 
   /** It may not be asked again, so its place goes to the next check. */

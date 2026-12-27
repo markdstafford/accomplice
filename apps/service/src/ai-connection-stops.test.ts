@@ -45,7 +45,8 @@ test('a different account waits for the owner', async () => {
   });
 });
 
-test('an account that is out of reach is retried, and a trial says so', async () => {
+test('an account that is out of reach is retried, and only a trial under way is a check', async () => {
+  const answers = Promise.withResolvers<void>();
   const { s, id } = await one('claude');
   s.shows(id, { kind: 'unavailable' });
   await s.act(id, 'recheck');
@@ -58,8 +59,23 @@ test('an account that is out of reach is retried, and a trial says so', async ()
   expect(s.connection(id)).toMatchObject({
     reason: 'not-responding',
     nextCheckAtMs: null,
-    health: { disposition: 'retrying', checking: true },
+    health: retrying,
   });
+  const { claude } = s.answers;
+  s.answers.claude = async (...call) => {
+    await answers.promise;
+    return claude(...call);
+  };
+  s.ask('summary', 'one');
+  await s.turn();
+  expect(s.connection(id).health).toEqual({
+    ...retrying,
+    checking: true,
+    usedByEnabledCheck: true,
+  });
+  answers.resolve();
+  await s.turn();
+  expect(s.connection(id).health).toBeNull();
 });
 
 const answer =
@@ -129,6 +145,98 @@ test('a storage stop is retried and never hides one the owner has to end', async
     health: owner,
   });
   s.dispatch.runtime.storageRecovered(id);
+});
+
+test('a storage stop never hides a rejected key', async () => {
+  const { s, id } = await one('api');
+  s.answers.api = answer(401);
+  s.ask('summary', 'one');
+  await s.turn();
+  s.dispatch.runtime.failClosed(id);
+  expect(s.connection(id)).toMatchObject({
+    reason: 'key-rejected',
+    health: owner,
+  });
+  s.dispatch.runtime.storageRecovered(id);
+});
+
+test('a new key that the provider accepts ends the stop while its test waits', async () => {
+  const s = (service = aiService());
+  const secret = 'made-up-key-for-tests-4f2a';
+  const { id } = await s.change<{ id: string }>(
+    {
+      kind: 'api',
+      id: 'keyed',
+      credentialId: 'first-key',
+      stage: true,
+      value: {
+        ...address,
+        baseAddress: 'https://api.example.com/v1',
+        allowInsecureLoopback: false,
+      },
+    },
+    secret,
+  );
+  await s.configure({ main: await s.profile(id, 'api-model'), enabled: true });
+  s.jobs.start();
+  await s.turn();
+  const { api } = s.answers;
+  s.answers.api = answer(401);
+  s.ask('summary', 'one');
+  await s.turn();
+  expect(s.connection(id).reason).toBe('key-rejected');
+  const replace = () =>
+    s.change(
+      {
+        kind: 'replace-key',
+        id,
+        expectedVersion: s.connection(id).version,
+        credentialId: 'unused',
+        stage: true,
+      },
+      'another-made-up-key-9b1c',
+    );
+  await replace();
+  expect(s.connection(id)).toMatchObject({ reason: null, health: null });
+  // Nothing real leaves before the test passes. This one is refused.
+  const sent = s.sent.length;
+  await s.turn(20_000);
+  expect(s.probes).toHaveLength(1);
+  expect(s.sent).toHaveLength(sent);
+  expect(s.connection(id)).toMatchObject({
+    reason: 'key-rejected',
+    health: owner,
+  });
+
+  await replace();
+  const held = Promise.withResolvers<void>();
+  s.answers.api = async (...call) => {
+    await held.promise;
+    return api(...call);
+  };
+  await s.turn(20_000);
+  // The test itself is under way.
+  expect(s.probes).toHaveLength(2);
+  expect(s.sent).toHaveLength(sent);
+  expect(s.connection(id)).toMatchObject({ reason: null, health: null });
+  // Another stop is not hidden by it.
+  s.dispatch.runtime.failClosed(id);
+  expect(s.connection(id).reason).toBe('storage-unavailable');
+  s.dispatch.runtime.storageRecovered(id);
+  held.resolve();
+  await s.turn(5000);
+  expect(s.published).toEqual(['one']);
+
+  // With AI off the test never runs, and the new key is still not rejected.
+  s.answers.api = answer(401);
+  s.ask('summary', 'two');
+  await s.turn();
+  await s.configure({ enabled: false });
+  expect(s.connection(id).reason).toBe('key-rejected');
+  await replace();
+  await s.turn(20_000);
+  expect(s.probes).toHaveLength(2);
+  expect(s.connection(id)).toMatchObject({ reason: null, health: null });
 });
 
 test('a key that is gone or was never verified waits for the owner', async () => {

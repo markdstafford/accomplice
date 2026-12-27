@@ -458,20 +458,14 @@ function connectionHealth(
         }
       : undefined;
   if (row?.reason === 'key-rejected') return row;
-  const storage = storageSince?.(connection.id);
-  if (storage !== undefined)
-    return {
-      state: 'paused' as const,
-      failureClass: 'storage' as const,
-      sinceMs: storage,
-      nextCheckAtMs: null,
-      reason: 'storage-unavailable' as const,
-    };
+  const storage = storageStop(connection, storageSince);
+  if (storage) return storage;
   if (availability && availability.stage !== 'ready') {
     const quota = availability.reason === 'quota';
     return {
       state:
-        availability.stage === 'trial'
+        // A trial is only the next call that a check has reason to make.
+        connection.trialCall !== null
           ? ('checking' as const)
           : ('paused' as const),
       failureClass: quota ? ('quota' as const) : ('network' as const),
@@ -483,6 +477,18 @@ function connectionHealth(
     };
   }
   return row ?? null;
+}
+function storageStop({ id }: Connection, storageSince?: StorageSince) {
+  const sinceMs = storageSince?.(id);
+  return sinceMs === undefined
+    ? null
+    : {
+        state: 'paused' as const,
+        failureClass: 'storage' as const,
+        sinceMs,
+        nextCheckAtMs: null,
+        reason: 'storage-unavailable' as const,
+      };
 }
 const endpointReasons: Partial<Record<string, EndpointReason>> = {
   unauthorized: 'key-rejected',
@@ -504,13 +510,19 @@ type EndpointReason =
 /**
  * The same, with what the last look at a provider's address and key found.
  * Readiness already reports that for each step, so `runtime` leaves it out.
+ * A new key that the provider accepted is not a rejected one, although sends
+ * stay held until its test passes.
  */
 function connectionStop(
   db: AiReader,
   connection: Connection,
   storageSince?: StorageSince,
 ) {
-  const found = connectionHealth(db, connection, storageSince);
+  const health = connectionHealth(db, connection, storageSince);
+  const retesting =
+    health?.reason === 'key-rejected' &&
+    (health.nextCheckAtMs !== null || health.state === 'checking');
+  const found = retesting ? storageStop(connection, storageSince) : health;
   if (found && ownerActs.has(found.reason)) return found;
   const endpoint =
     connection.state === 'active' && connection.endpointId !== null

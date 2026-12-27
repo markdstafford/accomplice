@@ -327,3 +327,53 @@ test('language execution exhaustion is a visible stop and bounded cleanup remove
     db.close();
   }
 });
+
+test('a stop is listed when the same question was asked again before its answer', () => {
+  const db = new ApplicationDatabase(':memory:');
+  try {
+    db.migrate();
+    referenceFixture(db);
+    db.transaction((tx) => {
+      addMessage(tx, 1, 'Synthetic visible text');
+      insertCarrier(tx, 1, 'fixture:summary');
+      tx.db.run(
+        sql`UPDATE jobs SET state = 'done', last_error = 'coalesced', blocked_reason = NULL WHERE id = 1`,
+      );
+      insertCarrier(tx, 2, 'fixture:summary');
+      tx.db
+        .insert(aiCheckRetry)
+        .values({
+          logicalKey: 'summary',
+          input: 'input',
+          basis: 'summary',
+          revision: 'revision',
+          task: 'conversation-summary',
+          checkKind: 'summary',
+          viewer,
+          source: sourceId,
+          address,
+          destination: 'synthetic-provider',
+          binding: '1',
+          generation: 1,
+          jobId: 1,
+          jobKey: 'fixture:summary',
+          trigger: 1,
+          sentAt: 1,
+          changedAt: 1,
+          phase: 0,
+          mode: 'initial',
+          state: 'stopped',
+          reason: 'rejected',
+        })
+        .run();
+    });
+    const { body } = db.readCommitted((snapshot) =>
+      readIncompleteChecks(snapshot, Buffer.alloc(32, 1), 10, undefined, 100),
+    );
+    expect(aiIncompleteChecks.parse(body).items).toMatchObject([
+      { id: 'summary', condition: 'stopped', reason: 'rejected' },
+    ]);
+  } finally {
+    db.close();
+  }
+});

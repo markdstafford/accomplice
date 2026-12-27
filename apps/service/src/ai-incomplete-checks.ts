@@ -17,6 +17,7 @@ import {
   retryCanRebind,
   retryCoalesced,
   retryExecutionExhausted,
+  retryStopCurrent,
 } from './ai-check-retry.js';
 import { readCheckTitle } from './view-rest.js';
 import { recipes, resolveCheck } from '@accomplice/ai';
@@ -125,8 +126,7 @@ export function readIncompleteChecks(
   const live = sql`(
     (((j.state IN ('pending', 'running', 'blocked') AND j.last_trigger_seq = r.trigger)
       OR ${retryCanRebind} OR ${retryCoalesced}) AND r.state IN ('waiting', 'released'))
-    OR (r.state = 'stopped' AND (j.state IS NULL OR
-      (j.state <> 'done' AND j.last_trigger_seq = r.trigger)))
+    OR ${retryStopCurrent}
     OR (r.state = 'sending' AND ${storage})
     OR ${exhausted}
   )`;

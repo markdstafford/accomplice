@@ -59,6 +59,10 @@ export const retryExecutionExhausted = sql`(j.state = 'dead' AND j.last_trigger_
   AND j.last_error NOT IN ('invalid-job-payload', 'unknown-job-type', 'job-key-conflict')
   AND NOT ${retryCanRebind} AND r.state NOT IN ('sending', 'stopped'))`;
 
+/** The stop still speaks for the newest request for its question. */
+export const retryStopCurrent = sql`(r.state = 'stopped' AND (j.state IS NULL
+  OR (j.state <> 'done' AND j.last_trigger_seq = r.trigger) OR ${retryCoalesced}))`;
+
 // A released carrier may be pending, claimed, or parked on this exact
 // model dependency. A source-held job does not take a place in the batch, and
 // neither does a question that may still be with a provider or needs review.

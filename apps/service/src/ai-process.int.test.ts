@@ -2438,7 +2438,7 @@ test('a send from the wrong account is asked again once, after a fresh look and 
   );
   expect(summarySettlements()).toEqual([rejectionSettlement]);
   expect(await incompleteSummary(server)).toMatchObject({
-    condition: 'provider',
+    condition: 'review',
     reason: 'send-unknown',
   });
   await server.state({ mode: 'normal', advance: 20_000 });

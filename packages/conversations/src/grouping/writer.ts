@@ -2145,6 +2145,32 @@ export class OutcomeGrouping {
         })(),
       (db) => this.#work(db, key)?.generation === work.generation,
     );
+    const reviewFresh = (tx: DatabaseTransaction) => {
+      tx.db
+        .insert(groupingReviewed)
+        .values(input.fresh.map((message) => ({ message })))
+        .onConflictDoNothing()
+        .run();
+      tx.db
+        .update(groupingAfterOutcome)
+        .set({ checked: true })
+        .where(inArray(groupingAfterOutcome.message, input.fresh))
+        .run();
+    };
+    // A finished outcome can bring back a window that was already answered.
+    if (work.state === 'judged' && work.revision === revision) {
+      ctx.commitIfCurrent(guards, (tx, { stale }) => {
+        if (stale) return;
+        reviewFresh(tx);
+        tx.db
+          .update(groupingWork)
+          .set({ cursor: input.complete ? null : input.fresh.at(-1)! })
+          .where(eq(groupingWork.key, key))
+          .run();
+        if (!input.complete) return continueWith(o);
+      });
+      return;
+    }
     // A window that gets no usable answer is asked again once a message changes.
     this.database.transaction((tx) => this.#depend(tx, key, [], manifest));
     const result = await this.call(
@@ -2183,20 +2209,9 @@ export class OutcomeGrouping {
       );
       const accepted = placement !== false;
       recordJudgment();
-      if (accepted) {
-        // Only fresh messages in an accepted window consume progress. Both
-        // previously reviewed context and in-flight appends are unaffected.
-        tx.db
-          .insert(groupingReviewed)
-          .values(input.fresh.map((message) => ({ message })))
-          .onConflictDoNothing()
-          .run();
-        tx.db
-          .update(groupingAfterOutcome)
-          .set({ checked: true })
-          .where(inArray(groupingAfterOutcome.message, input.fresh))
-          .run();
-      }
+      // Only fresh messages in an accepted window consume progress. Both
+      // previously reviewed context and in-flight appends are unaffected.
+      if (accepted) reviewFresh(tx);
       if (typeof placement === 'object') {
         this.unitsChanged(tx, placement.units);
         this.topologyChanged(tx, placement.messages);
@@ -2475,6 +2490,18 @@ export class OutcomeGrouping {
     }
     if (!prompt) {
       ctx.commitIfCurrent(idle, () => {});
+      return;
+    }
+    // A message can change in ways that the question doesn't show.
+    if (work.revision === revision) {
+      ctx.commitIfCurrent(guards, (tx, { stale }) => {
+        if (stale) return;
+        tx.db
+          .update(groupingWork)
+          .set({ state: 'judged' })
+          .where(eq(groupingWork.key, key))
+          .run();
+      });
       return;
     }
     const reviewed = side.rows.map((m) => m.id);

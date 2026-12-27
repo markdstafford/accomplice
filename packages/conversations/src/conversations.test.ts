@@ -69,6 +69,7 @@ import { readTuning } from './tuning.js';
 import {
   groupingSupport,
   groupingWork,
+  groupingAfterOutcome,
   groupingJudgments,
   groupingParts,
 } from './schema/grouping.js';
@@ -3639,6 +3640,80 @@ test.each(['unrelated', 'related'] as const)(
     }
   },
 );
+
+test('a split window that was answered is not asked again when an outcome finishes', async () => {
+  let asked = 0;
+  const f = groupingFixture(
+    scripted((_prompt, ids) => {
+      asked++;
+      return { segments: [{ messageIds: ids, outcome: 'Rollout' }] };
+    }),
+  );
+  f.channel('A');
+  const ids = Array.from({ length: 5 }, (_, i) =>
+    f.write(message('A', `${i + 1}.000000`)),
+  );
+  f.jobs.start();
+  try {
+    await groupingIdle(f);
+    expect(asked).toBe(1);
+    f.db.transaction((tx) =>
+      f.conversations.reconsiderAfterOutcome(tx, f.conversation(ids[0]!), [
+        ids[4]!,
+      ]),
+    );
+    await groupingIdle(f);
+    expect(asked).toBe(1);
+    expect(
+      f.db.read((db) => db.select().from(groupingAfterOutcome).all()),
+    ).toEqual([{ message: ids[4], checked: true }]);
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test('a cut whose messages read the same is not rechecked twice', async () => {
+  let asked = 0;
+  const f = groupingFixture(
+    scripted((_prompt, ids) => {
+      asked++;
+      return {
+        segments: [
+          { messageIds: [ids[0]], outcome: 'Rollout' },
+          {
+            messageIds: [ids[1]],
+            outcome: 'Hiring',
+            relation: 'unrelated',
+            supportingMessageIds: [],
+          },
+        ],
+      };
+    }),
+  );
+  f.channel('A');
+  const root = f.write(message('A', '1.000000'));
+  const later = f.write(message('A', '2.000000'));
+  const shared = f.conversation(root);
+  f.db.transaction((tx) =>
+    f.conversations.reconsiderAfterOutcome(tx, shared, [later]),
+  );
+  const refreshBody = async () => {
+    f.db.transaction((tx) => f.conversations.messageBodyChanged(tx, later));
+    await groupingIdle(f);
+  };
+  f.jobs.start();
+  try {
+    await groupingIdle(f);
+    expect(asked).toBe(1);
+    await refreshBody();
+    expect(asked).toBe(2);
+    await refreshBody();
+    expect(asked).toBe(2);
+    expect(f.conversation(later)).not.toBe(shared);
+  } finally {
+    await f.jobs.stop();
+  }
+});
 
 test('an unsupported partial partition keeps its window pending until the evidence changes', async () => {
   let stage: 'seed' | 'reject' | 'resolve' = 'seed';

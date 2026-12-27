@@ -867,9 +867,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `ai.endpoint.probe`. It separately schedules `ai.timeout.diagnostic` for first
   API timeouts. `ai-check-retry.ts` owns saved slots, the scoped batch drain
   and producer-owned rebinding of interrupted AI carriers (migration 0047).
-  A Team-to-API route edit moves waiting slots into the API endpoint's drain.
-  `ai-jobs.ts` hands the slot and any Asks reply ownership to the same-key
-  continuation in the old job's guarded commit.
+  Slots are kept by connection and follow their step to the one it uses now.
   `ai-recover-dead.ts` owns the private versioned audit,
   conservative upgrade spending gate and bounded AI retention, including finished
   retry carriers and genuine execution stops.
@@ -882,25 +880,25 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `apps/service/src/live/transport.ts` returns a typed catch-up response for
   Browse until a safe snapshot exists. Refresh can promote a short ordered prefix
   during import; the legacy whole-prefix eligibility rebuild is still in `visibility/replay.ts`.
-- `packages/ai/src/tasks.ts` and `defaults.ts` own the task catalog and seed
-  parity. `schema.ts` is re-exported under the migration glob; additive
-  migration 0006 installs immutable revisions, private credential references,
-  route checks, job pins, usage, and space membership. `configuration.ts`
-  plans writes against a snapshot, fences remote probes, and persists changed
-  local readiness separately; `config.ts`, `models.ts`, and
-  `readiness.ts` own structural checks, model capability fallback, and
-  readiness (including temporary credential-store failures).
+- `packages/ai/src/tasks.ts` owns the language steps (`checkSteps`) and `routing.ts` the one
+  answer to which model a step uses (`resolveCheck`). `connections.ts` owns connections, bindings and
+  saved model lists; `claude.ts` the checked Claude account shape; `defaults.ts` the embedding
+  seed. Tables are in `schema.ts` and `schema/connections.ts` (migration 0049).
+  `configuration.ts` plans an edit against a snapshot, applies it, and records readiness
+  changes; `config.ts`, `models.ts` and `readiness.ts` own structural checks,
+  model capabilities and readiness, including temporary credential-store failures.
 - `embedding-space.ts` owns canonical identity, selection, and active
-  membership. `resolution.ts` owns job pins and provenance. `usage.ts` and
+  membership. `resolution.ts` owns embedding pins and result provenance. `usage.ts` and
   `rates.ts` own call reservations, finalization, aggregation and estimates.
   `provider.ts` and `clients/` adapt provider discovery, transport policy,
   structured generation and embeddings.
 - `apps/service/src/ai-http.ts` maps the catalog routes to the writer and
-  performs setup probes with `ManagedSecrets`. `ai-writer.ts` composes revision
-  and space changes, confirmation, receipts, readiness events and unblocks.
+  performs setup probes with `ManagedSecrets`. `ai-writer.ts` commits owner edits with
+  receipts, readiness events and unblocks, then lets waiting work follow the new choices.
   `ai-writer.test.ts` interleaves local model checks and a space promotion
   between preparing and committing a remote edit.
-  `ai-jobs.ts` uses queue admission, lease-fenced start and withdrawal handoffs.
+  `ai-jobs.ts` owns queue admission, the lease-fenced start and publication checks.
+  `ai-setup.test-support.ts` sets AI up in tests with the owner's edits or the API.
   `ai-worker-port.ts` and `ai-broker.ts` keep the credential-bearing network
   call in the Keychain-owning process. `ai-fixture.ts` is test-only composition.
   `ai-process.int.test.ts` uses it to check shared pauses and probe backoff at
@@ -975,10 +973,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   shortens debounce without changing last-trigger order or retry floors;
   `reserveBackground` admits a replay page and then bounded building work.
 - `apps/service/src/embeddings-worker.ts` starts extension loading and model validation
-  on a background turn and composes local and remote dispatch and authoritative
-  property clocks. Remote jobs carry an
-  explicit destination space through `ai-jobs.ts` to the HTTP broker; the
-  credential remains in the HTTP process.
+  on a background turn and composes local model work and authoritative
+  property clocks.
 - `packages/contract/src/ai/index.ts` and `routes.ts` define the typed status
   operation; `apps/mac/src/ai/embedding-status.tsx` renders it below the Routing
   selector with session-scoped polling. See [operating notes](embeddings.md).
@@ -1506,28 +1502,19 @@ job and foreground replay reconcile generated work from that suffix. The separat
 
 ### Claude Team subscription
 
-- `packages/ai/src/subscription.ts` defines checked bindings, grants,
-  recipe compatibility and Team-only caps. `schema/subscription.ts` and migration 0037 store the slot,
-  immutable bindings and possible/held sends; `usage.ts` projects handoffs, continuation and
-  soft estimates separately from existing provider accounting.
+Sending through a Claude subscription is not wired between stages 1 and 2 of #234.
+
 - `apps/service/src/claude-inspect.ts` runs the pinned SDK in a private process and validates the
   CLI identity, exact model selection, options and terminal result. It checks the
   built-in Team guard and empty skill list before prompt handoff and again on init. Preflight shares one isolated
   launch descriptor with OS-derived `USER` across both installed child-launch methods
   (`execFile` and the SDK spawn callback). Only the SDK accepts the exact case-folded
-  `claude team` label in addition to bare `team` or a nullish label. `claude-runtime.ts` serializes
-  final handoff against configuration commits. The worker's private submit reply can carry a
+  `claude team` label in addition to bare `team` or a nullish label. `claude-runtime.ts` forks and
+  talks to it. The worker's private submit reply can carry a
   four-field rejection record, plus a fixed list of init checks only for `invalid-init`.
   `claude-inspect.ts` maps paths from the original init parse and sends the original completion
   even if diagnostic projection fails. `claude-diagnostics.ts` owns the allowlist, exact-shape
-  validation shared by worker and parent, and private file projection. `ClaudeHandoff`
-  schedules the append outside admission and settlement;
-  `boot.ts` supplies the same live `service.log` descriptor getter for either runtime selection.
-  `ai-subscription.ts` owns receipt-backed
-  route grants and cross-route holds. `ai-jobs.ts` links the private Team window budget to the
-  grouping writer, including guarded placement rejection.
-- `packages/contract/src/ai/index.ts` and `routes.ts` add subscription and extended catalog
-  projections. `apps/mac/src/ai/{subscription,usage}.tsx` use shared Settings controls.
+  validation shared by worker and parent, and private file projection.
 - `claude-inspect.test.ts` composes installed version, account and spawn methods with a fake
   SDK and disposable `claude-inspect.test-fixture.sh` at the pinned versions path. The shell
   fixture checks the actual child environments without invoking Claude or passing a prompt.

@@ -8,6 +8,9 @@ superseded_by: null
 **Decision:** Use the immutable subscription target and a separate Team gate in the existing
 writer/broker path; keep accounted handoffs, answered allowances and unanswered schedules separate.
 
+**Superseded in part:** #234 replaced the grant, the single subscription record and the Team
+destination with [connections and check choices](ai-check-choices.md).
+
 **Rationale:**
 - Before each handoff, check the current account, workspace, model, runtime, route
   and grant. The writer commits the possible send, pin, budget and usage before handoff.

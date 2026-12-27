@@ -1,25 +1,24 @@
 # AI configuration and jobs
 
-- The fixed seven-task catalog lives in `packages/ai/src/tasks.ts` and is mirrored
-  in the contract. Seed values in migration 0006 match `defaults.ts`. The two
-  language model IDs are owner-pending sentinels: set actual model IDs before
-  configuring a credential; the placeholders never go to inference. The default
-  Qwen3 F16 pin uses separate unit/topic recipe IDs. Migration 0009 adopts
-  revision `local:2` only for the untouched default; see [embeddings](embeddings.md).
-- Profile rows and immutable revisions cross-reference each other. Inserting a
-  profile and its initial revision uses deferred foreign keys within one writer
-  transaction. Append revisions for real endpoint execution changes, not
-  credential rotation or endpoint rename. Old snapshots contain credential
-  identity, not a secret reference or a Keychain slot.
+- `checkSteps` in `packages/ai/src/tasks.ts` lists every language step, keyed by recipe, and is
+  mirrored in the contract. Ask which model a step uses only through `resolveCheck`; see
+  [check choices](../decisions/ai-check-choices.md). `ai_routes` holds only the embedding choice.
+- Migration 0049 starts AI over: Off, no connections, no language profiles, no choices. It keeps
+  usage, vectors, bindings, held calls and saved waits with their due times. The default Qwen3 F16
+  pin is unchanged; see [embeddings](embeddings.md).
+- Endpoints without a connection are history and are hidden from the API. Saved credentials stay
+  listed after the reset.
+- Profile rows and immutable revisions cross-reference each other. Inserting a profile and its first
+  revision uses deferred foreign keys within one writer transaction. A revision names a connection,
+  never a key or a Keychain slot.
+- A connection's model list is saved per binding. A provider that answers 404, 405 or 501 for its
+  list has none, and the owner may type model names.
 - Writer actions inspect and normalize before probes, then fence the snapshot
   and commit the edit, readiness/unblocks, space changes and receipt together.
   The first background local-model poll can repeat startup recovery's result;
   it does not rewrite the check timestamp. Remote edits use committed local
-  readiness at commit, not as a prepare-time fence. Space changes only fence
-  edits that select a space. See [AI edit fencing](../decisions/ai-edit-fencing.md).
-  An embedding preview binds approval to the candidate and active registry
-  dependencies and does not reserve a secret slot, probe, or record a receipt.
-  Confirmation tokens are boot-local. Use a new action key after approval.
+  readiness at commit, not as a prepare-time fence.
+  See [AI edit fencing](../decisions/ai-edit-fencing.md).
 - AI credential names in the private binding namespace start with `ai:`, which
   public generic secret identifiers cannot address. Credential writes use the
   existing staged Keychain slots and receipt scopes. The staged slot stays
@@ -27,20 +26,12 @@
   HTTP process reconciles missing bytes and is the only process that reads keys
   and connects to providers. Literal credential-free HTTP loopback uses direct
   HTTP with no proxy, cookies, auth or redirects.
-- Job types call the service's `AiJobs.generateStructured` or `embed` with their
-  Zod schema/input, existing publication guards and reference-only payload.
-  Return any block/deferral disposition to #3; a finished handoff must not be
-  published. A validated value still needs the caller's conditional commit.
-  Copy the frozen provenance into the consumer's artifact; in Properties map
-  `provider` to endpoint/runtime and `profileRevision` to the numeric revision.
-- The first admitted usable resolution is pinned by (job ID, last trigger
-  sequence), atomically with the first usage reservation. Repairs and retries
-  use the pin, even if the route/profile changes. Recheck endpoint execution and
-  credential generation before every dispatch. A confirmed withdrawal
-  conditionally carries the original obligation forward; the queue preserves a
-  newer pending same-key payload. The successor, stale refresh or ordinary
-  continuation resolves independently. A missing binding observation is
-  fenced against credential version in both readiness and handoff paths.
+- Job types call the service's `AiJobs.generateStructured` with their recipe, Zod schema, input,
+  publication guards and reference-only payload. Return any block or deferral disposition to
+  Jobs; a finished handoff must not be published. A validated value still needs the caller's
+  conditional commit. Copy the returned provenance, including `identity`, into the saved result.
+- Embeddings run only on this Mac. Their revision is pinned by (job ID, last trigger sequence)
+  with the first usage reservation.
 - The embedding worker checks exact active membership and uses space-scoped
   resolution and unblock reasons. Discarded and retired memberships stay
   permanent; reselecting a retired identity creates a fresh activation.
@@ -79,11 +70,8 @@
   (Asks, Attention, Grouping, Embeddings, Topics, Generated Properties or Lifecycle)
   to enqueue from current records. The new carrier inherits the slot and its
   trigger fence, not the terminal Jobs payload.
-  A Team-to-API route change moves the waiting slot to the new endpoint before
-  the deadline, so Team permission and availability no longer gate it. At
-  release the pinned Team carrier attaches the slot to the guarded continuation
-  before finishing. The continuation checks the captured input before using
-  the saved phase; a different input starts its own schedule.
+  A wait is saved under a connection and follows its step to another one. A different input
+  starts its own schedule.
 - A deferred destination wait never takes capacity. API and Team opt in to
   grant-started guards, with shorter pre-grant waits when the handler has less
   headroom. The reply coordinator releases the AI marker on block or defer,
@@ -140,6 +128,11 @@
 
 ## Claude Team (#104)
 
+- **Not wired since #234 stage 1.** `SubscriptionWriter`, the grant and `ClaudeHandoff` are gone. A Claude
+  model can be stored and chosen, but its checks wait until the shared sending path has a
+  subscription adapter. `claude-inspect.ts`, `claude-runtime.ts` (`installedClaude`) and
+  `claude-diagnostics.ts` remain for it. The notes below on enabling, availability, trials and split
+  budgets describe the behavior the adapter has to replace, not current code.
 - The host's byte-identical recovery bundle verified in the run workspace. SHA-256:
   `2a7a2645a242f0207fd962666e0d821c95cef36d17320015a7d83bda69a72ace`.
   Its only ref was `bd2f4ad79068e1296a3f70291a75404b5ea9fb56`; main

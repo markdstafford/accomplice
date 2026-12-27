@@ -79,7 +79,7 @@ export function groupingTransport(
         object: 'list',
         data: [
           { id: 'scripted-model', capabilities: { chat: true } },
-          { id: 'scripted-vectors', capabilities: { embeddings: true } },
+          { id: 'other-model', capabilities: { chat: true } },
         ],
         has_more: false,
       });
@@ -166,6 +166,8 @@ export function groupingTransport(
       return reply(
         await generated({ ...JSON.parse(prompt.split('\n').at(-1)!), task }),
       );
+    if (prompt.startsWith('Conversation task conversation-summary'))
+      return reply({ summary: 'Fixture' });
     if (prompt.startsWith('Conversation task conversation-properties'))
       return reply({
         title: 'Fixture',

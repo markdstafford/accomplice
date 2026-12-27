@@ -1,5 +1,4 @@
 import type { ConversationReservation } from '../conversation-reservation.js';
-import type { ClaudeRuntime } from '../claude-runtime.js';
 import { createClient } from '@accomplice/sdk';
 import { randomUUID } from 'node:crypto';
 import { fork } from 'node:child_process';
@@ -72,9 +71,6 @@ const { PublicationPermit } = (await import(
 const { AiHttp } = (await import(
   /* @vite-ignore */ dist('ai-http.js')
 )) as typeof import('../ai-http.js');
-const { ClaudeHandoff } = (await import(
-  /* @vite-ignore */ dist('claude-runtime.js')
-)) as typeof import('../claude-runtime.js');
 const { broker } = (await import(
   /* @vite-ignore */ dist('ai-broker.js')
 )) as typeof import('../ai-broker.js');
@@ -236,7 +232,6 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     afterCoveredOffer,
     groupingFetch,
     generatedProvider,
-    teamRuntime,
     reconciliationFixtureStart,
     logLevel,
   }: {
@@ -262,7 +257,6 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     ) => Promise<void>;
     groupingFetch?: AiFetch;
     generatedProvider?: typeof fetch;
-    teamRuntime?: ClaudeRuntime;
     reconciliationFixtureStart?: number;
     logLevel?: 'debug';
     afterRead?: (...args: Parameters<SlackReadTransport>) => Promise<void>;
@@ -338,14 +332,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       () => events.push('cleanup-failed'),
     );
     const provider = groupingFetch ?? generatedProvider;
-    const claude = teamRuntime && {
-      handoff: new ClaudeHandoff(),
-      runtime: teamRuntime,
-    };
-    if (provider || claude)
-      database.attachBroker(
-        broker(database, secrets, provider, undefined, claude),
-      );
+    if (provider) database.attachBroker(broker(database, secrets, provider));
     const wire = fakeSocketMode();
     const coordinator = live
       ? new SlackLiveCoordinator(
@@ -378,11 +365,6 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
           },
         },
       );
-    const teamAi =
-      claude &&
-      reader &&
-      new AiHttp(database, secrets, reader, generatedProvider, permit, claude);
-    if (teamAi) await teamAi.recoverSubscription(bearer);
     const covered =
       permit &&
       new CoveredHttp(
@@ -411,11 +393,9 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
         },
       );
     const app = buildApp({
-      ...(teamAi
-        ? { ai: teamAi }
-        : generatedProvider && reader
-          ? { ai: new AiHttp(database, secrets, reader, generatedProvider) }
-          : {}),
+      ...(generatedProvider && reader
+        ? { ai: new AiHttp(database, secrets, reader, generatedProvider) }
+        : {}),
       ...(reader && permit
         ? {
             topics: new TopicsHttp(covered!, bearer),

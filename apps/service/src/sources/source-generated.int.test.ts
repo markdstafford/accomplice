@@ -23,7 +23,6 @@ import {
 import { sql } from 'drizzle-orm';
 import { expect, test } from 'vitest';
 import {
-  installGroupingRoute,
   pairAnswer,
   type GeneratedTurn,
   type OutcomeTurn,
@@ -33,6 +32,11 @@ import {
   outcomeWalkthrough,
   groupingViewer,
 } from './source-outcome.test-support.js';
+import {
+  chooseModel,
+  configureAi,
+  connectProvider,
+} from '../ai-setup.test-support.js';
 import { waitFor } from '../wait-for.test-support.js';
 
 function generatedDone(filename: string) {
@@ -48,38 +52,24 @@ function generatedDone(filename: string) {
 async function configureGeneratedFixture(
   client: ReturnType<typeof createClient>,
 ) {
-  for (const [id, model] of [
-    ['fast', 'claude-haiku-4-5-20251001'],
-    ['stronger', 'claude-sonnet-4-6'],
-  ] as const)
-    await client.updateAiProfile({
-      params: { id },
-      body: {
-        name: id,
-        model,
-        kind: 'language',
-        settings: {},
-        expectedRevisionId: id + ':1',
-        target: { kind: 'remote', endpointId: 'anthropic-default' },
-      },
-    });
-  const credential = await client.createAiCredential({
-    body: {
-      name: 'Synthetic model key',
+  const { profiles } = await connectProvider(
+    client,
+    { fast: 'claude-haiku-4-5-20251001', stronger: 'claude-sonnet-4-6' },
+    {
+      protocol: 'anthropic-messages',
+      baseAddress: 'https://api.anthropic.com',
+      allowInsecureLoopback: false,
       secret: 'synthetic-model-key-not-real',
     },
+  );
+  await configureAi(client, {
+    mainProfileId: profiles.fast!,
+    enabled: true,
+    checks: [
+      { check: 'summary', step: 'summary', profileId: profiles.stronger! },
+    ],
   });
-  const endpoint = (await client.listAiEndpoints({})).items[0]!;
-  await client.updateAiEndpoint({
-    params: { id: endpoint.id },
-    body: {
-      name: endpoint.name,
-      protocol: endpoint.protocol,
-      credentialId: credential.id,
-      baseAddress: endpoint.baseAddress,
-      expectedVersion: endpoint.version,
-    },
-  });
+  return profiles;
 }
 
 test('restarting with AI already configured preserves pending model seed cursors', async () => {
@@ -92,8 +82,7 @@ test('restarting with AI already configured preserves pending model seed cursors
       db.close();
     }
   };
-  // The scripted fast profile is routed to properties, outcome, and asks.
-  offline((db) => db.transaction((tx) => installGroupingRoute(tx)));
+  offline((db) => void chooseModel(db));
   const first = await f.restart();
   await first.stop();
 
@@ -366,7 +355,7 @@ test.each([false, true])(
     expect(serialized).toHaveLength(0);
 
     const client = generatedFixtureSdk(resumed);
-    await configureGeneratedFixture(client);
+    const profiles = await configureGeneratedFixture(client);
     await until(
       'route setup to enqueue both model tasks for the existing row',
       () => new Set(windows().map(({ type }) => type)).size === 2,
@@ -392,8 +381,8 @@ test.each([false, true])(
       stale: false,
       provenance: {
         task: 'conversation-summary',
-        profileId: 'stronger',
-        profileRevision: 3,
+        profileId: profiles.stronger,
+        profileRevision: 1,
         promptVersion: 2,
         messagesRead: coverage,
       },
@@ -402,7 +391,7 @@ test.each([false, true])(
       state: 'empty',
       provenance: {
         task: 'conversation-properties',
-        profileId: 'fast',
+        profileId: profiles.fast,
         messagesRead: coverage,
       },
     });
@@ -508,32 +497,32 @@ test.each([false, true])(
       {
         task: 'conversation-properties',
         status: 'invalid-output',
-        profile_id: 'fast',
-        revision_number: 3,
+        profile_id: profiles.fast,
+        revision_number: 1,
       },
       {
         task: 'conversation-properties',
         status: 'success',
-        profile_id: 'fast',
-        revision_number: 3,
+        profile_id: profiles.fast,
+        revision_number: 1,
       },
       {
         task: 'conversation-properties',
         status: 'success',
-        profile_id: 'fast',
-        revision_number: 3,
+        profile_id: profiles.fast,
+        revision_number: 1,
       },
       {
         task: 'conversation-summary',
         status: 'success',
-        profile_id: 'stronger',
-        revision_number: 3,
+        profile_id: profiles.stronger,
+        revision_number: 1,
       },
       {
         task: 'conversation-summary',
         status: 'success',
-        profile_id: 'stronger',
-        revision_number: 3,
+        profile_id: profiles.stronger,
+        revision_number: 1,
       },
     ]);
     expect(

@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { configureAi } from '../ai-setup.test-support.js';
 import { pairAnswer } from '../grouping.test-support.js';
 import {
   outcomeWalkthrough,
@@ -516,9 +517,6 @@ test('attention detail and To do drop a judgment when its off-row manager eviden
 });
 
 test('setup loss removes just model effects; restoration admits no old decisions', async () => {
-  const replacement = Promise.withResolvers<void>();
-  let holdReplacement = false;
-  let replacements = 0;
   let policyCalls = 0;
   const w = await outcomeWalkthrough(
     (turn) => (turn.kind === 'pair' ? pairAnswer(turn, 'neither') : undefined),
@@ -550,10 +548,6 @@ test('setup loss removes just model effects; restoration admits no old decisions
     undefined,
     async (turn) => {
       policyCalls++;
-      if (holdReplacement) {
-        replacements++;
-        await replacement.promise;
-      }
       const rollout = turn.messages.find(
         ({ text }) => text === 'Rollout choice',
       );
@@ -574,222 +568,160 @@ test('setup loss removes just model effects; restoration admits no old decisions
       };
     },
   );
-  try {
-    await w.places([
-      ['CROLLOUT', 'channel'],
-      ['CSUPPORT', 'channel'],
-    ]);
-    const identity = (identifier: string) => ({
-      sourceId: groupingSource,
-      identifier,
-    });
-    await w.send({
-      accounts: [
-        w.account(groupingViewer),
-        w.account('UMANAGER'),
-        w.account('UENGINEER'),
-      ],
-      evidence: [
-        {
-          sourceId: groupingSource,
-          subject: identity(groupingViewer),
-          subjectKind: 'account',
-          factKey: 'participant-manager-field',
-          visibility: { viewer: groupingViewer },
-          sourceVersion: { kind: 'snapshot', sequence: 1 },
-          assertion: {
-            state: 'asserted',
-            value: { kind: 'slack-manager-field', field: 'MANAGER', at: 1 },
+  await w.places([
+    ['CROLLOUT', 'channel'],
+    ['CSUPPORT', 'channel'],
+  ]);
+  const identity = (identifier: string) => ({
+    sourceId: groupingSource,
+    identifier,
+  });
+  await w.send({
+    accounts: [
+      w.account(groupingViewer),
+      w.account('UMANAGER'),
+      w.account('UENGINEER'),
+    ],
+    evidence: [
+      {
+        sourceId: groupingSource,
+        subject: identity(groupingViewer),
+        subjectKind: 'account',
+        factKey: 'participant-manager-field',
+        visibility: { viewer: groupingViewer },
+        sourceVersion: { kind: 'snapshot', sequence: 1 },
+        assertion: {
+          state: 'asserted',
+          value: { kind: 'slack-manager-field', field: 'MANAGER', at: 1 },
+        },
+      },
+      {
+        sourceId: groupingSource,
+        subject: identity(groupingViewer),
+        subjectKind: 'account',
+        factKey: 'participant-manager',
+        visibility: { viewer: groupingViewer },
+        sourceVersion: { kind: 'snapshot', sequence: 1 },
+        assertion: {
+          state: 'asserted',
+          value: {
+            kind: 'slack-manager',
+            field: 'MANAGER',
+            manager: 'UMANAGER',
+            at: 1,
           },
         },
-        {
-          sourceId: groupingSource,
-          subject: identity(groupingViewer),
-          subjectKind: 'account',
-          factKey: 'participant-manager',
-          visibility: { viewer: groupingViewer },
-          sourceVersion: { kind: 'snapshot', sequence: 1 },
-          assertion: {
-            state: 'asserted',
-            value: {
-              kind: 'slack-manager',
-              field: 'MANAGER',
-              manager: 'UMANAGER',
-              at: 1,
-            },
-          },
-        },
-      ],
+      },
+    ],
+  });
+  const tagged = w.post('CSUPPORT', 1_000, 'Covered by engineering', {
+    author: 'UMANAGER',
+  });
+  tagged.markup!.mentions = [
+    { kind: 'user', identifier: groupingViewer, label: null },
+  ];
+  const [rollout, support] = await w.send({
+    messages: [
+      w.post('CROLLOUT', 1_000, 'Rollout choice', { author: 'UENGINEER' }),
+      tagged,
+    ],
+  });
+  const ids = {
+    rollout: 'r-' + (await w.address(rollout!)),
+    support: 'r-' + (await w.address(support!)),
+  };
+  const project = await w.client.createTopic({
+    body: { name: 'Rollout', relationship: ['owner'] },
+  });
+  const places = await w.client.listTopicMappingOptions({
+    query: { kind: 'slack-channel' },
+  });
+  const target = places.options.find(
+    ({ label }) => label === 'CROLLOUT',
+  )!.target;
+  await w.client.addTopicMapping({
+    params: { topicId: project.id },
+    body: { revision: project.revision, target },
+  });
+  const read = (id: string) => w.client.getItemAttention({ params: { id } });
+  await w.advanceWork(5_200);
+  await w.wait(
+    'rollout ask reaches the authorized row',
+    async () => (await read(ids.rollout)).topAsk ?? undefined,
+  );
+  await w.advanceWork(5_200);
+  const settled = () =>
+    w.wait('rollout and support policy settle', async () => {
+      const [r, s] = await Promise.all([read(ids.rollout), read(ids.support)]);
+      return r.state === 'set' &&
+        r.attention === 'input' &&
+        s.state === 'set' &&
+        s.attention === 'watch' &&
+        s.importance === 'medium'
+        ? { r, s }
+        : undefined;
     });
-    const tagged = w.post('CSUPPORT', 1_000, 'Covered by engineering', {
-      author: 'UMANAGER',
-    });
-    tagged.markup!.mentions = [
-      { kind: 'user', identifier: groupingViewer, label: null },
-    ];
-    const [rollout, support] = await w.send({
-      messages: [
-        w.post('CROLLOUT', 1_000, 'Rollout choice', { author: 'UENGINEER' }),
-        tagged,
-      ],
-    });
-    const ids = {
-      rollout: 'r-' + (await w.address(rollout!)),
-      support: 'r-' + (await w.address(support!)),
-    };
-    const project = await w.client.createTopic({
-      body: { name: 'Rollout', relationship: ['owner'] },
-    });
-    const places = await w.client.listTopicMappingOptions({
-      query: { kind: 'slack-channel' },
-    });
-    const target = places.options.find(
-      ({ label }) => label === 'CROLLOUT',
-    )!.target;
-    await w.client.addTopicMapping({
-      params: { topicId: project.id },
-      body: { revision: project.revision, target },
-    });
-    const read = (id: string) => w.client.getItemAttention({ params: { id } });
-    await w.advanceWork(5_200);
-    const admitted = await w.wait(
-      'rollout ask reaches the authorized row',
-      async () => (await read(ids.rollout)).topAsk ?? undefined,
-    );
-    await w.advanceWork(5_200);
-    const settled = () =>
-      w.wait('rollout and support policy settle', async () => {
-        const [r, s] = await Promise.all([
-          read(ids.rollout),
-          read(ids.support),
-        ]);
-        return r.state === 'set' &&
-          r.attention === 'input' &&
-          s.state === 'set' &&
-          s.attention === 'watch' &&
-          s.importance === 'medium'
-          ? { r, s }
-          : undefined;
-      });
-    const first = await settled();
-    expect(first.r).toMatchObject({
-      importance: 'high',
-      headline: 'Your decision on something you own',
-    });
-    expect(
-      first.s.why.matches.find(({ ruleId }) => ruleId === 'someone-else')
-        ?.evidence,
-    ).toEqual(expect.arrayContaining([{ kind: 'message', id: support }]));
-    expect(JSON.stringify(first.s.why)).not.toContain('not-visible');
-    expect(
-      (await w.client.getAttentionTodo()).items.map(({ itemId }) => itemId),
-    ).toEqual([ids.rollout]);
+  const first = await settled();
+  expect(first.r).toMatchObject({
+    importance: 'high',
+    headline: 'Your decision on something you own',
+  });
+  expect(
+    first.s.why.matches.find(({ ruleId }) => ruleId === 'someone-else')
+      ?.evidence,
+  ).toEqual(expect.arrayContaining([{ kind: 'message', id: support }]));
+  expect(JSON.stringify(first.s.why)).not.toContain('not-visible');
+  expect(
+    (await w.client.getAttentionTodo()).items.map(({ itemId }) => itemId),
+  ).toEqual([ids.rollout]);
 
-    const callsBefore = policyCalls;
-    await w.send({ accounts: [w.account('UUNRELATED')] });
-    await w.holdTopics(true);
-    expect(await read(ids.rollout)).toEqual(first.r);
-    await w.holdTopics(false);
+  const callsBefore = policyCalls;
+  await w.send({ accounts: [w.account('UUNRELATED')] });
+  await w.holdTopics(true);
+  expect(await read(ids.rollout)).toEqual(first.r);
+  await w.holdTopics(false);
+  await w.advanceWork(5_200);
+  expect(await read(ids.rollout)).toEqual(first.r);
+  expect(await read(ids.support)).toEqual(first.s);
+  expect(policyCalls).toBe(callsBefore);
+
+  // Another model or no model at all leaves what was settled on show and
+  // asks nothing again.
+  const { profileId } = (await w.client.getAiConfiguration({})).checks.find(
+    ({ check }) => check === 'attention',
+  )!;
+  const [connection] = (await w.client.listAiConnections({})).items;
+  const other = await w.client.createAiProfile({
+    body: {
+      name: 'Other',
+      kind: 'language',
+      model: 'other-model',
+      target: { kind: 'remote', connectionId: connection!.id },
+      settings: {},
+    },
+  });
+  for (const change of [
+    {
+      checks: [
+        {
+          check: 'attention' as const,
+          step: 'rules' as const,
+          profileId: other.id,
+        },
+      ],
+    },
+    { enabled: false },
+    {
+      enabled: true,
+      checks: [
+        { check: 'attention' as const, step: 'rules' as const, profileId },
+      ],
+    },
+  ]) {
+    await configureAi(w.client, change);
     await w.advanceWork(5_200);
     expect(await read(ids.rollout)).toEqual(first.r);
     expect(await read(ids.support)).toEqual(first.s);
-    expect(policyCalls).toBe(callsBefore);
-
-    const route = (await w.client.listAiRoutes({})).items.find(
-      ({ task }) => task === 'attention',
-    )!;
-    const blocked = await w.client.updateAiRoute({
-      params: { task: 'attention' },
-      body: { profileId: 'stronger', expectedVersion: route.version },
-    });
-    expect(blocked.status).toBe('needs-setup');
-    const fallback = await w.wait(
-      'previously settled rows switch to formal only',
-      async () => {
-        const [r, s] = await Promise.all([
-          read(ids.rollout),
-          read(ids.support),
-        ]);
-        return r.state === 'set' &&
-          r.attention === 'watch' &&
-          s.state === 'set' &&
-          s.importance === 'high'
-          ? { r, s }
-          : undefined;
-      },
-    );
-    expect(fallback.r).toMatchObject({
-      topAsk: admitted,
-      importance: 'high',
-      headline: 'Something you own',
-    });
-    expect(
-      fallback.r.why.model.every(
-        ({ state }) => state === 'waiting for AI setup',
-      ),
-    ).toBe(true);
-    expect(fallback.s.why.matches.map(({ ruleId }) => ruleId)).not.toContain(
-      'someone-else',
-    );
-    expect(await w.client.getAttentionTodo()).toEqual({ items: [] });
-    await w.advanceWork(5_200);
-    expect(
-      w.rows(
-        "SELECT id FROM jobs WHERE type IN ('attention.unstructured', 'attention.unstructured.background') AND state IN ('pending', 'running', 'blocked')",
-      ),
-    ).toEqual([]);
-    expect(policyCalls).toBe(callsBefore);
-
-    holdReplacement = true;
-    const restoredRoute = await w.client.updateAiRoute({
-      params: { task: 'attention' },
-      body: { profileId: 'fast', expectedVersion: blocked.version },
-    });
-    expect(restoredRoute.status).toBe('ready');
-    await w
-      .wait('restored route says it is checking', async () => {
-        const r = await read(ids.rollout);
-        return (
-          (r.state === 'set' &&
-            r.why.model.every(({ state }) => state === 'checking')) ||
-          undefined
-        );
-      })
-      .catch(async (error: unknown) => {
-        const r = await read(ids.rollout);
-        throw new Error(
-          JSON.stringify({
-            state: r.state,
-            model: r.state === 'pending' ? null : r.why.model,
-            route: w.rows(
-              'SELECT route_identity, route_generation, sweeping FROM attention_refresh',
-            ),
-            jobs: w.rows(
-              "SELECT type,state,attempts,blocked_reason,last_error FROM jobs WHERE type LIKE 'attention.sweep%' OR type LIKE 'attention.judge.background%'",
-            ),
-          }),
-          { cause: error },
-        );
-      });
-    await w.advanceWork(5_200);
-    await w.wait(
-      'fresh policy is held at provider',
-      () => replacements > 0 || undefined,
-    );
-    expect(await read(ids.rollout)).toMatchObject({
-      attention: 'watch',
-      topAsk: admitted,
-    });
-    expect(await read(ids.support)).toMatchObject({
-      attention: 'watch',
-      importance: 'high',
-    });
-    replacement.resolve();
-    await settled();
-    expect((await w.client.getAttentionTodo()).items).toMatchObject([
-      { itemId: ids.rollout, topAsk: admitted },
-    ]);
-  } finally {
-    replacement.resolve();
   }
+  expect(policyCalls).toBe(callsBefore);
 }, 40_000);

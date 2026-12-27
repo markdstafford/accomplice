@@ -7,6 +7,7 @@ import {
   type EndpointInput,
   type Recipe,
 } from '@accomplice/ai';
+import type { createClient } from '@accomplice/sdk';
 import type { ApplicationDatabase } from '@accomplice/store';
 
 const address: EndpointInput = {
@@ -96,4 +97,50 @@ export function chooseModel(db: ApplicationDatabase, id = 'scripted') {
   ai.connect(id);
   ai.configure({ main: id, enabled: true });
   return ai;
+}
+
+/** Connect a provider through the API, with a profile for each named model. */
+export async function connectProvider(
+  client: ReturnType<typeof createClient>,
+  models: Record<string, string>,
+  { secret, ...value }: Partial<EndpointInput> & { secret?: string } = {},
+) {
+  const credentialId = secret
+    ? (await client.createAiCredential({ body: { name: 'Fixture', secret } }))
+        .id
+    : null;
+  const endpoint = await client.createAiEndpoint({
+    body: { ...address, credentialId, ...value },
+  });
+  const connection = (await client.listAiConnections({})).items.find(
+    ({ endpointId }) => endpointId === endpoint.id,
+  )!;
+  const profiles: Record<string, string> = {};
+  for (const [name, model] of Object.entries(models))
+    profiles[name] = (
+      await client.createAiProfile({
+        body: {
+          name,
+          kind: 'language',
+          model,
+          target: { kind: 'remote', connectionId: connection.id },
+          settings: {},
+        },
+      })
+    ).id;
+  return { endpoint, connection, profiles, credentialId };
+}
+
+/** Change the main model, the checks or the switch through the API. */
+export async function configureAi(
+  client: ReturnType<typeof createClient>,
+  change: Omit<
+    Parameters<typeof client.updateAiConfiguration>[0]['body'],
+    'expectedVersion'
+  >,
+) {
+  const { version } = await client.getAiConfiguration({});
+  return client.updateAiConfiguration({
+    body: { ...change, expectedVersion: version },
+  });
 }

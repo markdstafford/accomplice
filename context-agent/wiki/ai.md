@@ -76,7 +76,9 @@
   to enqueue from current records. The new carrier inherits the slot and its
   trigger fence, not the terminal Jobs payload.
   A wait is saved under a connection and follows its step to another one. A different input
-  starts its own schedule.
+  starts its own schedule. A stop for `settings` is about the model, not the question. The model's own
+  check holds such work, so it asks again once that check passes. Every other stop needs a new model
+  or a new question.
 - A deferred destination wait never takes capacity. Model calls opt in to
   grant-started guards, with shorter pre-grant waits when the handler has less
   headroom. The reply coordinator releases the AI marker on block or defer,

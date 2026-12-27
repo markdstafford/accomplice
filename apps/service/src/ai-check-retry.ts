@@ -157,6 +157,9 @@ export class AiCheckRetries {
     if (!basis?.input) return;
     const row = this.#row(db, basis.logicalKey);
     if (!row || row.input !== basis.input) return;
+    // This stop was about the model. While that is unusable the check waits for
+    // it, so a check that gets this far has a model that works again.
+    if (row.state === 'stopped' && row.reason === 'settings') return;
     // Preserve an unanswered phase across a route move, not answered policy.
     if (
       row.basis === basis.id ||

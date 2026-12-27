@@ -178,3 +178,77 @@ test('checking the account clears how the last sign-in ended', async () => {
   expect(await s.act(id, 'recheck')).toMatchObject({ status: 200 });
   expect(s.connection(id).signIn).toBeNull();
 });
+
+test('a check that its model refused runs once the model works again', async () => {
+  const s = (service = aiService());
+  const key = await s.addKey();
+  await s.configure({ main: await s.profile(key, 'api-model'), enabled: true });
+  s.jobs.start();
+  const { api, models } = s.answers;
+  s.answers.api = () =>
+    Response.json({ error: { code: 'model_not_found' } }, { status: 404 });
+  s.ask('summary', 'refused');
+  await s.turn();
+  expect(s.sent).toHaveLength(1);
+  const stopped = () =>
+    s.retries().map(({ state, reason }) => ({ state, reason }));
+  expect(stopped()).toEqual([{ state: 'stopped', reason: 'settings' }]);
+
+  // The provider still does not have it.
+  s.answers.models = () => list('other-model');
+  await s.act(key, 'recheck');
+  await s.turn(24 * 3_600_000);
+  expect(s.sent).toHaveLength(1);
+
+  // It has it again, and its next answer is too long for this question.
+  s.answers.models = models;
+  s.answers.api = () =>
+    Response.json(
+      { error: { code: 'context_length_exceeded' } },
+      { status: 400 },
+    );
+  await s.act(key, 'recheck');
+  await s.turn(5000);
+  expect(s.sent).toHaveLength(2);
+  expect(stopped()).toEqual([{ state: 'stopped', reason: 'input-too-long' }]);
+
+  // A stop about the question itself outlives a check of the model.
+  s.answers.api = api;
+  s.answers.models = () => list('other-model');
+  await s.act(key, 'recheck');
+  s.answers.models = models;
+  await s.act(key, 'recheck');
+  await s.turn(24 * 3_600_000);
+  expect(s.sent).toHaveLength(2);
+  s.ask('summary', 'new');
+  await s.turn();
+  expect(s.published).toEqual(['new']);
+});
+
+test('a refused check waits for a model that comes back while AI is off and its provider is paused', async () => {
+  const s = (service = aiService());
+  const key = await s.addKey();
+  await s.configure({ main: await s.profile(key, 'api-model'), enabled: true });
+  s.jobs.start();
+  const { api } = s.answers;
+  const slow = Promise.withResolvers<Response>();
+  s.answers.api = (check) =>
+    check === 'slow'
+      ? slow.promise
+      : Response.json({ error: { code: 'model_not_found' } }, { status: 404 });
+  s.ask('summary', 'refused');
+  s.ask('summary', 'slow');
+  await s.turn();
+  expect(s.sent).toHaveLength(2);
+  await s.configure({ enabled: false });
+  await s.act(key, 'recheck');
+  slow.resolve(new Response('{}', { status: 503 }));
+  await s.turn();
+  s.answers.api = api;
+  await s.configure({ enabled: true });
+  await s.turn();
+  expect(s.connection(key)).toMatchObject({ reason: 'not-responding' });
+  expect(s.sent).toHaveLength(2);
+  await s.turn(60_000);
+  expect(s.published.sort()).toEqual(['refused', 'slow']);
+});

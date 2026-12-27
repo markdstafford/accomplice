@@ -41,7 +41,9 @@ Object.assign(window, {
 async function show([first, ...rest]: string[]) {
   if (!first) return;
   const button = [...document.querySelectorAll('button')].find(
-    (node) => node.textContent === first && !node.disabled,
+    // A setup step starts with its progress mark.
+    ({ textContent, disabled }) =>
+      !disabled && [textContent, textContent.slice(1)].includes(first),
   );
   button?.click();
   await new Promise((next) => setTimeout(next, 100));

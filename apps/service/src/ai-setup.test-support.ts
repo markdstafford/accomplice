@@ -3,14 +3,19 @@ import {
   connectionForEndpoint,
   languageSettingsRow,
   planEdit,
+  type AiFetch,
   type Edit,
   type EndpointInput,
   type Recipe,
 } from '@accomplice/ai';
 import type { createClient } from '@accomplice/sdk';
 import type { ApplicationDatabase } from '@accomplice/store';
+import { apiAdapter, type Adapters } from './ai-adapters.js';
+import { broker } from './ai-broker.js';
+import type { AiDispatchWriter } from './ai-jobs.js';
+import { SendPermits } from './ai-send-permits.js';
 
-const address: EndpointInput = {
+export const address: EndpointInput = {
   name: 'Scripted provider',
   protocol: 'openai-compatible',
   baseAddress: 'http://127.0.0.1:9999/v1',
@@ -144,3 +149,30 @@ export async function configureAi(
     body: { ...change, expectedVersion: version },
   });
 }
+
+/** The real sender, over a writer in this process instead of its worker. */
+export const localSender = (
+  database: ApplicationDatabase,
+  dispatch: AiDispatchWriter,
+  adapters: Adapters,
+  permits = new SendPermits(),
+) =>
+  broker(
+    {
+      aiInspect: async (request) => dispatch.inspect(request),
+      aiBegin: async (request) => dispatch.begin(request),
+      aiObserveConnection: async (seen) =>
+        database.transaction((tx) => dispatch.runtime.observed(tx, seen)),
+    },
+    adapters,
+    permits,
+  );
+export const apiSender = (
+  database: ApplicationDatabase,
+  dispatch: AiDispatchWriter,
+  fetch: AiFetch,
+  key: string | null = null,
+) =>
+  localSender(database, dispatch, {
+    api: apiAdapter({ readAi: async () => key }, fetch),
+  });

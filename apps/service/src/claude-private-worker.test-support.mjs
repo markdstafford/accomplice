@@ -2,7 +2,7 @@ import process from 'node:process';
 import { serveClaudeWorker } from '../dist/claude-inspect.js';
 
 const [, , mode, json] = process.argv;
-const observation = JSON.parse(json);
+const account = JSON.parse(json);
 const bare = { kind: 'identity-or-billing', handedOff: true };
 const initDiagnostic = {
   reasonCode: 'invalid-init',
@@ -11,9 +11,8 @@ const initDiagnostic = {
   observedStreamStarts: 0,
   initCheckCodes: ['model'],
 };
-const prepare = async () => ({
-  observation,
-  model: observation.models[0],
+const seat = {
+  account,
   close() {},
   async submit() {
     if (mode === 'lost') {
@@ -55,17 +54,17 @@ const prepare = async () => ({
       },
     };
   },
-});
+};
 
 if (mode === 'forged-init') {
   // Bypass worker projection to exercise the common parent boundary.
   process.on('message', ({ action }) => {
     if (action === 'prepare')
-      process.send({ observation, model: observation.models[0] });
+      process.send({ kind: 'matching', value: account });
     if (action === 'submit')
       process.send({
         ...bare,
         diagnostic: { ...initDiagnostic, initCheckCodes: undefined },
       });
   });
-} else serveClaudeWorker(prepare);
+} else serveClaudeWorker(async () => ({ kind: 'matching', value: seat }));

@@ -64,7 +64,6 @@ const pluginStatus = z.object({
   commands: emptyList,
   mcpServers: emptyList,
   error_count: z.literal(0),
-  held: z.literal(false).optional(),
 });
 const skillStatus = z.object({ skills: emptyList });
 
@@ -561,7 +560,9 @@ export async function checkedClaudeSession(
     const status = await wait(() => boundary.account(launch), stop);
     if (z.object({ loggedIn: z.literal(false) }).safeParse(status).success)
       return incompatible('sign-in-required');
-    const cli = cliAccount.parse(status);
+    const signedIn = cliAccount.safeParse(status);
+    if (!signedIn.success) return incompatible('account-unverified');
+    const cli = signedIn.data;
     const sdk = await wait(() => boundary.sdk(), stop);
     if (sdk.version !== claudeRuntime.sdk)
       return incompatible('version-unsupported');
@@ -636,16 +637,20 @@ export async function checkedClaudeSession(
       },
     });
     session = checked;
-    const account = sdkAccount.parse(
+    const reported = sdkAccount.safeParse(
       await wait(() => checked.accountInfo(), stop),
     );
-    if (account.email !== cli.email || account.organization !== cli.orgName)
+    if (
+      !reported.success ||
+      reported.data.email !== cli.email ||
+      reported.data.organization !== cli.orgName
+    )
       return incompatible('account-unverified');
-    const found: SessionAccount = {
+    const found = {
       identity: createHash('sha256')
-        .update(JSON.stringify([account.email, cli.orgId]))
+        .update(JSON.stringify([cli.email, cli.orgId]))
         .digest('hex'),
-      label: (account.email + ' · ' + cli.orgName).slice(0, 256),
+      label: (cli.email + ' · ' + cli.orgName).slice(0, 256),
       // Aliases such as `default` can name a model that is also listed itself.
       models: [
         ...new Set(
@@ -654,27 +659,31 @@ export async function checkedClaudeSession(
             .map((m) => m.resolvedModel ?? m.value),
         ),
       ],
-    };
+    } satisfies SessionAccount;
     if (expected && expected.identity !== found.identity)
       return incompatible('account-changed');
     if (expected && !found.models.includes(expected.model))
       return { kind: 'model-unavailable', value: found };
-    if ((await wait(() => checked.mcpServerStatus(), stop)).length || !spawned)
-      return unavailable;
+    if (!spawned) return unavailable;
     // Verify the actual session before releasing any input. A held reload
     // describes stale state. Neither a missing control nor an error is proof.
-    emptyList.parse(await wait(() => checked.supportedCommands(), stop));
-    pluginStatus.parse(
-      await wait(
-        () =>
-          checked.reloadPlugins({
-            holdOnCacheImpact: true,
-            refuseIfBusy: true,
-          }),
-        stop,
-      ),
+    const plugins = await wait(
+      () =>
+        checked.reloadPlugins({ holdOnCacheImpact: true, refuseIfBusy: true }),
+      stop,
     );
-    skillStatus.parse(await wait(() => checked.reloadSkills(), stop));
+    if (z.object({ held: z.literal(true) }).safeParse(plugins).success)
+      return unavailable;
+    if (
+      !pluginStatus.safeParse(plugins).success ||
+      !emptyList.safeParse(await wait(() => checked.mcpServerStatus(), stop))
+        .success ||
+      !emptyList.safeParse(await wait(() => checked.supportedCommands(), stop))
+        .success ||
+      !skillStatus.safeParse(await wait(() => checked.reloadSkills(), stop))
+        .success
+    )
+      return incompatible('isolation-unverified');
     // The model listing is not the selection. Require an exact, acknowledged
     // set_model on this context, before permitting the first user turn.
     if (expected) await wait(() => checked.setModel(expected.model), stop);

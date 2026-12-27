@@ -1,6 +1,8 @@
 import { ApplicationDatabase } from '@accomplice/store';
 import { resolveCheck } from '@accomplice/ai';
 import { expect, test, vi } from 'vitest';
+import { apiAdapter } from './ai-adapters.js';
+import { SendPermits } from './ai-send-permits.js';
 import { broker, type DispatchDatabase } from './ai-broker.js';
 import { StorageUnavailable } from './database-client.js';
 import { chooseModel } from './ai-setup.test-support.js';
@@ -20,7 +22,7 @@ test('temporary credential failure reports scoped readiness before dispatch or u
       value: {
         revision: selected.revision,
         endpoint,
-        binding: 1,
+        connection: { id: 'fixture', kind: 'api', binding: 1, generation: 1 },
         credential: {
           id: 'fixture-key',
           version: 1,
@@ -38,7 +40,11 @@ test('temporary credential failure reports scoped readiness before dispatch or u
       .mockResolvedValueOnce('synthetic-key-not-for-a-provider');
     const fetch = vi.fn();
     const unavailable = vi.fn(async () => {});
-    const call = broker({ aiInspect, aiBegin }, { readAi }, fetch, unavailable);
+    const call = broker(
+      { aiInspect, aiBegin, aiObserveConnection: vi.fn() },
+      { api: apiAdapter({ readAi }, fetch, unavailable) },
+      new SendPermits(),
+    );
     const request = {
       id: 'fixture-call',
       task: 'attention',
@@ -69,8 +75,7 @@ test('temporary credential failure reports scoped readiness before dispatch or u
         observed: {
           keyPresent: true,
           binding: 1,
-          endpointVersion: 1,
-          credentialVersion: 1,
+          generation: 1,
         },
       }),
     );

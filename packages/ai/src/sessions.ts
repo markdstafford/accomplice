@@ -8,6 +8,7 @@ import {
   connectionModels,
   connectionsInUse,
   saveCatalog,
+  saveUnlisted,
   type Connection,
 } from './connections.js';
 import { aiConnections, aiSubscriptionCalls } from './schema/connections.js';
@@ -46,7 +47,8 @@ export type SessionAccount = {
   /** Compared privately. Never shown. */
   identity: string;
   label: string;
-  models: string[];
+  /** Null when the provider cannot list its models. */
+  models: string[] | null;
 };
 export type SessionObservation =
   | { kind: 'matching'; value: SessionAccount }
@@ -194,10 +196,12 @@ function connect(
 /** Keep the saved list as it is while the account offers the same models. */
 function saveModels(
   db: AiWriter,
-  { id, activeBinding, catalogCheckedAtMs }: Connection,
-  models: readonly string[],
+  connection: Connection,
+  models: readonly string[] | null,
   now: number,
 ) {
+  if (!models) return saveUnlisted(db, connection, now);
+  const { id, activeBinding, catalogCheckedAtMs } = connection;
   const saved = connectionModels(db, id).map(({ modelId }) => modelId);
   if (
     catalogCheckedAtMs !== null &&

@@ -2,8 +2,7 @@ import { Jobs } from '@accomplice/jobs';
 import { ApplicationDatabase } from '@accomplice/store';
 import { expect, test, vi } from 'vitest';
 import { sql } from 'drizzle-orm';
-import { broker } from './ai-broker.js';
-import { chooseModel } from './ai-setup.test-support.js';
+import { apiSender, chooseModel } from './ai-setup.test-support.js';
 import { unblockCheck } from './ai-writer.js';
 import { generatedReferenceFixture } from './sources/generated-references.test-support.js';
 import { AiDispatchWriter, AiJobs, type CallRequest } from './ai-jobs.js';
@@ -47,8 +46,7 @@ test('final AI admission parks a claimed job if the source closes after inspecti
           request,
           observed: {
             binding: 1,
-            endpointVersion: 1,
-            credentialVersion: 1,
+            generation: 1,
             keyPresent: true,
           },
         });
@@ -56,6 +54,7 @@ test('final AI admission parks a claimed job if the source closes after inspecti
           throw new Error('Expected blocked admission');
         return result;
       },
+      () => {},
     );
     expect(response).toEqual({ status: 'blocked', reason });
     expect(dispatchBlock).toHaveBeenCalledOnce();
@@ -92,35 +91,28 @@ test.each([
       const ai = new AiJobs(
         db,
         jobs,
-        broker(
-          {
-            aiInspect: async (request) => dispatch.inspect(request),
-            aiBegin: async (request) => dispatch.begin(request),
-          },
-          { readAi: async () => null },
-          async (_url, init) => {
-            attempts.push({
-              payload: JSON.parse(String(init?.body)),
-              summary: f.read(address),
-              fts: f.fts(address),
-            });
-            return Response.json({
-              choices: [
-                {
-                  finish_reason: 'stop',
-                  message: {
-                    content: JSON.stringify({
-                      summary:
-                        attempts.length === 1
-                          ? invalid.replace('TARGET', f.destination)
-                          : 'Repaired [chosen label](ac-ref:r1)',
-                    }),
-                  },
+        apiSender(db, dispatch, async (_url, init) => {
+          attempts.push({
+            payload: JSON.parse(String(init?.body)),
+            summary: f.read(address),
+            fts: f.fts(address),
+          });
+          return Response.json({
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  content: JSON.stringify({
+                    summary:
+                      attempts.length === 1
+                        ? invalid.replace('TARGET', f.destination)
+                        : 'Repaired [chosen label](ac-ref:r1)',
+                  }),
                 },
-              ],
-            });
-          },
-        ),
+              },
+            ],
+          });
+        }),
         dispatch,
       );
       return async (job, task, prompt, schema, guards, payload) => {

@@ -7,22 +7,20 @@ import { join } from 'node:path';
 import { finished } from 'node:stream/promises';
 import { expect, test, vi } from 'vitest';
 import {
-  claudeCandidate,
-  claudeRuntime,
-  teamOutputLimit,
-  subscriptionRecipes,
-  type Binding,
-  type LanguageTask,
+  checkSteps,
+  claudeKind,
   type Recipe,
-  type RuntimeCheck,
+  type SessionAccount,
 } from '@accomplice/ai';
-import type { DispatchIdentity, Inference } from './ai-jobs.js';
+import { claudeAdapter } from './ai-adapters.js';
+import { broker } from './ai-broker.js';
+import { SendPermits } from './ai-send-permits.js';
 import {
-  ClaudeHandoff,
   installedClaude,
   type ClaudeCompletion,
   type ClaudeInput,
   type ClaudeRuntime,
+  type ClaudeSession,
 } from './claude-runtime.js';
 import {
   claudeDiagnosticAppender,
@@ -37,65 +35,37 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...cp, fork: vi.fn(cp.fork) };
 });
 
-const binding: Binding = {
-  ...claudeRuntime,
-  revision: 2,
-  label: 'Fixture Team',
-  plan: 'team',
+const model = 'claude-haiku-5-5';
+const account: SessionAccount = {
+  label: 'Fixture account',
   identity: 'fixture',
-  model: claudeCandidate,
+  models: [model],
 };
-const contracts = (
-  Object.entries(subscriptionRecipes) as [LanguageTask, readonly Recipe[]][]
-).flatMap(([task, recipes]) =>
-  recipes.map((recipe) => ({
-    task,
-    recipe,
-    limit: teamOutputLimit(task, recipe),
-  })),
-);
+const recipes = Object.keys(checkSteps) as Recipe[];
+/** One call through the real sender, over a scripted database and session. */
 function fixture(
-  task: LanguageTask,
   recipe: Recipe,
   answer: ClaudeCompletion = { kind: 'complete', text: '{}' },
 ) {
-  const observation: RuntimeCheck = {
-    ...claudeRuntime,
-    label: binding.label,
-    identity: binding.identity,
-    models: [binding.model],
-    isolation: true,
-    sameContext: true,
-    recipes: { [recipe]: { context: 32_768, completion: 16_384 } },
-  };
   const submit = vi.fn<(input: ClaudeInput) => Promise<ClaudeCompletion>>(
     async () => answer,
   );
-  const countInput = vi.fn<(input: ClaudeInput) => Promise<number>>(
-    async () => 120,
-  );
   const close = vi.fn();
-  const seat = { model: binding.model, observation, submit, countInput, close };
   const runtime = {
-    inspect: vi.fn(async () => observation),
-    prepare: vi.fn(async () => seat),
+    inspect: vi.fn<ClaudeRuntime['inspect']>(),
+    prepare: vi.fn<ClaudeRuntime['prepare']>(
+      async (): Promise<ClaudeSession> => ({
+        kind: 'matching',
+        value: { account, submit, close },
+      }),
+    ),
   };
-  const database = {
-    aiInspect: vi.fn(),
-    aiBegin: vi.fn(async () => ({
-      status: 'dispatch' as const,
-    })),
-  };
-  const request: DispatchIdentity = {
-    task,
-    recipe,
-    id: 'call',
-    revisionId: 'fixture:0',
-    basis: { id: 'basis', input: 'recipe-input', logicalKey: 'logical-key' },
-    job: { id: 1, key: 'example', attemptId: 'attempt', lastTriggerSeq: 2 },
-  };
-  const inference: Extract<Inference, { kind: 'language' }> = {
-    kind: 'language',
+  const aiBegin = vi
+    .fn<Parameters<typeof broker>[0]['aiBegin']>()
+    .mockResolvedValue({ status: 'dispatch' });
+  const aiObserveConnection = vi.fn(async () => {});
+  const inference = {
+    kind: 'language' as const,
     prompt: 'invented input',
     jsonSchema: { type: 'object', additionalProperties: false },
   };
@@ -104,142 +74,185 @@ function fixture(
     {
       otherRuntime,
       append,
-      signal = new AbortController().signal,
     }: {
       otherRuntime?: ClaudeRuntime;
       append?: AppendClaudeRejection;
-      signal?: AbortSignal;
     } = {},
   ) =>
-    new ClaudeHandoff(append).call(
-      database,
-      otherRuntime ?? runtime,
-      request,
-      inference,
-      { binding, recipe, generation: 4, check: observation },
-      { settings },
-      signal,
+    broker(
+      {
+        aiInspect: async () => ({
+          status: 'inspect',
+          value: {
+            revision: {
+              id: 'fixture:0',
+              profileId: 'fixture',
+              revisionNumber: 1,
+              name: 'Fixture',
+              createdAtMs: 0,
+              model,
+              settings,
+              target: { kind: 'remote', connectionId: 'one' },
+              endpointId: null,
+              dimension: null,
+              localTarget: null,
+            },
+            nativeSchema: null,
+            connection: {
+              id: 'one',
+              kind: claudeKind,
+              binding: 2,
+              generation: 4,
+              login: 'usual',
+              identity: account.identity,
+            },
+          },
+        }),
+        aiBegin,
+        aiObserveConnection,
+      },
+      { [claudeKind]: claudeAdapter(otherRuntime ?? runtime, append) },
+      new SendPermits(),
+    )(
+      {
+        id: 'call',
+        task: checkSteps[recipe].task,
+        recipe,
+        revisionId: 'fixture:0',
+        job: { id: 1, key: 'example', attemptId: 'attempt', lastTriggerSeq: 2 },
+        inference,
+      },
+      new AbortController().signal,
     );
-  return { call, seat, database, runtime, inference };
+  return {
+    call,
+    submit,
+    close,
+    aiBegin,
+    aiObserveConnection,
+    runtime,
+    inference,
+  };
 }
 
-test.each(contracts)(
-  'subscription control checks preserve $recipe and $limit completion tokens',
-  async ({ task, recipe, limit }) => {
-    const f = fixture(task, recipe);
-    if (recipe !== 'grouping-pair' && recipe !== 'grouping-split')
-      f.inference.outputLimit = limit;
+test.each(recipes)(
+  '%s keeps its answer allowance and schema',
+  async (recipe) => {
+    const f = fixture(recipe);
+    const limit = checkSteps[recipe].output;
     expect(await f.call()).toMatchObject({
       status: 'response',
       diagnostics: { effectiveOutputLimit: limit },
     });
-    const input = f.seat.submit.mock.calls[0]?.[0];
-    expect(input).toEqual({
+    expect(f.submit.mock.calls[0]?.[0]).toEqual({
       prompt: expect.stringContaining(JSON.stringify(f.inference.jsonSchema)),
       completionLimit: limit,
-      recipe,
     });
-    expect(f.seat.countInput).toHaveBeenCalledWith(input);
-    expect(f.database.aiBegin).toHaveBeenCalledOnce();
+    expect(f.runtime.prepare).toHaveBeenCalledExactlyOnceWith(
+      'usual',
+      { identity: account.identity, model, limit },
+      expect.any(AbortSignal),
+    );
+    expect(f.aiBegin).toHaveBeenCalledOnce();
     expect(f.runtime.inspect).not.toHaveBeenCalled();
-    expect(f.seat.close).toHaveBeenCalledOnce();
+    expect(f.close).toHaveBeenCalled();
   },
 );
 
-test('an incompatible ceiling or rendered size stops before reservation without trimming', async () => {
-  const f = fixture('attention', 'unstructured-rules');
-  expect(await f.call({ maxOutputTokens: 4096 })).toMatchObject({
-    status: 'blocked',
+test('a smaller ceiling narrows the answer and an oversize request is measured whole', async () => {
+  const f = fixture('unstructured-rules');
+  expect(await f.call({ maxOutputTokens: 1024 })).toMatchObject({
+    diagnostics: { effectiveOutputLimit: 1024 },
   });
-  expect(f.runtime.prepare).not.toHaveBeenCalled();
-  f.seat.countInput.mockResolvedValueOnce(28_000);
-  expect(await f.call()).toMatchObject({
-    status: 'failure',
-    subscriptionFailure: 'input-too-long',
+  expect(f.aiBegin.mock.lastCall![0].observed).toEqual({
+    binding: 2,
+    generation: 4,
+    keyPresent: true,
   });
-  expect(f.database.aiBegin).not.toHaveBeenCalled();
-  expect(f.seat.submit).not.toHaveBeenCalled();
+  const stop = { status: 'blocked', reason: 'too long' } as const;
+  f.aiBegin.mockResolvedValueOnce(stop);
+  f.inference.prompt = 'x'.repeat(64 * 1024);
+  expect(await f.call()).toEqual(stop);
+  expect(f.aiBegin.mock.lastCall![0].observed).toMatchObject({
+    tooLarge: true,
+  });
+  expect(f.submit).toHaveBeenCalledOnce();
+  expect(f.close).toHaveBeenCalledTimes(2);
 });
 
 test('a different seat and a stale admission both send nothing', async () => {
-  const f = fixture('conversation-summary', 'summary');
+  const f = fixture('summary');
   f.runtime.prepare.mockResolvedValueOnce({
-    ...f.seat,
-    observation: { ...f.seat.observation, identity: 'other-seat' },
+    kind: 'matching',
+    value: {
+      account: { ...account, identity: 'other-seat' },
+      submit: f.submit,
+      close: f.close,
+    },
   });
-  expect(await f.call()).toMatchObject({
-    status: 'failure',
-    subscriptionFailure: 'identity-or-billing',
+  expect(await f.call()).toEqual({ status: 'recheck' });
+  expect(f.aiObserveConnection).toHaveBeenCalledExactlyOnceWith({
+    id: 'one',
+    generation: 4,
+    value: { kind: 'incompatible', reason: 'account-changed' },
   });
-  expect(f.database.aiBegin).not.toHaveBeenCalled();
-  const gate = {
-    ...f.database,
-    aiBegin: vi.fn(async () => ({ status: 'recheck' as const })),
-  };
-  const replaced = new ClaudeHandoff();
-  expect(
-    await replaced.call(
-      gate,
-      f.runtime,
-      {
-        id: 'call',
-        task: 'conversation-summary',
-        revisionId: 'fixture:0',
-        job: { id: 1, key: 'example', attemptId: 'attempt', lastTriggerSeq: 2 },
-      },
-      f.inference,
-      {
-        binding,
-        recipe: 'summary',
-        generation: 4,
-        check: f.seat.observation,
-      },
-      { settings: {} },
-      new AbortController().signal,
-    ),
-  ).toEqual({ status: 'recheck' });
-  expect(f.seat.submit).not.toHaveBeenCalled();
+  expect(f.aiBegin).not.toHaveBeenCalled();
+  f.aiBegin.mockResolvedValueOnce({ status: 'recheck' });
+  expect(await f.call()).toEqual({ status: 'recheck' });
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
+test('a missing model reports the account it was missing from', async () => {
+  const f = fixture('summary');
+  const value = { ...account, models: ['claude-sonnet-5-6'] };
+  f.runtime.prepare.mockResolvedValueOnce({ kind: 'model-unavailable', value });
+  expect(await f.call()).toEqual({ status: 'recheck' });
+  expect(f.aiObserveConnection).toHaveBeenCalledExactlyOnceWith({
+    id: 'one',
+    generation: 4,
+    value: { kind: 'matching', value },
+  });
+  expect(f.aiBegin).not.toHaveBeenCalled();
 });
 
 test.each([
-  'refused',
-  'truncated',
-  'quota',
-  'ambiguous',
-  'identity-or-billing',
+  ['refused', { invalidOutputReason: 'refusal' }, 'confirmed'],
+  ['truncated', { invalidOutputReason: 'truncated' }, 'confirmed'],
+  ['quota', { failureClass: 'quota' }, 'confirmed'],
+  ['ambiguous', { failureClass: 'network' }, 'indeterminate'],
+  ['identity-or-billing', { failureClass: 'network' }, 'indeterminate'],
 ] as const)(
   'preserves %s evidence without synthetic usage or fallback',
-  async (kind) => {
-    const f = fixture('conversation-summary', 'summary', { kind });
+  async (kind, diagnostics, handoff) => {
+    const f = fixture('summary', { kind });
     const result = await f.call();
-    if (kind === 'refused' || kind === 'truncated')
-      expect(result).toMatchObject({
-        status: 'response',
-        body: null,
-        tokens: { input: null, output: null },
-        diagnostics: {
-          invalidOutputReason: kind === 'refused' ? 'refusal' : 'truncated',
-        },
-      });
-    else
-      expect(result).toMatchObject({
-        status: 'failure',
-        subscriptionFailure: kind,
-      });
-    expect(f.seat.submit).toHaveBeenCalledOnce();
+    const answered = kind === 'refused' || kind === 'truncated';
+    expect(result).toMatchObject({
+      status: answered ? 'response' : 'failure',
+      diagnostics,
+      delivery: { handoff },
+      ...(answered && { body: null, tokens: { input: null, output: null } }),
+    });
+    expect('review' in result).toBe(kind === 'identity-or-billing');
+    expect(f.submit).toHaveBeenCalledOnce();
   },
 );
+
+test('a session that is gone before the prompt leaves reports nothing sent', async () => {
+  const f = fixture('summary', { kind: 'pre-send' });
+  expect(await f.call()).toEqual({ status: 'withdrawn', unavailable: true });
+});
 
 test.each([
   [80_000, 'response'],
   [91_000, 'failure'],
 ] as const)(
-  'Team answer at %s ms respects the absolute cutoff',
+  'a Claude answer at %s ms respects the absolute cutoff',
   async (delivery, status) => {
     vi.useFakeTimers();
     try {
-      const f = fixture('conversation-summary', 'summary');
-      f.seat.submit.mockImplementationOnce(
+      const f = fixture('summary');
+      f.submit.mockImplementationOnce(
         async () =>
           new Promise((resolve) => {
             setTimeout(
@@ -251,23 +264,12 @@ test.each([
       const answer = f.call();
       await vi.advanceTimersByTimeAsync(delivery);
       expect(await answer).toMatchObject({ status });
-      expect(f.seat.submit).toHaveBeenCalledOnce();
+      expect(f.submit).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }
   },
 );
-
-test('listing the exact model does not qualify an execution context set to an alias', async () => {
-  const f = fixture('conversation-summary', 'summary');
-  f.runtime.prepare.mockResolvedValueOnce({ ...f.seat, model: 'haiku' });
-  expect(await f.call()).toMatchObject({
-    status: 'failure',
-    subscriptionFailure: 'identity-or-billing',
-  });
-  expect(f.database.aiBegin).not.toHaveBeenCalled();
-  expect(f.seat.submit).not.toHaveBeenCalled();
-});
 
 const diagnostic = {
   reasonCode: 'assistant-error',
@@ -292,9 +294,9 @@ const rejection = {
 } as const;
 const outcome = {
   status: 'failure',
-  subscriptionFailure: 'identity-or-billing',
-  subscriptionGeneration: 4,
-  teamHandoff: 'confirmed',
+  review: true,
+  delivery: { handoff: 'confirmed' },
+  diagnostics: expect.objectContaining({ failureClass: 'network' }),
   finishedAtMs: expect.any(Number),
 };
 const nextImmediate = () => new Promise<void>((done) => setImmediate(done));
@@ -368,7 +370,7 @@ test.each<[string, unknown]>([
     },
   ],
 ])('drops %s metadata without changing the outcome', async (_, metadata) => {
-  const f = fixture('conversation-summary', 'summary', {
+  const f = fixture('summary', {
     ...rejection,
     diagnostic: metadata,
   } as ClaudeCompletion);
@@ -392,7 +394,7 @@ test('the parent copies a canonical init list before scheduling the append', asy
   const list = ['session-id', 'model', 'duplicate-init'] as const;
   const metadata = { ...initDiagnostic, initCheckCodes: list };
   const append = vi.fn();
-  const f = fixture('conversation-summary', 'summary', {
+  const f = fixture('summary', {
     ...rejection,
     diagnostic: metadata,
   });
@@ -414,13 +416,13 @@ test('an unknown marker requires explicit null, and null survives serialization'
         handoffObserved,
         observedStreamStarts: null,
       };
-      const f = fixture('conversation-summary', 'summary', {
+      const f = fixture('summary', {
         kind: rejection.kind,
         diagnostic: record,
       });
       expect(await f.call({}, { append })).toEqual({
         ...outcome,
-        teamHandoff: 'indeterminate',
+        delivery: { handoff: 'indeterminate' },
       });
       await nextImmediate();
       if (handoffObserved === true) expect(append).not.toHaveBeenCalled();
@@ -450,7 +452,7 @@ test.each(['throw', 'reject', 'pending', 'absent'] as const)(
       if (mode === 'reject') return Promise.reject(error);
       return new Promise<void>(() => {});
     });
-    const f = fixture('conversation-summary', 'summary', rejection);
+    const f = fixture('summary', rejection);
     expect(await f.call({}, mode === 'absent' ? {} : { append })).toEqual(
       outcome,
     );
@@ -467,7 +469,7 @@ test('the queued append looks up the live descriptor instead of retaining it', a
   let liveFd: number | undefined = fd;
   try {
     const append = claudeDiagnosticAppender(() => liveFd);
-    const f = fixture('conversation-summary', 'summary', rejection);
+    const f = fixture('summary', rejection);
     expect(await f.call({}, { append })).toEqual(outcome);
     liveFd = undefined;
     await nextImmediate();
@@ -522,10 +524,10 @@ test('an injected reply arriving after the answer cutoff cannot emit a diagnosti
   vi.useFakeTimers();
   try {
     const append = vi.fn();
-    const f = fixture('conversation-summary', 'summary');
+    const f = fixture('summary');
     const entered = Promise.withResolvers<void>();
     const reply = Promise.withResolvers<ClaudeCompletion>();
-    f.seat.submit.mockImplementationOnce(() => {
+    f.submit.mockImplementationOnce(() => {
       entered.resolve();
       return reply.promise;
     });
@@ -533,7 +535,7 @@ test('an injected reply arriving after the answer cutoff cannot emit a diagnosti
     await entered.promise;
     await vi.advanceTimersByTimeAsync(CLAUDE_TEAM_ANSWER_TIMEOUT_MS);
     reply.resolve(rejection);
-    expect(await result).toEqual(outcome);
+    expect(await result).toMatchObject({ status: 'failure', review: true });
     await vi.runAllTimersAsync();
     expect(append).not.toHaveBeenCalled();
   } finally {
@@ -566,11 +568,11 @@ test.each([
     let stdout = '',
       stderr = '';
     const replies: unknown[] = [];
-    const f = fixture('conversation-summary', 'summary');
+    const f = fixture('summary');
     vi.mocked(fork).mockImplementation((_, __, options) => {
       const child = actual.fork(
         new URL('./claude-private-worker.test-support.mjs', import.meta.url),
-        [mode, JSON.stringify(f.seat.observation)],
+        [mode, JSON.stringify(account)],
         { ...options, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
       );
       child.on('message', (reply) => replies.push(reply));
@@ -590,7 +592,9 @@ test.each([
     try {
       const otherRuntime = installedClaude(directory, directory);
       const append = vi.fn(claudeDiagnosticAppender(() => fd));
-      expect(await otherRuntime.inspect()).toEqual(f.seat.observation);
+      expect(
+        await otherRuntime.inspect('usual', new AbortController().signal),
+      ).toEqual({ kind: 'matching', value: account });
       expect(append).not.toHaveBeenCalled();
       const result = await f.call({}, { otherRuntime, append });
       expect(await Promise.all(exits)).toEqual([
@@ -619,9 +623,14 @@ test.each([
       } else {
         if (mode === 'lost' || mode === 'quota')
           expect(result).toEqual({
-            ...outcome,
-            subscriptionFailure: mode === 'lost' ? 'ambiguous' : 'quota',
-            teamHandoff: mode === 'lost' ? 'indeterminate' : 'confirmed',
+            status: 'failure',
+            finishedAtMs: expect.any(Number),
+            diagnostics: expect.objectContaining({
+              failureClass: mode === 'lost' ? 'network' : 'quota',
+            }),
+            delivery: {
+              handoff: mode === 'lost' ? 'indeterminate' : 'confirmed',
+            },
           });
         else {
           expect(replies.at(-1)).toEqual({

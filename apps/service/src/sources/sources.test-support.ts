@@ -74,6 +74,12 @@ const { AiHttp } = (await import(
 const { broker } = (await import(
   /* @vite-ignore */ dist('ai-broker.js')
 )) as typeof import('../ai-broker.js');
+const { apiAdapter } = (await import(
+  /* @vite-ignore */ dist('ai-adapters.js')
+)) as typeof import('../ai-adapters.js');
+const { SendPermits } = (await import(
+  /* @vite-ignore */ dist('ai-send-permits.js')
+)) as typeof import('../ai-send-permits.js');
 const { TopicsHttp } = (await import(
   /* @vite-ignore */ dist('topics-http.js')
 )) as typeof import('../topics-http.js');
@@ -332,7 +338,9 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       () => events.push('cleanup-failed'),
     );
     const provider = groupingFetch ?? generatedProvider;
-    if (provider) database.attachBroker(broker(database, secrets, provider));
+    const permits = new SendPermits();
+    const adapters = { api: apiAdapter(secrets, provider) };
+    if (provider) database.attachBroker(broker(database, adapters, permits));
     const wire = fakeSocketMode();
     const coordinator = live
       ? new SlackLiveCoordinator(
@@ -394,7 +402,16 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       );
     const app = buildApp({
       ...(generatedProvider && reader
-        ? { ai: new AiHttp(database, secrets, reader, generatedProvider) }
+        ? {
+            ai: new AiHttp(
+              database,
+              secrets,
+              reader,
+              adapters,
+              permits,
+              generatedProvider,
+            ),
+          }
         : {}),
       ...(reader && permit
         ? {

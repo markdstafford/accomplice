@@ -36,9 +36,8 @@ import {
 } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
-import { broker } from '../ai-broker.js';
 import { AiDispatchWriter, AiJobs } from '../ai-jobs.js';
-import { chooseModel } from '../ai-setup.test-support.js';
+import { apiSender, chooseModel } from '../ai-setup.test-support.js';
 import { unblockCheck } from '../ai-writer.js';
 
 type Mode = 'gap' | 'endpoint';
@@ -299,48 +298,39 @@ test.for(['gap', 'endpoint'] as const)(
       const ai = new AiJobs(
         db,
         jobs,
-        broker(
-          {
-            aiInspect: async (request) => dispatch.inspect(request),
-            aiBegin: async (request) => dispatch.begin(request),
-          },
-          { readAi: async () => null },
-          async (_url, init) => {
-            const { messages } = JSON.parse(String(init?.body)) as {
-              messages: { role: string; content: string }[];
-            };
-            const prompt = messages.find(
-              ({ role }) => role === 'user',
-            )!.content;
-            const evidence = prompt.startsWith('Evaluate the latest evidence');
-            if (evidence) evidenceCalls++;
-            else calls++;
-            if (quota) return Response.json({ error: {} }, { status: 402 });
-            const output = evidence
-              ? {
-                  verdict: 'unsettled',
-                  witnesses: [],
-                  reason: 'No confirmation',
-                }
-              : prompt.startsWith('Conversation task conversation-summary')
-                ? { summary: 'Fixture summary' }
-                : {
-                    title: 'Fixture',
-                    state: 'Open',
-                    outcome: null,
-                    mover: [],
-                    progress: null,
-                  };
-            return Response.json({
-              choices: [
-                {
-                  finish_reason: 'stop',
-                  message: { content: JSON.stringify(output) },
-                },
-              ],
-            });
-          },
-        ),
+        apiSender(db, dispatch, async (_url, init) => {
+          const { messages } = JSON.parse(String(init?.body)) as {
+            messages: { role: string; content: string }[];
+          };
+          const prompt = messages.find(({ role }) => role === 'user')!.content;
+          const evidence = prompt.startsWith('Evaluate the latest evidence');
+          if (evidence) evidenceCalls++;
+          else calls++;
+          if (quota) return Response.json({ error: {} }, { status: 402 });
+          const output = evidence
+            ? {
+                verdict: 'unsettled',
+                witnesses: [],
+                reason: 'No confirmation',
+              }
+            : prompt.startsWith('Conversation task conversation-summary')
+              ? { summary: 'Fixture summary' }
+              : {
+                  title: 'Fixture',
+                  state: 'Open',
+                  outcome: null,
+                  mover: [],
+                  progress: null,
+                };
+          return Response.json({
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: { content: JSON.stringify(output) },
+              },
+            ],
+          });
+        }),
         dispatch,
       );
       const config = new ConfigurationStore(db, registry);

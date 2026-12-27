@@ -151,13 +151,12 @@ test('a failed AI settlement recovers without restarting Jobs', async () => {
       if (inspected.status === 'dispatch')
         throw new Error('Expected credential inspection');
       if (inspected.status !== 'inspect') return inspected;
-      const { endpoint, binding } = inspected.value;
+      const { connection } = inspected.value;
       const begun = dispatch.begin({
         request,
         observed: {
-          binding,
-          endpointVersion: endpoint.version,
-          credentialVersion: null,
+          binding: connection.binding,
+          generation: connection.generation,
           keyPresent: true,
         },
       });
@@ -172,6 +171,7 @@ test('a failed AI settlement recovers without restarting Jobs', async () => {
         status: 'response',
         body: '{"ok":true}',
         finishedAtMs: Date.now(),
+        delivery: { handoff: 'confirmed' },
         tokens: { input: 1, output: 1, cacheWrite: null, cacheRead: null },
       };
     };
@@ -291,9 +291,8 @@ test('turning AI off after a call is inspected stops it before it is sent', asyn
         const begun = dispatch.begin({
           request,
           observed: {
-            binding: inspected.value.binding,
-            endpointVersion: inspected.value.endpoint.version,
-            credentialVersion: null,
+            binding: inspected.value.connection.binding,
+            generation: inspected.value.connection.generation,
             keyPresent: true,
           },
         });
@@ -301,6 +300,7 @@ test('turning AI off after a call is inspected stops it before it is sent', asyn
           throw new Error('Expected the call to stop');
         return begun;
       },
+      () => {},
     );
     expect(result).toEqual({
       status: 'blocked',

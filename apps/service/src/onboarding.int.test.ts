@@ -35,7 +35,9 @@ import {
 import { configureAi, connectProvider } from './ai-setup.test-support.js';
 import { waitFor } from './wait-for.test-support.js';
 import { AiHttp } from './ai-http.js';
+import { apiAdapter } from './ai-adapters.js';
 import { broker } from './ai-broker.js';
+import { SendPermits } from './ai-send-permits.js';
 import { modelNames, profileModel } from './profile-model.test-support.js';
 import { readSettings } from './settings.js';
 
@@ -105,8 +107,12 @@ function installation() {
         () => {},
       );
       const settings = readSettings({});
-      const ai = withAi && new AiHttp(worker, secrets, reader, profileModel);
-      if (ai) worker.attachBroker(broker(worker, secrets, profileModel));
+      const permits = new SendPermits();
+      const adapters = { api: apiAdapter(secrets, profileModel) };
+      const ai =
+        withAi &&
+        new AiHttp(worker, secrets, reader, adapters, permits, profileModel);
+      if (ai) worker.attachBroker(broker(worker, adapters, permits));
       type ProfileRead =
         'getProfile' | 'getProfileSuggestions' | 'listParticipants';
       let boundary:

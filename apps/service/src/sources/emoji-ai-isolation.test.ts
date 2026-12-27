@@ -9,8 +9,7 @@ import {
 } from '@accomplice/source-slack';
 import { trackPreviewContentChanges } from '@accomplice/store';
 import { AiDispatchWriter, AiJobs } from '../ai-jobs.js';
-import { broker } from '../ai-broker.js';
-import { aiSetup } from '../ai-setup.test-support.js';
+import { apiSender, aiSetup } from '../ai-setup.test-support.js';
 import { unblockCheck } from '../ai-writer.js';
 import { generatedReferenceFixture } from './generated-references.test-support.js';
 
@@ -95,14 +94,7 @@ test('emoji publication and replacement leave provider input, estimate and settl
       const ai = new AiJobs(
         db,
         jobs,
-        broker(
-          {
-            aiInspect: async (request) => dispatch.inspect(request),
-            aiBegin: async (request) => dispatch.begin(request),
-          },
-          { readAi: async () => 'fake-provider-secret' },
-          fetch,
-        ),
+        apiSender(db, dispatch, fetch, 'fake-provider-secret'),
         dispatch,
       );
       return async (job, task, prompt, schema, guards, payload) => {

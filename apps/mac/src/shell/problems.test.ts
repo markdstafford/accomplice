@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { Source } from '@accomplice/contract';
 import type { Connection } from '../ai/labels.js';
-import { bannerFor, currentProblems, hasEnded } from './problems.js';
+import { bannerFor, currentProblems, hasEnded, savedKey } from './problems.js';
 
 const source = { id: 'slack-1' } as Source;
 const slack = (owner = true) => ({
@@ -132,6 +132,20 @@ test('only a good read that shows it working, or gone, ends a dismissed problem'
   expect(ended(key, held('call-1', true))).toBe(false);
   expect(ended(key, held('call-2'))).toBe(true);
   expect(ended(key, provider('elm', 'sign-in-required'))).toBe(true);
+
+  // The service puts a colon in the ids of API providers.
+  const id = '1b2c3d4e-0000-4000-8000-000000000001:connection';
+  const rejected = provider(id, 'key-rejected');
+  const [apiKey] = currentProblems(well, [rejected], 0);
+  expect(ended(apiKey!.key, rejected)).toBe(false);
+  expect(ended(apiKey!.key, provider(id, null))).toBe(true);
+  const review = (call: string) =>
+    provider(id, 'review-required', { review: { call, ready: false } });
+  const [apiReview] = currentProblems(well, [review('call-1')], 0);
+  expect(ended(apiReview!.key, review('call-1'))).toBe(false);
+  expect(ended(apiReview!.key, review('call-2'))).toBe(true);
+  for (const { key } of [apiKey!, apiReview!])
+    expect(savedKey.test(key)).toBe(true);
 
   const slackEnded = (now: Parameters<typeof hasEnded>[1]) =>
     hasEnded('source:slack-1', now, undefined);

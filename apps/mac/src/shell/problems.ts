@@ -83,14 +83,17 @@ export function hasEnded(
   { source, healthy }: Omit<SourceHealth, 'warning'>,
   connections: readonly Connection[] | undefined,
 ) {
-  const [family, id, call] = key.split(':');
+  const family = key.slice(0, key.indexOf(':'));
+  const rest = key.slice(family.length + 1);
+  // A connection's id may have a colon. A held call's id does not.
+  const id = family === 'review' ? rest.slice(0, rest.lastIndexOf(':')) : rest;
   if (family === 'source')
     return source !== undefined && (source?.id !== id || !!healthy);
   if (!connections) return false;
   const connection = connections.find((item) => item.id === id);
   if (!connection || connection.state === 'disconnected') return true;
   return family === 'review'
-    ? connection.review?.call !== call
+    ? connection.review?.call !== rest.slice(id.length + 1)
     : connection.state === 'active' && connection.reason === null;
 }
 
@@ -118,8 +121,8 @@ export function bannerFor(problems: readonly Problem[]) {
 }
 
 const storageKey = 'accomplice.dismissed-problems';
-const savedKey =
-  /^(?:source|provider|review):[\w.-]{1,128}(?::[\w.-]{1,128})?$/;
+/** Every key above, as it is read back after a restart. */
+export const savedKey = /^(?:source|provider|review):[\w.:-]{1,300}$/;
 const mostKeys = 200;
 function readDismissed(): readonly string[] {
   try {

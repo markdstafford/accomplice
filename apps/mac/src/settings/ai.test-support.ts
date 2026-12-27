@@ -203,6 +203,8 @@ export function createAiFixture(
     };
     endpoints.push(endpoint);
     const connection = connect({
+      // The service names these after the endpoint's request, with a colon.
+      id: `00000000-0000-4000-8000-${String(++made).padStart(12, '0')}:connection`,
       kind: 'api',
       label: body.name,
       endpointId,
@@ -577,7 +579,7 @@ export function createAiFixture(
     query: URLSearchParams,
     body: never,
   ): Promise<unknown> {
-    const [, name, target] = path.split('/');
+    const [, name, target] = path.split('/').map(decodeURIComponent);
     if (method === 'GET')
       switch (name) {
         case 'connections':

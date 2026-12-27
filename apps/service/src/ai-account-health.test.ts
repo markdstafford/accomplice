@@ -1,0 +1,247 @@
+import { afterEach, expect, test } from 'vitest';
+import { connectionById, connectionModels, type Recipe } from '@accomplice/ai';
+import { sql } from 'drizzle-orm';
+import { openSend } from './ai-send-ledger.js';
+import {
+  aiService,
+  everyStep,
+  expectNothingOpen,
+  haiku,
+  type AiService,
+} from './ai-service.test-support.js';
+
+let service: AiService | undefined;
+afterEach(async () => {
+  await service?.close();
+  service = undefined;
+});
+
+/** One Claude account for every check. */
+async function account() {
+  const s = (service = aiService());
+  const id = await s.signIn('seat');
+  await s.configure({ main: await s.profile(id, haiku!), enabled: true });
+  s.jobs.start();
+  await s.turn();
+  return { s, id };
+}
+const checks = (s: AiService) => s.sent.map(({ check }) => check);
+const gone = { kind: 'unavailable' } as const;
+const lost = { kind: 'ambiguous' } as const;
+const complete = { kind: 'complete', text: '{"ok":true}' } as const;
+
+test('an account that is out of reach when the service starts keeps its choices', async () => {
+  const { s, id } = await account();
+  const configuration = () => s.writer.read({ kind: 'configuration' }).body;
+  const before = configuration();
+  s.db.transaction((tx) => {
+    const connection = connectionById(tx.db, id)!;
+    openSend(tx, {
+      id: 'interrupted',
+      connectionId: id,
+      binding: connection.activeBinding!,
+      generation: connection.generation,
+      basis: 'interrupted',
+      input: 'interrupted',
+      recipe: 'summary',
+    });
+  });
+  s.accounts.set(id, gone);
+  // The start of the service closes the lost send and looks at the account.
+  s.db.transaction((tx) => s.dispatch.runtime.settleUnowned(tx));
+  s.ask('summary', 'one');
+  await s.turn(5000);
+  expect(s.looks).toContain(id);
+  expect(s.sent).toEqual([]);
+  expect(s.connection(id)).toMatchObject({
+    state: 'active',
+    reason: 'not-responding',
+    nextCheckAtMs: expect.any(Number),
+  });
+  s.matches(id, 'seat');
+  await s.turn(60_000);
+  expect(checks(s)).toEqual(['one']);
+  expect(configuration()).toEqual(before);
+});
+
+test('a used-up allowance is waited out, and one check tries the account first', async () => {
+  const { s, id } = await account();
+  s.answers.claude = () => ({ kind: 'quota' });
+  s.ask('summary', 'one');
+  await s.turn();
+  expect(s.connection(id)).toMatchObject({
+    reason: 'allowance-reached',
+    review: null,
+  });
+  for (const check of ['two', 'three']) s.ask('summary', check);
+  await s.turn();
+  expect(checks(s)).toEqual(['one']);
+
+  const answer = Promise.withResolvers<void>();
+  s.answers.claude = async () => {
+    await answer.promise;
+    return complete;
+  };
+  await s.turn(60_000);
+  expect(s.sent).toHaveLength(2);
+  expect(s.published).toEqual([]);
+  answer.resolve();
+  await s.turn();
+  expect(s.published.sort()).toEqual(['one', 'three', 'two']);
+  expect(s.sent).toHaveLength(4);
+  expect(s.connection(id)).toMatchObject({ reason: null });
+  // The answer that was refused cost nothing against the question.
+  expect(s.usage().map(({ outcome }) => outcome)).toEqual([
+    'failed',
+    'success',
+    'success',
+    'success',
+  ]);
+});
+
+test('a different account sends nothing until the first one is back', async () => {
+  const { s, id } = await account();
+  s.matches(id, 'somebody-else');
+  s.ask('summary', 'one');
+  await s.turn(60_000);
+  expect(s.connection(id)).toMatchObject({ reason: 'account-changed' });
+  await s.act(id, 'recheck');
+  await s.turn(3_600_000);
+  expect(s.sent).toEqual([]);
+  s.matches(id, 'seat');
+  await s.act(id, 'recheck');
+  await s.turn();
+  expect(checks(s)).toEqual(['one']);
+  expect(s.published).toEqual(['one']);
+});
+
+test('an answer that could not be saved is asked for again without a restart', async () => {
+  const { s, id } = await account();
+  s.db.transaction((tx) =>
+    tx.db
+      .run(sql`CREATE TEMP TRIGGER fail_settlement BEFORE UPDATE ON main.ai_usage
+      WHEN OLD.outcome = 'started'
+      BEGIN SELECT RAISE(ABORT, 'synthetic isolated write failure'); END`),
+  );
+  const job = s.ask('summary', 'one');
+  await s.turn(25);
+  const gates = () => s.writer.read({ kind: 'storage-gates' }).body;
+  expect(checks(s)).toEqual(['one']);
+  expect(s.state(job)).toBe('blocked');
+  expect(gates()).toEqual([id]);
+  expect(s.retries()).toMatchObject([{ state: 'sending' }]);
+
+  s.db.transaction((tx) => tx.db.run(sql`DROP TRIGGER fail_settlement`));
+  await s.turn(1000);
+  expect(gates()).toEqual([]);
+  expect(s.retries()).toMatchObject([
+    { reason: 'storage', phase: 1, state: 'waiting' },
+  ]);
+  expect(s.published).toEqual([]);
+  // The account is looked at first. Then the question goes out once more.
+  await s.turn(60_000);
+  expect(checks(s)).toEqual(['one', 'one']);
+  expect(s.published).toEqual(['one']);
+  expect(s.retries()).toEqual([]);
+  expectNothingOpen(s);
+});
+
+test('one check that gets no answer does not stop the account, and two do', async () => {
+  const { s, id } = await account();
+  s.answers.claude = () => lost;
+  s.ask('summary', 'one');
+  await s.turn(5000);
+  // Its prompt retry is lost as well, and it is still one check.
+  expect(checks(s)).toEqual(['one', 'one']);
+  expect(s.connection(id)).toMatchObject({ reason: null });
+  s.ask('summary', 'two');
+  await s.turn();
+  expect(s.connection(id)).toMatchObject({ reason: 'not-responding' });
+});
+
+test('after an outage, a new check goes before the ones that met it', async () => {
+  const { s, id } = await account();
+  s.answers.claude = () => lost;
+  s.ask('summary', 'slow');
+  s.ask('summary', 'also-slow');
+  await s.turn();
+  expect(s.connection(id)).toMatchObject({ reason: 'not-responding' });
+  s.accounts.set(id, gone);
+  s.ask('summary', 'fresh');
+  await s.turn();
+  s.sent.length = 0;
+
+  const answer = Promise.withResolvers<void>();
+  s.answers.claude = async () => {
+    await answer.promise;
+    return complete;
+  };
+  s.matches(id, 'seat');
+  await s.act(id, 'recheck');
+  await s.turn();
+  expect(checks(s)).toEqual(['fresh']);
+  answer.resolve();
+  await s.turn(60_000);
+  expect(checks(s).sort()).toEqual(['also-slow', 'fresh', 'slow']);
+  expect(s.published).toHaveLength(3);
+});
+
+test('a send from the wrong account waits for the owner, not for a look', async () => {
+  const { s, id } = await account();
+  s.answers.claude = () => ({
+    kind: 'identity-or-billing',
+    handedOff: true,
+    diagnostic: undefined,
+  });
+  s.ask('summary', 'one');
+  await s.turn();
+  const { review, version } = s.connection(id);
+  expect(s.connection(id)).toMatchObject({
+    reason: 'review-required',
+    review: { ready: false },
+  });
+  expect(s.ledger()).toMatchObject([{ status: 'held' }]);
+  s.answers.claude = () => complete;
+  const end = (call: string, expectedVersion: number) =>
+    s.edit({ kind: 'review-hold', id, call, expectedVersion });
+
+  // The account has not been looked at since.
+  expect((await end(review!.call, version)).status).toBe(409);
+  await s.act(id, 'recheck');
+  await s.turn(24 * 3_600_000);
+  expect(s.connection(id)).toMatchObject({
+    reason: 'review-required',
+    review: { ready: true },
+  });
+  expect(s.sent).toHaveLength(1);
+
+  // Another send, or a page that has gone stale, ends nothing.
+  const current = s.connection(id).version;
+  expect((await end('another-call', current)).status).toBe(409);
+  expect((await end(review!.call, current + 1)).status).toBe(409);
+  expect(s.ledger()).toMatchObject([{ status: 'held' }]);
+  expect((await end(review!.call, current)).status).toBe(200);
+  await s.turn(5000);
+  expect(checks(s)).toEqual(['one', 'one']);
+  expect(s.published).toEqual(['one']);
+});
+
+test('models that resolve to one name are saved once', async () => {
+  const s = (service = aiService());
+  const id = await s.signIn('seat', [haiku!, haiku!]);
+  expect(
+    s.db.read((r) => connectionModels(r, id)).map(({ modelId }) => modelId),
+  ).toEqual([haiku]);
+});
+
+test('no step sends while AI is off, and each sends once it is on', async () => {
+  const { s } = await account();
+  await s.configure({ enabled: false });
+  for (const step of everyStep) s.ask(step as Recipe, step);
+  await s.turn(24 * 3_600_000);
+  expect(s.sent).toEqual([]);
+  expect(s.probes).toEqual([]);
+  await s.configure({ enabled: true });
+  await s.turn(5000);
+  expect(checks(s).sort()).toEqual([...everyStep].sort());
+});

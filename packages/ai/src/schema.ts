@@ -59,6 +59,8 @@ export const aiCredentials = sqliteTable(
     name: text('name').notNull(),
     secretRef: text('secret_ref').notNull().unique(),
     version: version(),
+    /** Changes only with the key itself, so a rename keeps every approval. */
+    keyVersion: integer('key_version').notNull().default(1),
     keyPresent: integer('key_present', { mode: 'boolean' })
       .notNull()
       .default(false),
@@ -149,7 +151,8 @@ export const aiProfileRevisions = sqliteTable(
     check(
       'ai_revision_target_ref',
       sql`(json_extract(${t.target}, '$.kind') IN ('local', 'subscription') AND ${t.endpointId} IS NULL) OR
-    (json_extract(${t.target}, '$.kind') = 'remote' AND ${t.endpointId} IS NOT NULL AND ${t.endpointId} = json_extract(${t.target}, '$.endpointId'))`,
+    (json_extract(${t.target}, '$.kind') = 'remote' AND ${t.endpointId} IS NOT NULL AND ${t.endpointId} IS json_extract(${t.target}, '$.endpointId')) OR
+    (json_extract(${t.target}, '$.kind') = 'remote' AND ${t.endpointId} IS NULL AND json_extract(${t.target}, '$.connectionId') IS NOT NULL AND json_extract(${t.target}, '$.endpointId') IS NULL)`,
     ),
   ],
 );
@@ -159,8 +162,8 @@ export const aiTargetChecks = sqliteTable(
     revisionId: text('revision_id')
       .primaryKey()
       .references(() => aiProfileRevisions.id, { onDelete: 'restrict' }),
-    endpointVersion: integer('endpoint_version'),
-    credentialVersion: integer('credential_version'),
+    /** The connection binding a language model was checked under. */
+    binding: integer(),
     validatorVersion: text('validator_version'),
     checkedAt: integer('checked_at_ms'),
     status: status(),

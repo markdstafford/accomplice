@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import type { Destination, Settings } from '../config.js';
+import type { Destination, LanguageSettings } from '../config.js';
 import { count, reportedCost } from '../rates.js';
 import {
   REMOTE_INFERENCE_TIMEOUT_MS,
@@ -25,13 +25,12 @@ export function anthropic(
 export async function messages(
   client: ReturnType<typeof anthropic>,
   model: string,
-  settings: Settings,
+  settings: LanguageSettings,
   prompt: string,
   schema: Record<string, unknown>,
   signal: AbortSignal,
   timeout = REMOTE_INFERENCE_TIMEOUT_MS,
 ) {
-  if ('dimension' in settings) throw new Error('Language settings expected');
   const response = await client.messages.create(
     {
       model,

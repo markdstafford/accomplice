@@ -26,7 +26,7 @@ test('embedding identity binds dimensions, each recipe, model file, checksum, an
     },
   ])
     expect(identityKey(edit)).not.toBe(key);
-  const remote: Extract<Target, { kind: 'remote' }> = {
+  const remote: Extract<Target, { endpointId: string }> = {
     kind: 'remote',
     protocol: 'openai-compatible',
     endpointId: 'one',

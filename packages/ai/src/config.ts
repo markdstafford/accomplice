@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { taskKind, type Kind, type Task } from './tasks.js';
 
 export const protocols = ['anthropic-messages', 'openai-compatible'] as const;
 export const statuses = [
@@ -67,58 +66,54 @@ export function supportsEmbeddingSettings(settings: unknown): boolean {
     parsed.data.topicRecipeId === 'topic:v2'
   );
 }
-const remoteInput = z.strictObject({
-  kind: z.literal('remote'),
-  endpointId: id,
-  pinnedModelVersion: name.optional(),
-});
 const localInput = z.strictObject({
   kind: z.literal('local'),
   runtime: z.literal('node-llama-cpp'),
   fileName: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}\.gguf$/),
   checksum: z.string().regex(/^(sha256:[a-f0-9]{64}|owner-pending-checksum)$/),
 });
-export const subscriptionTarget = z.strictObject({
+/** A model on one of the owner's connections. The connection holds the rest. */
+export const connectionTarget = z.strictObject({
+  kind: z.literal('remote'),
+  connectionId: id,
+});
+export type ConnectionTarget = z.infer<typeof connectionTarget>;
+// Targets saved before connections existed. They explain old results and are
+// never used to send.
+const historicalRemote = z.strictObject({
+  kind: z.literal('remote'),
+  endpointId: id,
+  pinnedModelVersion: name.optional(),
+  protocol: z.enum(protocols),
+  baseAddress: z.string(),
+  credentialId: id.nullable(),
+  allowInsecureLoopback: z.boolean(),
+});
+const historicalSubscription = z.strictObject({
   kind: z.literal('subscription'),
   connectionId: z.literal('claude-team'),
   bindingRevision: version,
 });
-export const profileInput = z.discriminatedUnion('kind', [
-  z.strictObject({
-    name,
-    kind: z.literal('language'),
-    model: name,
-    target: z.union([
-      remoteInput.omit({ pinnedModelVersion: true }),
-      subscriptionTarget,
-    ]),
-    settings: languageSettings,
-  }),
-  z.strictObject({
-    name,
-    kind: z.literal('embedding'),
-    model: name,
-    target: z.union([remoteInput, localInput]),
-    settings: embeddingSettings,
-  }),
-]);
+export const profileInput = z.strictObject({
+  name,
+  kind: z.literal('language'),
+  model: name,
+  target: connectionTarget,
+  settings: languageSettings,
+});
 export type ProfileInput = z.infer<typeof profileInput>;
-export type Settings = ProfileInput['settings'];
-export type Target =
-  | (z.infer<typeof remoteInput> & Destination)
-  | z.infer<typeof localInput>
-  | z.infer<typeof subscriptionTarget>;
+export type LanguageSettings = z.infer<typeof languageSettings>;
 export const targetSnapshot = z.union([
-  remoteInput.extend({
-    protocol: z.enum(protocols),
-    baseAddress: z.string(),
-    credentialId: id.nullable(),
-    allowInsecureLoopback: z.boolean(),
-  }),
+  connectionTarget,
+  historicalRemote,
   localInput,
-  subscriptionTarget,
+  historicalSubscription,
 ]);
+export type Target = z.infer<typeof targetSnapshot>;
 export const targetSettings = z.union([languageSettings, embeddingSettings]);
+export type Settings = z.infer<typeof targetSettings>;
+export const onConnection = (target: Target): target is ConnectionTarget =>
+  target.kind === 'remote' && 'connectionId' in target;
 export class ConfigError extends Error {
   constructor(
     readonly code: 'invalid_config' | 'not_found' | 'ai_edit_conflict',
@@ -171,7 +166,4 @@ export function sameDestination(a: Destination, b: Destination): boolean {
     a.credentialId === b.credentialId &&
     a.allowInsecureLoopback === b.allowInsecureLoopback
   );
-}
-export function requireKind(task: Task, kind: Kind) {
-  if (taskKind(task) !== kind) throw new ConfigError('invalid_config');
 }

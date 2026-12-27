@@ -1,31 +1,35 @@
 import { expect, test, vi } from 'vitest';
 import { z } from 'zod';
-import {
-  checkProvider,
-  embeddingCall,
-  languageCall,
-  ProviderFailure,
-} from '../provider.js';
+import { checkProvider, languageCall, ProviderFailure } from '../provider.js';
 import { cost } from '../rates.js';
-import { validateEmbeddings } from './openai-compatible.js';
-import type { Endpoint, Revision } from '../configuration.js';
+import { unsupportedLanguageSettings } from '../models.js';
+import type { LanguageSettings } from '../config.js';
+import type { Endpoint } from '../configuration.js';
 
 const jsonSchema = z.toJSONSchema(z.strictObject({ same: z.boolean() }));
 const signal = new AbortController().signal;
 const key = 'test-provider-secret';
-function revision(protocol: Endpoint['protocol']): Revision {
+type Model = Parameters<typeof languageCall>[0] & { endpoint: Endpoint };
+function selected(
+  protocol: Endpoint['protocol'],
+  settings: LanguageSettings = { maxOutputTokens: 120 },
+): Model {
   return {
-    id: 'r1',
-    profileId: 'profile',
-    name: 'Synthetic',
-    createdAtMs: 0,
-    revisionNumber: 1,
-    model: protocol === 'anthropic-messages' ? 'claude-sonnet-4-6' : 'gpt-4.1',
-    endpointId: 'test-endpoint',
-    settings: { maxOutputTokens: 120 },
-    target: {
-      kind: 'remote',
-      endpointId: 'test-endpoint',
+    revision: {
+      id: 'r1',
+      profileId: 'profile',
+      name: 'Synthetic',
+      createdAtMs: 0,
+      revisionNumber: 1,
+      model:
+        protocol === 'anthropic-messages' ? 'claude-sonnet-4-6' : 'gpt-4.1',
+      endpointId: null,
+      settings,
+      target: { kind: 'remote', connectionId: 'connection' },
+    },
+    endpoint: {
+      id: 'test-endpoint',
+      name: 'Synthetic',
       protocol,
       credentialId: 'cred',
       allowInsecureLoopback: false,
@@ -33,7 +37,12 @@ function revision(protocol: Endpoint['protocol']): Revision {
         protocol === 'anthropic-messages'
           ? 'https://api.anthropic.com'
           : 'https://api.openai.com/v1',
+      version: 1,
+      status: 'unchecked',
+      reason: null,
+      lastValidatedAtMs: null,
     },
+    nativeSchema: null,
   };
 }
 const anthropic = () =>
@@ -94,7 +103,7 @@ test.each([
   'uses bounded length evidence for %s HTTP %s (%s)',
   async (protocol, status, body, evidence) => {
     const result = await languageCall(
-      revision(protocol),
+      selected(protocol),
       key,
       'Synthetic',
       jsonSchema,
@@ -138,7 +147,7 @@ test.each(['anthropic-messages', 'openai-compatible'] as const)(
           }),
       );
       const normal = languageCall(
-        revision(protocol),
+        selected(protocol),
         key,
         'Synthetic',
         jsonSchema,
@@ -146,13 +155,12 @@ test.each(['anthropic-messages', 'openai-compatible'] as const)(
         fetch,
       );
       const probe = languageCall(
-        revision(protocol),
+        selected(protocol),
         key,
         'Test',
         jsonSchema,
         signal,
         fetch,
-        undefined,
         true,
       );
       const probeSettles = expect(probe).rejects.toMatchObject({
@@ -169,14 +177,11 @@ test.each(['anthropic-messages', 'openai-compatible'] as const)(
 );
 
 test('Anthropic messages use the requested output schema and explicit settings', async () => {
-  const r = {
-    ...revision('anthropic-messages'),
-    settings: {
-      maxOutputTokens: 120,
-      thinking: 'adaptive',
-      effort: 'high',
-    } as const,
-  };
+  const r = selected('anthropic-messages', {
+    maxOutputTokens: 120,
+    thinking: 'adaptive',
+    effort: 'high',
+  });
   const transport = vi.fn<typeof fetch>(async (_input, init) => {
     expect(new Headers(init!.headers).get('x-api-key')).toBe(key);
     expect(JSON.parse(String(init!.body))).toMatchObject({
@@ -200,7 +205,7 @@ test('Anthropic messages use the requested output schema and explicit settings',
 });
 
 test('OpenAI-compatible schema mode and instruction mode do not double-count cached input', async () => {
-  const r = revision('openai-compatible');
+  const r = selected('openai-compatible');
   const transport = vi.fn<typeof fetch>(async (_input, init) => {
     const request = JSON.parse(String(init!.body));
     expect(new Headers(init!.headers).get('authorization')).toBe(
@@ -218,16 +223,15 @@ test('OpenAI-compatible schema mode and instruction mode do not double-count cac
     }
     return openai();
   });
-  for (const native of [true, false])
+  for (const nativeSchema of [true, false])
     expect(
       await languageCall(
-        r,
+        { ...r, nativeSchema },
         key,
         'synthetic',
         jsonSchema,
         signal,
         transport,
-        native,
       ),
     ).toMatchObject({
       tokens: { input: 18, output: 12, cacheRead: 2, cacheWrite: null },
@@ -238,7 +242,7 @@ test('OpenAI-compatible schema mode and instruction mode do not double-count cac
 test.each(['anthropic-messages', 'openai-compatible'] as const)(
   '%s rejects redirects, honors Retry-After, and sanitizes server failures with no implicit retry',
   async (protocol) => {
-    const r = revision(protocol);
+    const r = selected(protocol);
     for (const [status, configuration, reason] of [
       [302, false, 'unreachable'],
       [429, false, 'unreachable'],
@@ -288,22 +292,16 @@ test.each(['anthropic-messages', 'openai-compatible'] as const)(
   },
 );
 test('credential-free literal loopback sends neither constructor placeholders nor ambient auth', async () => {
-  const r = revision('openai-compatible');
-  if (r.target.kind !== 'remote') throw new Error();
-  r.target = {
-    ...r.target,
-    baseAddress: 'http://[::1]:8484/v1',
-    credentialId: null,
-    allowInsecureLoopback: true,
-  };
-  const endpoint: Endpoint = {
-    ...r.target,
-    id: r.target.endpointId,
-    name: 'Local gateway',
-    version: 1,
-    status: 'unchecked',
-    reason: null,
-    lastValidatedAtMs: null,
+  const base = selected('openai-compatible');
+  const r = {
+    ...base,
+    nativeSchema: true,
+    endpoint: {
+      ...base.endpoint,
+      baseAddress: 'http://[::1]:8484/v1',
+      credentialId: null,
+      allowInsecureLoopback: true,
+    },
   };
   const transport = vi.fn<typeof fetch>(async (input, init) => {
     const headers = new Headers(init!.headers);
@@ -316,97 +314,41 @@ test('credential-free literal loopback sends neither constructor placeholders no
       expect(headers.get(name)).toBeNull();
     if (String(input).endsWith('/models'))
       return Response.json({
-        data: [{ id: r.model, capabilities: { json_schema: true } }],
+        data: [{ id: r.revision.model, capabilities: { json_schema: true } }],
       });
     return openai();
   });
-  const check = await checkProvider(
-    { endpoint, profiles: [r] },
-    null,
-    transport,
-  );
+  const check = await checkProvider({ endpoint: r.endpoint }, null, transport);
   expect(check.connection).toMatchObject({
     auth: 'not-applicable',
     status: 'valid',
   });
-  expect(check.profiles[0]).toMatchObject({
-    status: 'valid',
-    nativeSchema: true,
-    modelVerified: true,
-  });
+  expect(check.models).toMatchObject([
+    { id: r.revision.model, capabilities: { nativeSchema: true } },
+  ]);
   expect(
-    (
-      await languageCall(
-        r,
-        null,
-        'synthetic',
-        jsonSchema,
-        signal,
-        transport,
-        true,
-      )
-    ).text,
+    (await languageCall(r, null, 'synthetic', jsonSchema, signal, transport))
+      .text,
   ).toBe('{"same":true}');
 });
 
-test('validates exactly one embedding per input at the expected index and finite dimension', async () => {
-  const pair = [
-    { index: 1, embedding: [1, 2] },
-    { index: 0, embedding: [0, 3] },
-  ];
-  expect(validateEmbeddings(pair, 2, 2)).toEqual([
-    [0, 3],
-    [1, 2],
-  ]);
-  expect(validateEmbeddings(pair, 1, 2)).toBeNull();
-  expect(validateEmbeddings(pair, 2, 3)).toBeNull();
-  expect(
-    validateEmbeddings([{ index: 0, embedding: [Infinity, 2] }, pair[1]], 2, 2),
-  ).toBeNull();
-  expect(validateEmbeddings([pair[1], pair[1]], 2, 2)).toBeNull();
-  expect(
-    validateEmbeddings([{ index: 1, embedding: [0, 0] }, pair[1]], 2, 2),
-  ).toBeNull();
-  const r = {
-    ...revision('openai-compatible'),
-    settings: { dimension: 2, unitRecipeId: 'u:1', topicRecipeId: 't:1' },
-  };
-  const call = await embeddingCall(
-    r,
-    key,
-    ['one', 'two'],
-    signal,
-    async (_input, init) => {
-      expect(JSON.parse(String(init!.body))).toMatchObject({
-        input: ['one', 'two'],
-        dimensions: 2,
-        encoding_format: 'float',
-      });
-      return Response.json({ data: pair, usage: { prompt_tokens: 4 } });
-    },
-  );
-  expect(call.value).toEqual([
-    [0, 3],
-    [1, 2],
-  ]);
-});
-
 test('rates do not infer gateway prices, charge missing counters or mix cost kinds', () => {
-  const r = revision('anthropic-messages');
+  const { endpoint, revision } = selected('anthropic-messages');
+  const { model } = revision;
   const tokens = { input: 20, output: 12, cacheRead: 2, cacheWrite: 4 };
-  expect(cost(r.target, r.model, tokens)).toEqual({
+  expect(cost(endpoint, model, tokens)).toEqual({
     costKind: 'estimate',
     amount: 256,
     currency: 'USD',
   });
-  expect(cost(r.target, r.model, { ...tokens, cacheRead: null })).toMatchObject(
-    { costKind: 'unknown', amount: null },
-  );
-  if (r.target.kind !== 'remote') throw new Error();
-  const gateway = { ...r.target, baseAddress: 'https://gateway.test' };
-  expect(cost(gateway, r.model, tokens)).toMatchObject({ costKind: 'unknown' });
+  expect(cost(endpoint, model, { ...tokens, cacheRead: null })).toMatchObject({
+    costKind: 'unknown',
+    amount: null,
+  });
+  const gateway = { ...endpoint, baseAddress: 'https://gateway.test' };
+  expect(cost(gateway, model, tokens)).toMatchObject({ costKind: 'unknown' });
   expect(
-    cost(gateway, r.model, tokens, { amount: 127, currency: 'EUR' }),
+    cost(gateway, model, tokens, { amount: 127, currency: 'EUR' }),
   ).toMatchObject({ costKind: 'reported', amount: 127, currency: 'EUR' });
 });
 
@@ -425,13 +367,12 @@ test('OpenAI uses the instruction path for a nested optional field without chang
     });
   });
   const result = await languageCall(
-    revision('openai-compatible'),
+    { ...selected('openai-compatible'), nativeSchema: true },
     key,
     'synthetic',
     z.toJSONSchema(schema, { target: 'draft-7' }),
     signal,
     transport,
-    true,
   );
   expect(schema.parse(JSON.parse(result.text!))).toEqual({ items: [{}] });
   expect(transport).toHaveBeenCalledTimes(1);
@@ -451,7 +392,7 @@ test.each(['anthropic-messages', 'openai-compatible'] as const)(
     ] as const) {
       for (const status of [400, 422]) {
         const result = languageCall(
-          revision(protocol),
+          selected(protocol),
           key,
           'synthetic',
           jsonSchema,
@@ -475,35 +416,26 @@ test.each(['anthropic-messages', 'openai-compatible'] as const)(
   },
 );
 
-const claude = (model: string) => ({
-  ...revision('anthropic-messages'),
-  model,
-  settings: { effort: 'high', thinking: 'adaptive' } as const,
-});
-async function discoverClaude(model: string, capabilities?: unknown) {
-  const r = claude(model);
-  if (r.target.kind !== 'remote') throw new Error('Expected remote target');
-  const endpoint: Endpoint = {
-    ...r.target,
-    id: r.target.endpointId,
-    name: 'Anthropic',
-    version: 1,
-    status: 'unchecked',
-    reason: null,
-    lastValidatedAtMs: null,
-  };
-  const checked = await checkProvider(
-    { endpoint, profiles: [r] },
-    key,
-    async () =>
-      Response.json({
-        data: [
-          { id: model, ...(capabilities !== undefined && { capabilities }) },
-        ],
-        has_more: false,
-      }),
+const claude = (model: string): Model => {
+  const base = selected('anthropic-messages', {
+    effort: 'high',
+    thinking: 'adaptive',
+  });
+  return { ...base, revision: { ...base.revision, model } };
+};
+/** Whether the listed facts rule out this model's saved options. */
+async function refusesClaude(model: string, capabilities?: unknown) {
+  const { endpoint, revision } = claude(model);
+  const { models } = await checkProvider({ endpoint }, key, async () =>
+    Response.json({ data: [{ id: model, capabilities }], has_more: false }),
   );
-  return checked.profiles[0];
+  if (!Array.isArray(models)) throw new Error('Expected a model list');
+  return unsupportedLanguageSettings(
+    endpoint,
+    model,
+    revision.settings as LanguageSettings,
+    models[0]!.capabilities,
+  );
 }
 test.each([
   'claude-opus-5-5',
@@ -513,10 +445,7 @@ test.each([
 ])(
   '%s can use effort and adaptive thinking without published capability metadata',
   async (model) => {
-    expect(await discoverClaude(model)).toMatchObject({
-      status: 'valid',
-      reason: null,
-    });
+    expect(await refusesClaude(model)).toBe(false);
     await languageCall(
       claude(model),
       key,
@@ -535,28 +464,98 @@ test.each([
   },
 );
 test('provider thinking and per-level effort facts override the fallback in both directions', async () => {
-  expect(await discoverClaude('claude-haiku-4-5-20251001')).toMatchObject({
-    status: 'invalid',
-    reason: 'invalid-settings',
+  const adaptive = (supported: boolean) => ({
+    supported: true,
+    types: { adaptive: { supported } },
   });
+  const effort = (supported: boolean) => ({ high: { supported } });
+  expect(await refusesClaude('claude-haiku-4-5-20251001')).toBe(true);
   expect(
-    await discoverClaude('claude-haiku-4-5-20251001', {
-      effort: { high: { supported: true } },
-      thinking: { supported: true, types: { adaptive: { supported: true } } },
+    await refusesClaude('claude-haiku-4-5-20251001', {
+      effort: effort(true),
+      thinking: adaptive(true),
     }),
-  ).toMatchObject({ status: 'valid', reason: null });
+  ).toBe(false);
   expect(
-    await discoverClaude('claude-opus-5-5', {
-      effort: { high: { supported: false } },
-      thinking: { supported: true, types: { adaptive: { supported: true } } },
+    await refusesClaude('claude-opus-5-5', {
+      effort: effort(false),
+      thinking: adaptive(true),
     }),
-  ).toMatchObject({ status: 'invalid', reason: 'invalid-settings' });
+  ).toBe(true);
   expect(
-    await discoverClaude('claude-sonnet-5-5', {
-      effort: { high: { supported: true } },
-      thinking: { supported: true, types: { adaptive: { supported: false } } },
+    await refusesClaude('claude-sonnet-5-5', {
+      effort: effort(true),
+      thinking: adaptive(false),
     }),
-  ).toMatchObject({ status: 'invalid', reason: 'invalid-settings' });
+  ).toBe(true);
+});
+
+const listed = (check: Awaited<ReturnType<typeof checkProvider>>) =>
+  Array.isArray(check.models) ? check.models.map(({ id }) => id) : check.models;
+test('reads every page of a model list and saves a repeated model once', async () => {
+  const pages: Record<string, unknown> = {
+    first: { data: [{ id: 'a' }, { id: 'b' }], has_more: true, last_id: 'b' },
+    b: { data: [{ id: 'b' }, { id: 'c' }], has_more: false },
+  };
+  for (const protocol of ['anthropic-messages', 'openai-compatible'] as const) {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const { searchParams } = new URL(String(input));
+      return Response.json(
+        pages[
+          searchParams.get('after_id') ?? searchParams.get('after') ?? 'first'
+        ],
+      );
+    });
+    const check = await checkProvider(selected(protocol), key, fetch);
+    expect(check.connection.status).toBe('valid');
+    expect(listed(check)).toEqual(['a', 'b', 'c']);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  }
+});
+
+test.each([
+  ['cyclic', { data: [{ id: 'same' }], has_more: true, last_id: 'same' }],
+  ['malformed', { data: [{ name: 'no id' }] }],
+  [
+    'too many models',
+    {
+      data: Array.from({ length: 10_001 }, (_, i) => ({ id: 'model-' + i })),
+    },
+  ],
+  ['too large', { data: [{ id: 'x'.repeat(4 * 1024 * 1024) }] }],
+])('a %s model list fails as a whole', async (_name, body) => {
+  const check = await checkProvider(
+    selected('openai-compatible'),
+    key,
+    async () => Response.json(body),
+  );
+  expect(check).toMatchObject({
+    connection: { status: 'invalid' },
+    models: null,
+  });
+});
+
+test('only a gateway that has no model list accepts typed names', async () => {
+  const check = (baseAddress: string, status: number) => {
+    const { endpoint } = selected('openai-compatible');
+    return checkProvider(
+      { endpoint: { ...endpoint, baseAddress } },
+      key,
+      async () => Response.json({}, { status }),
+    );
+  };
+  expect(await check('https://gateway.test/v1', 404)).toMatchObject({
+    connection: { status: 'valid', auth: 'unverified' },
+    models: 'unlisted',
+  });
+  for (const [address, status] of [
+    ['https://gateway.test/v1', 503],
+    ['https://api.openai.com/v1', 404],
+  ] as const)
+    expect(await check(address, status)).toMatchObject({
+      connection: { status: 'invalid' },
+      models: null,
+    });
 });
 
 test.each([
@@ -588,7 +587,7 @@ test.each([
       ),
     );
     const response = languageCall(
-      revision('openai-compatible'),
+      selected('openai-compatible'),
       key,
       'synthetic',
       jsonSchema,
@@ -621,7 +620,7 @@ test.each([
   async (code) => {
     await expect(
       languageCall(
-        revision('openai-compatible'),
+        selected('openai-compatible'),
         key,
         'Synthetic input-fragment',
         jsonSchema,
@@ -643,7 +642,7 @@ test.each([
 );
 
 test('classifies Anthropic types and transport errors without a response', async () => {
-  const r = revision('anthropic-messages');
+  const r = selected('anthropic-messages');
   await expect(
     languageCall(r, key, 'Synthetic', jsonSchema, signal, async () =>
       Response.json(
@@ -681,7 +680,7 @@ test.each([
   'keeps %s stop evidence distinct from output length',
   async (finish_reason, refusal, content, reason) => {
     const response = await languageCall(
-      revision('openai-compatible'),
+      selected('openai-compatible'),
       key,
       'Synthetic',
       jsonSchema,

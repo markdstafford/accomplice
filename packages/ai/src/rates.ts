@@ -1,4 +1,4 @@
-import type { Target } from './config.js';
+import type { Destination } from './config.js';
 
 export interface Tokens {
   input: number | null;
@@ -42,24 +42,28 @@ const rates: Record<string, readonly [number, number, number, number]> = {
   'claude-haiku-4-5-20251001': [1, 5, 0.1, 1.25],
   'claude-sonnet-4-6': [3, 15, 0.3, 3.75],
 };
+/** Who bills a call: nobody, a subscription allowance or an API provider. */
+export type Payer =
+  'local' | 'subscription' | Pick<Destination, 'protocol' | 'baseAddress'>;
 export function cost(
-  target: Target,
+  payer: Payer,
   model: string,
   tokens: Tokens,
   reported?: Charge,
-  teamListPriceEligible = false,
+  listPriceEligible = false,
 ) {
-  if (target.kind === 'local')
+  if (payer === 'local')
     return { costKind: 'local-zero' as const, amount: 0, currency: null };
-  if (target.kind !== 'subscription' && reported)
+  if (payer !== 'subscription' && reported)
     return { costKind: 'reported' as const, ...reported };
-  const row =
-    (target.kind === 'subscription' && teamListPriceEligible) ||
-    (target.kind === 'remote' &&
-      target.protocol === 'anthropic-messages' &&
-      target.baseAddress === 'https://api.anthropic.com')
-      ? rates[model]
-      : undefined;
+  const row = (
+    payer === 'subscription'
+      ? listPriceEligible
+      : payer.protocol === 'anthropic-messages' &&
+        payer.baseAddress === 'https://api.anthropic.com'
+  )
+    ? rates[model]
+    : undefined;
   const { input, output, cacheRead, cacheWrite } = tokens;
   if (
     row &&

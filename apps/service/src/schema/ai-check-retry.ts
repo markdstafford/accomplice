@@ -1,5 +1,6 @@
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm';
+import type { Recipe } from '@accomplice/ai';
 
 /** Writer-owned schedule, separate from the Jobs carrier and usage ledger. */
 export const aiCheckRetry = sqliteTable(
@@ -11,6 +12,8 @@ export const aiCheckRetry = sqliteTable(
     revision: text().notNull(),
     task: text().notNull(),
     checkKind: text('check_kind'),
+    /** The language step. Null for Search. */
+    recipe: text().$type<Recipe>(),
     viewer: text(),
     source: text(),
     address: text(),
@@ -21,6 +24,7 @@ export const aiCheckRetry = sqliteTable(
         accessEpoch: number;
       }>
     >(),
+    /** The connection this waits for, or `needsSetup` while it has none. */
     destination: text().notNull(),
     binding: text().notNull(),
     generation: integer().notNull(),
@@ -45,7 +49,7 @@ export const aiCheckRetry = sqliteTable(
         'timeout',
         'interrupted',
         'service-stopped',
-        'team-permission',
+        'needs-setup',
         'storage',
         'rate-limited',
         'quota',
@@ -58,7 +62,7 @@ export const aiCheckRetry = sqliteTable(
         'truncated',
         'attempts-used-up',
         'session',
-        'team-review',
+        'send-unknown',
       ],
     }),
   },

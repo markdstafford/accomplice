@@ -9,27 +9,35 @@ test.skipIf(process.env.ACCOMPLICE_LIVE_AI_SMOKE !== '1' || !key)(
     const schema = z.strictObject({ sum: z.number() });
     const jsonSchema = z.toJSONSchema(schema, { target: 'draft-7' });
     delete jsonSchema.$schema;
-    const revision = {
-      id: 'smoke:1',
-      profileId: 'smoke',
-      name: 'Synthetic smoke test',
-      revisionNumber: 1,
-      createdAtMs: 0,
-      model:
-        process.env.ACCOMPLICE_LIVE_AI_MODEL ?? 'claude-haiku-4-5-20251001',
-      endpointId: 'anthropic-default',
-      settings: { maxOutputTokens: 128 },
-      target: {
-        kind: 'remote',
-        endpointId: 'anthropic-default',
+    const model = {
+      revision: {
+        id: 'smoke:1',
+        profileId: 'smoke',
+        name: 'Synthetic smoke test',
+        revisionNumber: 1,
+        createdAtMs: 0,
+        model:
+          process.env.ACCOMPLICE_LIVE_AI_MODEL ?? 'claude-haiku-4-5-20251001',
+        endpointId: null,
+        settings: { maxOutputTokens: 128 },
+        target: { kind: 'remote', connectionId: 'smoke' },
+      },
+      endpoint: {
+        id: 'smoke',
+        name: 'Anthropic',
         baseAddress: 'https://api.anthropic.com',
         protocol: 'anthropic-messages',
         credentialId: 'smoke',
         allowInsecureLoopback: false,
+        version: 1,
+        status: 'valid',
+        reason: null,
+        lastValidatedAtMs: null,
       },
+      nativeSchema: null,
     } as const;
     const response = await languageCall(
-      revision,
+      model,
       key!,
       'What is 2 + 2?',
       jsonSchema,

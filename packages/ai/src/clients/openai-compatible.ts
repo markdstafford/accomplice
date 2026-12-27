@@ -1,6 +1,5 @@
 import OpenAI from 'openai';
-import { z } from 'zod';
-import type { Destination, Settings } from '../config.js';
+import type { Destination, LanguageSettings } from '../config.js';
 import { count, reportedCost } from '../rates.js';
 import {
   REMOTE_INFERENCE_TIMEOUT_MS,
@@ -77,14 +76,13 @@ function strictCompatible(value: unknown, root = true): boolean {
 export async function chat(
   client: ReturnType<typeof openAi>,
   model: string,
-  settings: Settings,
+  settings: LanguageSettings,
   prompt: string,
   schema: Record<string, unknown>,
   schemaMode: boolean,
   signal: AbortSignal,
   timeout = REMOTE_INFERENCE_TIMEOUT_MS,
 ) {
-  if ('dimension' in settings) throw new Error('Language settings expected');
   const strictMode = schemaMode && strictCompatible(schema);
   const response = await client.chat.completions.create(
     {
@@ -150,60 +148,6 @@ export async function chat(
             : null,
       output: count(usage?.completion_tokens),
       cacheRead,
-      cacheWrite: null,
-    },
-    reported: reportedCost(
-      (response as unknown as { reported_cost?: unknown } | null)
-        ?.reported_cost,
-    ),
-  };
-}
-
-const vectors = z.array(
-  z.object({ index: z.int().nonnegative(), embedding: z.array(z.number()) }),
-);
-export function validateEmbeddings(
-  data: unknown,
-  expected: number,
-  dimension: number,
-): number[][] | null {
-  const parsed = vectors.safeParse(data);
-  if (!parsed.success || parsed.data.length !== expected) return null;
-  const ordered = [...parsed.data].sort((a, b) => a.index - b.index);
-  return ordered.every(
-    (row, i) =>
-      row.index === i &&
-      row.embedding.length === dimension &&
-      row.embedding.some((component) => component !== 0),
-  )
-    ? ordered.map((row) => row.embedding)
-    : null;
-}
-export async function embeddings(
-  client: ReturnType<typeof openAi>,
-  model: string,
-  inputs: string[],
-  dimension: number,
-  signal: AbortSignal,
-  timeout = REMOTE_INFERENCE_TIMEOUT_MS,
-) {
-  const response = await client.embeddings.create(
-    { model, input: inputs, dimensions: dimension, encoding_format: 'float' },
-    { signal, timeout },
-  );
-  const value = validateEmbeddings(response?.data, inputs.length, dimension);
-  const diagnostics: OutputDiagnostics = {
-    invalidOutputReason: value === null ? 'schema-mismatch' : null,
-    effectiveOutputLimit: null,
-    reasoningOutputTokens: null,
-  };
-  return {
-    value,
-    diagnostics,
-    tokens: {
-      input: count(response?.usage?.prompt_tokens),
-      output: null,
-      cacheRead: null,
       cacheWrite: null,
     },
     reported: reportedCost(

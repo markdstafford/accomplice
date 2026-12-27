@@ -7,18 +7,17 @@ import {
   aiProfiles,
   embeddingSpaces,
 } from './schema.js';
-import { deriveReadiness, localValidators } from './readiness.js';
+import { localReadiness, localValidators } from './readiness.js';
 import { spaceMembership } from './embedding-space.js';
 import {
   revisionById,
   parseRevision,
-  resolveTask,
-  snapshot,
   type AiReader,
   type AiWriter,
   type Revision,
 } from './configuration.js';
-import { sameDestination, supportsEmbeddingSettings } from './config.js';
+import { supportsEmbeddingSettings } from './config.js';
+import type { SelectedModel } from './routing.js';
 import type { Task } from './tasks.js';
 
 export type Execution = {
@@ -71,33 +70,21 @@ export function embeddingRevisionUsable(
   db: AiReader,
   revision: Revision,
 ): boolean {
+  // Persistent evidence is not enough when the runtime's file identity has changed.
   if (
-    revision.target.kind === 'subscription' ||
-    !supportsEmbeddingSettings(revision.settings)
+    revision.target.kind !== 'local' ||
+    !supportsEmbeddingSettings(revision.settings) ||
+    localValidators['node-llama-cpp'].check(revision.target, revision)
+      .status !== 'valid'
   )
     return false;
-  const target = dispatchTarget(db, revision);
-  const check = db
-    .select()
-    .from(aiTargetChecks)
-    .where(eq(aiTargetChecks.revisionId, revision.id))
-    .get();
-  if (target.kind === 'withdrawn') return false;
-  if (revision.target.kind === 'local') {
-    // Persistent evidence is not enough when the runtime's file identity has changed.
-    if (
-      localValidators['node-llama-cpp'].check(revision.target, revision)
-        .status !== 'valid'
-    )
-      return false;
-  }
   return (
-    deriveReadiness(
-      revision.target,
-      revision.model,
-      check,
-      target.kind === 'remote' ? target.endpoint : undefined,
-      target.kind === 'remote' ? target.credential : undefined,
+    localReadiness(
+      db
+        .select()
+        .from(aiTargetChecks)
+        .where(eq(aiTargetChecks.revisionId, revision.id))
+        .get(),
     ).status === 'ready'
   );
 }
@@ -111,51 +98,28 @@ export function selectEmbeddingRevision(
   );
 }
 
-export function selectRevision(
-  db: AiReader,
-  job: Execution,
-  task: Task,
-  spaceId?: string,
-) {
+/** An embedding job keeps the revision it started with. */
+export function selectEmbedding(db: AiReader, job: Execution, spaceId: string) {
   const pin = findPin(db, job);
-  if (spaceId && task !== 'embedding')
-    throw new Error('Expected embedding task');
-  if (!pin) {
-    if (!spaceId) return { ...resolveTask(db, task), pinned: false as const };
-    const revision = selectEmbeddingRevision(db, spaceId);
-    return revision
-      ? { status: 'ready' as const, revision, pinned: false as const }
-      : {
-          status: 'blocked' as const,
-          revision: undefined,
-          reason: blockedSpace(spaceId),
-          pinned: false as const,
-        };
-  }
-  if (pin.task !== task) throw new Error('AI job task changed');
-  const revision = revisionById(db, pin.revisionId);
-  if (!revision) throw new Error('Missing AI job revision');
-  if (spaceId) {
-    const membership = spaceMembership(db, revision.id);
-    if (
-      membership?.id !== spaceId ||
-      !['serving', 'building'].includes(membership.status) ||
-      !embeddingRevisionUsable(db, revision)
-    ) {
-      return {
+  const revision = pin
+    ? revisionById(db, pin.revisionId)
+    : selectEmbeddingRevision(db, spaceId);
+  if (pin && !revision) throw new Error('Missing AI job revision');
+  const membership = revision && spaceMembership(db, revision.id);
+  return revision &&
+    membership?.id === spaceId &&
+    ['serving', 'building'].includes(membership.status) &&
+    embeddingRevisionUsable(db, revision)
+    ? { status: 'ready' as const, revision }
+    : {
         status: 'blocked' as const,
         revision: undefined,
         reason: blockedSpace(spaceId),
-        pinned: true as const,
       };
-    }
-  }
-  return { status: 'ready' as const, revision, pinned: true as const };
 }
 export function pinExecution(
   db: AiWriter,
   job: Execution,
-  task: Task,
   revisionId: string,
   now: number,
 ) {
@@ -164,60 +128,24 @@ export function pinExecution(
       jobId: job.id,
       triggerSeq: job.lastTriggerSeq,
       firstReadyAttemptId: job.attemptId,
-      task,
+      task: 'embedding',
       revisionId,
       resolvedAtMs: now,
     })
     .onConflictDoNothing()
     .run();
 }
-export function dispatchTarget(db: AiReader, revision: Revision) {
-  if (revision.target.kind === 'local') return { kind: 'local' as const };
-  if (revision.target.kind === 'subscription')
-    return { kind: 'subscription' as const };
-  const state = snapshot(db);
-  const endpoint = state.endpoints.find(
-    (row) => row.id === revision.endpointId,
-  );
-  if (!endpoint || !sameDestination(endpoint, revision.target))
-    return { kind: 'withdrawn' as const };
-  const credential = state.credentials.find(
-    (row) => row.id === endpoint.credentialId,
-  );
-  const check = db
-    .select()
-    .from(aiTargetChecks)
-    .where(eq(aiTargetChecks.revisionId, revision.id))
-    .get();
-  const nativeSchema =
-    check?.endpointVersion === endpoint.version &&
-    check.credentialVersion === (credential?.version ?? null)
-      ? check.nativeSchema
-      : null;
-  return { kind: 'remote' as const, endpoint, credential, nativeSchema };
-}
-export function provenance(task: Task, revision: Revision) {
-  const { profileId, id, revisionNumber, settings, model, target } = revision;
+/** What a saved language result says about the model that made it. */
+export function provenance(task: Task, selected: SelectedModel) {
+  const { revision, connection, endpoint, identity } = selected;
   return {
     task,
-    profileId,
-    revisionId: id,
-    revisionNumber,
-    model,
-    settings,
-    ...(target.kind === 'remote'
-      ? {
-          endpointId: target.endpointId,
-          protocol: target.protocol,
-          ...(target.pinnedModelVersion && {
-            configuredModelVersion: target.pinnedModelVersion,
-          }),
-        }
-      : target.kind === 'subscription'
-        ? {
-            provider: 'claude-team' as const,
-            bindingRevision: target.bindingRevision,
-          }
-        : { runtime: target.runtime }),
+    profileId: revision.profileId,
+    revisionId: revision.id,
+    revisionNumber: revision.revisionNumber,
+    model: revision.model,
+    settings: revision.settings,
+    provider: endpoint?.protocol ?? connection.kind,
+    identity,
   };
 }

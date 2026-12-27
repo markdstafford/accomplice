@@ -427,7 +427,7 @@ export async function boot(
           );
           managedSecrets.start();
           const permits = new SendPermits();
-          // Without a private secret store this Mac's Claude sign-in is off limits.
+          // Claude Code keeps its sign-ins in the Keychain, private or not.
           const claude =
             injected.claudeRuntime ??
             (memoryMode
@@ -458,11 +458,16 @@ export async function boot(
                 permits,
                 injected.aiFetch,
                 permit,
+                (code, login) =>
+                  app?.log.warn(
+                    { code, ...(login && { login }) },
+                    'Claude sign-in cleanup',
+                  ),
               ));
           worker.attachBroker(broker(worker, adapters, permits), () =>
             aiHttp.scheduleChecks(),
           );
-          aiHttp.scheduleChecks();
+          aiHttp.start();
           void deps.ai.reconcile().catch(() => {
             if (!stopping)
               app?.log.warn(
@@ -525,10 +530,11 @@ export async function boot(
     conversations?.beginDrain();
     covered?.beginDrain();
     sources?.beginDrain();
-    ai?.close();
+    const signInsEnded = ai?.close();
     managedSecrets?.beginDrain();
     for (const cleanup of [
       ['http', () => app?.close()],
+      ['claude-sign-in', () => signInsEnded],
       ['slack-live', () => slackLive?.close()],
       ['slack', () => sources?.close()],
       ['reader', () => reader?.close()],

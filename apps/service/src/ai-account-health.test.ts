@@ -46,7 +46,7 @@ test('an account that is out of reach when the service starts keeps its choices'
       recipe: 'summary',
     });
   });
-  s.accounts.set(id, gone);
+  s.shows(id, gone);
   // The start of the service closes the lost send and looks at the account.
   s.db.transaction((tx) => s.dispatch.runtime.settleUnowned(tx));
   s.ask('summary', 'one');
@@ -66,7 +66,7 @@ test('an account that is out of reach when the service starts keeps its choices'
 
 test('a look that cannot be saved is repeated ever more slowly', async () => {
   const { s, id } = await account();
-  s.accounts.set(id, gone);
+  s.shows(id, gone);
   s.ask('summary', 'one');
   await s.turn();
   s.disk.full = true;
@@ -188,7 +188,7 @@ test('after an outage, a new check goes before the ones that met it', async () =
   s.ask('summary', 'also-slow');
   await s.turn();
   expect(s.connection(id)).toMatchObject({ reason: 'not-responding' });
-  s.accounts.set(id, gone);
+  s.shows(id, gone);
   s.ask('summary', 'fresh');
   await s.turn();
   s.sent.length = 0;

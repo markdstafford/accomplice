@@ -1,7 +1,12 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readUsage, resolveCheck } from '@accomplice/ai';
+import {
+  connectionById,
+  observeSession,
+  readUsage,
+  resolveCheck,
+} from '@accomplice/ai';
 import { ApplicationDatabase } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
@@ -164,17 +169,20 @@ test('a Claude account answers too, and a lost send is not repeated in the next 
   const prompts: string[] = [];
   const claudeRuntime: ClaudeRuntime = {
     inspect: async () => ({ kind: 'matching', value: seat }),
-    prepare: async () => ({
-      kind: 'matching',
-      value: {
-        account: seat,
-        submit: async ({ prompt }) => {
-          prompts.push(prompt);
-          return answer;
+    async prepare(login) {
+      expect(login).toBe(seat.login);
+      return {
+        kind: 'matching',
+        value: {
+          account: seat,
+          submit: async ({ prompt }) => {
+            prompts.push(prompt);
+            return answer;
+          },
+          close() {},
         },
-        close() {},
-      },
-    }),
+      };
+    },
   };
   const run = () =>
     runGroupingMaintenance([input], {
@@ -184,6 +192,24 @@ test('a Claude account answers too, and a lost send is not repeated in the next 
       wait: async () => {},
     });
   try {
+    // The installed Claude Code needs the folder of this account.
+    expect(
+      await runGroupingMaintenance([input], {
+        accountHome: home,
+        env: {},
+        slots: { get: async () => undefined },
+        wait: async () => {},
+      }),
+    ).toEqual(['failed']);
+    const after = new ApplicationDatabase(filename);
+    after.transaction(({ db: tx }) => {
+      const connection = connectionById(tx, 'claude')!;
+      expect(connection.pause).toMatchObject({ reason: 'sign-in-required' });
+      const value = { ...seat, models: seat.models };
+      observeSession(tx, connection.id, { kind: 'matching', value }, 1);
+    });
+    after.close();
+
     expect(await run()).toEqual(['failed']);
     expect(prompts).toHaveLength(1);
     vi.useFakeTimers({ toFake: ['Date'] });

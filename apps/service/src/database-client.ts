@@ -26,6 +26,7 @@ import type {
   AiPrepared,
   AiRead,
   BindingObservation,
+  FinishedSignIn,
 } from './ai-writer.js';
 import type { SourceState, SourceWrite } from './sources/state.js';
 import type { ContractReply } from '@accomplice/contract';
@@ -294,6 +295,9 @@ export class DatabaseWorker
   }
   async aiObserveCredential(observation: BindingObservation) {
     await this.#call({ op: 'ai_observe_credential', observation });
+  }
+  async aiFinishSignIn(result: FinishedSignIn) {
+    await this.#call({ op: 'ai_finish_sign_in', result });
   }
   async aiObserveConnection(seen: ConnectionObservation) {
     await this.#call({ op: 'ai_observe_connection', seen });

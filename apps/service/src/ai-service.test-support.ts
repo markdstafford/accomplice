@@ -1,6 +1,10 @@
 import {
   checkSteps,
   claudeKind,
+  connectionById,
+  connectionsInUse,
+  loginOf,
+  recoverAi,
   type Edit,
   type Recipe,
   type SessionAccount,
@@ -65,10 +69,17 @@ export function aiService({
   });
   /** Every prompt that left, by connection, with the check that asked. */
   const sent: { to: string; check: string }[] = [];
+  /** The private sign-in that each Claude prompt used. */
+  const sentAs: string[] = [];
   const probes: string[] = [];
+  /** Private sign-ins that exist, and what the owner does in the browser. */
+  const folders = new Set<string>();
+  const browsers = new Map<string, (signedIn: boolean) => void>();
+  const signOut = { works: true, asked: [] as string[] };
+  const connectionOf = new Map<string, string>();
   const published: string[] = [];
-  /** What each sign-in shows, by connection. */
-  const accounts = new Map<string, SessionObservation>();
+  /** What each private sign-in shows. */
+  const shown = new Map<string, SessionObservation>();
   const looks: string[] = [];
   /** Stands in for a full disk while a look is being saved. */
   const disk = { full: false };
@@ -88,11 +99,17 @@ export function aiService({
       }),
   };
   const checkOf = (prompt: string) => /Synthetic (\S+)/.exec(prompt)?.[1] ?? '';
-  const look = (login: string) =>
-    accounts.get(login) ?? { kind: 'unavailable' as const };
+  const signedOut = {
+    kind: 'incompatible',
+    reason: 'sign-in-required',
+  } as const;
+  const look = (login: string): SessionObservation =>
+    folders.has(login)
+      ? (shown.get(login) ?? { kind: 'unavailable' })
+      : signedOut;
   const runtime: ClaudeRuntime = {
     async inspect(login) {
-      looks.push(login);
+      looks.push(connectionOf.get(login)!);
       return look(login);
     },
     async prepare(login, expected) {
@@ -107,11 +124,37 @@ export function aiService({
           close() {},
           async submit({ prompt }) {
             const check = checkOf(prompt);
-            sent.push({ to: login, check });
-            return answers.claude(login, check);
+            const to = connectionOf.get(login)!;
+            sent.push({ to, check });
+            sentAs.push(login);
+            return answers.claude(to, check);
           },
         },
       };
+    },
+    logins: {
+      async signIn(login, _expiresAt, signal) {
+        folders.add(login);
+        connectionOf.set(
+          login,
+          db.read((r) =>
+            connectionsInUse(r).find((c) => c.signIn?.attempt === login),
+          )!.id,
+        );
+        return new Promise((resolve) => {
+          const end = (signedIn: boolean) => {
+            browsers.delete(login);
+            resolve(signedIn);
+          };
+          browsers.set(login, end);
+          signal.addEventListener('abort', () => end(false));
+        });
+      },
+      list: async () => [...folders],
+      async forget(login) {
+        signOut.asked.push(login);
+        return signOut.works && folders.delete(login);
+      },
     },
   };
   let api = '';
@@ -142,6 +185,7 @@ export function aiService({
     Date.now,
     (tx) => db.afterCommit(tx, () => http.scheduleChecks()),
   );
+  const reports: [string, string | undefined][] = [];
   const writer = new AiWriter(
     db,
     new SecretMetadata(db),
@@ -150,26 +194,34 @@ export function aiService({
     undefined,
     dispatch.runtime,
   );
-  const http: AiHttp = new AiHttp(
-    {
-      aiRead: async (read) => writer.read(read),
-      aiPrepare: async (request) => writer.prepare(request),
-      aiCommit: async (commit) => writer.commit(commit),
-      aiObserveCredential: async (seen) => writer.observeCredential(seen),
-      aiObserveConnection: async (seen) => {
-        if (disk.full) throw new Error('synthetic full disk');
-        writer.observeConnection(seen);
+  const openHttp = () =>
+    new AiHttp(
+      {
+        aiRead: async (read) => writer.read(read),
+        aiPrepare: async (request) => writer.prepare(request),
+        aiCommit: async (commit) => writer.commit(commit),
+        aiObserveCredential: async (seen) => writer.observeCredential(seen),
+        aiFinishSignIn: async (result) => {
+          if (disk.full) throw new Error('synthetic full disk');
+          writer.finishSignIn(result);
+        },
+        aiObserveConnection: async (seen) => {
+          if (disk.full) throw new Error('synthetic full disk');
+          writer.observeConnection(seen);
+        },
       },
-    },
-    {
-      readAi: async () => null,
-      aiPresence: async () => 'absent',
-    } as unknown as ManagedSecrets,
-    db,
-    adapters,
-    permits,
-    fetch,
-  );
+      {
+        readAi: async () => null,
+        aiPresence: async () => 'absent',
+      } as unknown as ManagedSecrets,
+      db,
+      adapters,
+      permits,
+      fetch,
+      undefined,
+      (code, login) => reports.push([code, login]),
+    );
+  let http = openHttp();
   const ai = new AiJobs(
     db,
     jobs,
@@ -233,6 +285,13 @@ export function aiService({
     reason: string | null;
     nextCheckAtMs: number | null;
     review: { call: string; ready: boolean } | null;
+    account: string | null;
+    signIn: {
+      attempt: string;
+      state: string;
+      account: string | null;
+      reason: string | null;
+    } | null;
   };
   const connections = () =>
     (writer.read({ kind: 'connections' }).body as { items: Saved[] }).items;
@@ -256,15 +315,27 @@ export function aiService({
   return {
     db,
     jobs,
-    http,
+    get http() {
+      return http;
+    },
     writer,
+    /** What a new process does with the same database and folders. */
+    restart() {
+      db.transaction((tx) => recoverAi(tx, Date.now(), unblockCheck(jobs)(tx)));
+      http = openHttp();
+      http.start();
+    },
+    reports,
     permits,
     dispatch,
     sent,
+    sentAs,
     probes,
     published,
-    accounts,
     looks,
+    folders,
+    browsers,
+    signOut,
     disk,
     answers,
     edit,
@@ -276,26 +347,57 @@ export function aiService({
       label: name + ' account',
       models,
     }),
-    /** The sign-in shows this account from now on. */
-    matches(id: string, name: string, models?: string[]) {
-      accounts.set(id, {
-        kind: 'matching',
-        value: this.account(name, models),
-      });
+    login: (id: string) => db.read((r) => loginOf(r, connectionById(r, id)!))!,
+    /** The account in use shows this from now on. */
+    shows(id: string, seen: SessionObservation) {
+      shown.set(this.login(id), seen);
     },
-    /** Add a subscription and look at its sign-in, as the owner does. */
-    async signIn(name: string, models?: string[], provider = claudeKind) {
-      const id = 'connection-' + name;
-      this.matches(id, name, models);
-      const { version } = await change<Saved>({
+    matches(id: string, name: string, models?: string[]) {
+      const value = this.account(name, models);
+      this.shows(id, { kind: 'matching', value });
+    },
+    add: (name: string, provider = claudeKind) =>
+      change<Saved>({
         kind: 'subscription',
-        id,
+        id: 'connection-' + name,
         provider,
         label: name,
+      }).then(({ id }) => id),
+    /** Open the browser to sign in. Returns the attempt. */
+    async open(id: string) {
+      const { state, version } = connection(id);
+      const attempt = randomUUID();
+      await change({
+        kind: state === 'setup' ? 'start-sign-in' : 'sign-in-again',
+        id,
+        expectedVersion: version,
+        attempt,
       });
-      await change({ kind: 'recheck', id, expectedVersion: version });
+      return attempt;
+    },
+    /** Sign in with the browser as this account. */
+    async browse(
+      attempt: string,
+      name: string,
+      models?: string[],
+      seen?: SessionObservation,
+    ) {
+      const value = this.account(name, models);
+      shown.set(attempt, seen ?? { kind: 'matching', value });
+      browsers.get(attempt)?.(true);
+      await vi.advanceTimersByTimeAsync(0);
+    },
+    /** Add a subscription and sign in to it, as the owner does. */
+    async signIn(name: string, models?: string[], provider?: string) {
+      const id = await this.add(name, provider);
+      await this.browse(await this.open(id), name, models);
       return id;
     },
+    decide: (
+      id: string,
+      kind: 'confirm-account' | 'cancel-sign-in',
+      attempt = connection(id).signIn!.attempt,
+    ) => edit({ kind, id, attempt, expectedVersion: connection(id).version }),
     async addKey() {
       await change({ kind: 'endpoint', id: 'api', value: address });
       return (api = connections().find((c) => c.endpointId === 'api')!.id);
@@ -348,7 +450,7 @@ export function aiService({
     /** Let everything that is due happen. */
     turn: (ms = 1000) => vi.advanceTimersByTimeAsync(ms),
     async close() {
-      http.close();
+      void http.close();
       const stop = jobs.stop();
       await vi.advanceTimersByTimeAsync(jobs.tuning.drainMs + 1);
       await stop;

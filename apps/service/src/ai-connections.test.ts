@@ -69,7 +69,7 @@ test('stopping any one connection leaves the other two sending', async () => {
   const all = await three();
   const { s, a, b, key } = all;
   // Signed out: only its owner can start it again.
-  s.accounts.set(a, signedOut);
+  s.shows(a, signedOut);
   expect(await askAll(all, 'first')).toEqual([b, key].sort());
   expect(s.connection(a)).toMatchObject({ reason: 'sign-in-required' });
   s.matches(a, 'a');
@@ -79,7 +79,7 @@ test('stopping any one connection leaves the other two sending', async () => {
   expect(s.sent).toEqual([{ to: a, check: 'first-a' }]);
 
   // Out of reach: it is looked at again, and comes back by itself.
-  s.accounts.set(b, gone);
+  s.shows(b, gone);
   expect(await askAll(all, 'second')).toEqual([a, key].sort());
   s.matches(b, 'b');
   s.sent.length = 0;
@@ -296,19 +296,15 @@ test('confirming the same account again leaves every choice working', async () =
 
 test('the same account cannot be connected twice', async () => {
   const { s, a } = await three();
-  await expect(s.signIn('a-again')).resolves.toBeTruthy();
-  const id = 'connection-second';
-  s.matches(id, 'a');
-  await s.change({
-    kind: 'subscription',
-    id,
-    provider: 'claude-subscription',
-    label: 'x',
+  const id = await s.add('second');
+  const attempt = await s.open(id);
+  await s.browse(attempt, 'a');
+  expect(s.connection(id)).toMatchObject({
+    state: 'setup',
+    account: null,
+    signIn: { attempt, state: 'already-connected', account: null },
   });
-  expect(await s.act(id, 'recheck')).toMatchObject({
-    status: 409,
-    body: { error: { code: 'ai_account_connected' } },
-  });
+  expect(s.folders).not.toContain(attempt);
   expect(s.connection(a)).toMatchObject({ state: 'active', reason: null });
 });
 
@@ -378,6 +374,11 @@ test('a new kind of connection needs no change to the sender', async () => {
       ...adapters,
       // No program version, model list, answer cap or exact size.
       [kind]: {
+        logins: {
+          signIn: async () => true,
+          list: async () => [],
+          forget: async () => true,
+        },
         inspect: async () => ({
           kind: 'matching',
           value: { identity: 'made-up', label: 'Made up', models: null },

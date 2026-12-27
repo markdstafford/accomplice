@@ -68,7 +68,8 @@ export async function signIn(client: Client, name = 'Invented account') {
   const created = await client.createAiConnection(request);
   expect(await client.createAiConnection(request)).toEqual(created);
   expect(created).toMatchObject({ state: 'setup', account: null });
-  const connection = await recheck(client, created.id);
+  const { login } = await browse(client, created.id, 'start-sign-in');
+  const connection = await connectionById(client, created.id);
   expect(connection).toMatchObject({
     state: 'active',
     billing: 'subscription',
@@ -85,7 +86,25 @@ export async function signIn(client: Client, name = 'Invented account') {
       settings: {},
     },
   });
-  return { connection, profile };
+  return { connection, profile, login };
+}
+/** Sign in with a browser that answers at once. Returns the private sign-in. */
+async function browse(
+  client: Client,
+  id: string,
+  action: 'start-sign-in' | 'sign-in-again',
+) {
+  const { version } = await connectionById(client, id);
+  const { signIn } = await client.changeAiConnection({
+    params: { id },
+    body: { action, expectedVersion: version },
+  });
+  expect(signIn).toMatchObject({ state: 'waiting', account: null });
+  await waitFor(
+    async () => (await connectionById(client, id)).signIn === null || undefined,
+    { description: 'signed in', deadlineMs: 6000, intervalMs: 20 },
+  );
+  return { login: signIn!.attempt };
 }
 export const connectionById = async (client: Client, id: string) =>
   (await client.listAiConnections({})).items.find((item) => item.id === id)!;
@@ -102,7 +121,7 @@ export async function recheck(client: Client, id: string) {
  */
 export async function setUpSummary(
   client: Client,
-  cutOff: (connectionId: string) => Promise<unknown>,
+  cutOff: (login: string) => Promise<unknown>,
 ) {
   const main = await signIn(client, 'Other account');
   const summary = await signIn(client);
@@ -113,7 +132,7 @@ export async function setUpSummary(
     ],
   });
   expect(settings.enabled).toBe(false);
-  await cutOff(main.connection.id);
+  await cutOff(main.login);
   expect(await recheck(client, main.connection.id)).toMatchObject({
     reason: 'not-responding',
   });

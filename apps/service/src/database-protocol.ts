@@ -36,6 +36,7 @@ import type {
   AiPrepared,
   AiRead,
   BindingObservation,
+  FinishedSignIn,
 } from './ai-writer.js';
 import type { SourceState, SourceWrite } from './sources/state.js';
 import type { ContractReply } from '@accomplice/contract';
@@ -126,6 +127,7 @@ export interface AiDatabase {
   aiPrepare(request: AiEditRequest): Promise<AiPrepared>;
   aiCommit(commit: AiCommit): Promise<ContractReply>;
   aiObserveCredential(observation: BindingObservation): Promise<void>;
+  aiFinishSignIn(result: FinishedSignIn): Promise<void>;
   aiObserveConnection(seen: ConnectionObservation): Promise<void>;
 }
 
@@ -267,6 +269,7 @@ export type Operation =
   | { op: 'ai_prepare'; request: AiEditRequest }
   | { op: 'ai_commit'; commit: AiCommit }
   | { op: 'ai_observe_credential'; observation: BindingObservation }
+  | { op: 'ai_finish_sign_in'; result: FinishedSignIn }
   | { op: 'ai_observe_connection'; seen: ConnectionObservation }
   | { op: 'slack_state'; now: number }
   | { op: 'source_lookup'; action: ActionIdentity }

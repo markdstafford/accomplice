@@ -1341,7 +1341,7 @@ test('a Claude summary waits until AI is turned on and publishes through the nor
   seedSource();
   const server = await launch(undefined, false, false, undefined, 'installed');
   const { client } = server;
-  const { connection, profile } = await summaryAccount(server);
+  const { login, profile } = await summaryAccount(server);
   const { address, messageId } = await postMessage(server);
   await server.state({ advance: 60_000 });
   expect(await server.state()).toMatchObject({ claudeCalls: [], calls: [] });
@@ -1399,7 +1399,7 @@ test('a Claude summary waits until AI is turned on and publishes through the nor
     });
   expect(await server.state()).toMatchObject({
     calls: [],
-    claudeCalls: [{ recipe: 'summary', limit: 4096, login: connection.id }],
+    claudeCalls: [{ recipe: 'summary', limit: 4096, login }],
     secretReads: 0,
     safe: true,
     diagnosticSafe: true,
@@ -1964,7 +1964,7 @@ test.each(['split-large', 'split-multi'] as const)(
   async (mode) => {
     seedSource();
     const server = await launch(undefined, false, false, undefined, true);
-    const { connection } = await enableSplit(server);
+    const { login } = await enableSplit(server);
     await server.state({ mode });
     const affected = await postMessage(server, 5);
     await vi.waitFor(
@@ -1979,9 +1979,7 @@ test.each(['split-large', 'split-multi'] as const)(
       state.claudeCalls.filter(
         ({ recipe }: { recipe: string }) => recipe === 'grouping-split',
       ),
-    ).toEqual([
-      { recipe: 'grouping-split', limit: 16384, login: connection.id },
-    ]);
+    ).toEqual([{ recipe: 'grouping-split', limit: 16384, login }]);
     await vi.waitFor(
       () => {
         expect(splitUsage()).toEqual([{ outcome: 'success', reason: null }]);
@@ -2231,7 +2229,7 @@ test.each([
       undefined,
       'installed',
     );
-    const { connection } = await summaryAccount(server);
+    const { connection, login } = await summaryAccount(server);
     await server.state({ mode });
     const { address } = await postMessage(
       server,
@@ -2297,7 +2295,7 @@ test.each([
       claudeCalls: Array.from({ length: ambiguous ? 2 : 1 }, () => ({
         recipe: 'summary',
         limit: 4096,
-        login: connection.id,
+        login,
       })),
       diagnosticSafe: true,
     });
@@ -2347,7 +2345,7 @@ test.each([
       undefined,
       'installed',
     );
-    const { connection } = await summaryAccount(server);
+    const { login } = await summaryAccount(server);
     await server.state({ mode: 'valid-none-init' });
     const {
       address,
@@ -2408,8 +2406,8 @@ test.each([
     expect(await server.state({ advance: 60 * 60_000 })).toMatchObject({
       calls: [],
       claudeCalls: [
-        { recipe: 'summary', limit: 4096, login: connection.id },
-        { recipe: 'summary', limit: 4096, login: connection.id },
+        { recipe: 'summary', limit: 4096, login },
+        { recipe: 'summary', limit: 4096, login },
       ],
       diagnosticSafe: true,
     });

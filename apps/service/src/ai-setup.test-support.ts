@@ -2,7 +2,7 @@ import {
   applyEdit,
   connectionForEndpoint,
   languageSettingsRow,
-  observeSession,
+  finishSignIn,
   planEdit,
   type AiFetch,
   type Edit,
@@ -119,17 +119,20 @@ export function chooseClaude(db: ApplicationDatabase, id = 'claude') {
     label: 'Claude',
   });
   const account = { identity: 'made-up-seat', label: 'Made up' };
+  const attempt = 'made-up-sign-in';
+  ai.edit({ kind: 'start-sign-in', id, expectedVersion: 1, attempt });
   db.transaction((tx) =>
-    observeSession(
+    finishSignIn(
       tx.db,
       id,
+      attempt,
       { kind: 'matching', value: { ...account, models: [model] } },
       1,
     ),
   );
   ai.profile(id, id, model);
   ai.configure({ main: id, enabled: true });
-  return { ...account, models: [model] };
+  return { ...account, models: [model], login: attempt };
 }
 
 /** Connect a provider through the API, with a profile for each named model. */

@@ -21,6 +21,7 @@ import {
   type Recipe,
   type SessionObservation,
 } from '@accomplice/ai';
+import { SignIns } from './ai-sign-ins.js';
 import { routes, type ErrorCode, type OperationId } from '@accomplice/contract';
 import type { ActionIdentity, CommittedReader } from '@accomplice/store';
 import { validBearer } from './access.js';
@@ -55,12 +56,15 @@ export class AiHttp {
     { due: number; delay: number; at: number }
   >();
   readonly #stop = new AbortController();
+  readonly #signIns: SignIns;
 
+  /** Resolves once the sign-ins under way have ended. */
   close() {
     this.#closed = true;
     this.#stop.abort();
     clearTimeout(this.#timer);
     for (const timer of this.#checks.values()) clearTimeout(timer);
+    return this.#signIns.close();
   }
 
   async credentialUnavailable(observation: { id: string; version: number }) {
@@ -89,8 +93,25 @@ export class AiHttp {
     private readonly permits: SendPermits,
     private readonly fetchPort?: AiFetch,
     private readonly permit?: PublicationPermit,
-  ) {}
+    report: (code: string, login?: string) => void = () => {},
+  ) {
+    this.#signIns = new SignIns(
+      db,
+      reader,
+      adapters,
+      (connectionId) => {
+        this.permits.withdraw(connectionId);
+        this.scheduleChecks();
+      },
+      report,
+    );
+  }
 
+  /** Go on from what the database says. */
+  start() {
+    this.scheduleChecks();
+    this.#signIns.follow();
+  }
   /**
    * Look at each signed-in account when its time comes, while AI is on. The
    * time is saved, so a restart or a pause in service keeps it.
@@ -108,15 +129,16 @@ export class AiHttp {
         : [],
     );
     for (const connection of waiting) {
-      const { id, nextCheckAtMs } = connection;
+      const { id, nextCheckAtMs, login } = connection;
       const inspect = this.adapters[connection.kind]?.inspect;
-      if (nextCheckAtMs === null || !inspect || this.#looking.has(id)) continue;
+      if (nextCheckAtMs === null || !inspect || !login) continue;
+      if (this.#looking.has(id)) continue;
       const unsaved = this.#unsaved.get(id);
       const failed = unsaved?.due === nextCheckAtMs ? unsaved : undefined;
       const timer = setTimeout(
         () => {
           this.#looking.add(id);
-          void inspect(connection.login, this.#stop.signal)
+          void inspect(login, this.#stop.signal)
             .then((value) => this.observe(connection, value))
             .then(
               () => this.#unsaved.delete(id),
@@ -293,6 +315,7 @@ export class AiHttp {
         // The edit may have committed even when its reply was lost.
         this.permits.withdraw();
         this.scheduleChecks();
+        this.#signIns.follow();
       }
     };
     return secret === undefined
@@ -308,6 +331,33 @@ const recipeOf = (choice: { check: string; step: string }): Recipe | '' =>
       checkSteps[recipe].check === choice.check &&
       checkSteps[recipe].step === choice.step,
   ) ?? '';
+
+function connectionEdit(
+  id: string,
+  body: Input<'changeAiConnection'>['body'],
+): Edit {
+  const { expectedVersion } = body;
+  switch (body.action) {
+    case 'edit-typed-models':
+      return {
+        kind: 'typed-models',
+        id,
+        expectedVersion,
+        models: body.models,
+      };
+    case 'review-hold':
+      return { kind: body.action, id, expectedVersion, call: body.call };
+    case 'start-sign-in':
+    case 'sign-in-again':
+      return { kind: body.action, id, expectedVersion, attempt: randomUUID() };
+    case 'confirm-account':
+    case 'cancel-sign-in':
+      return { kind: body.action, id, expectedVersion, attempt: body.attempt };
+    case 'recheck':
+    case 'disconnect':
+      return { kind: body.action, id, expectedVersion };
+  }
+}
 
 export function aiHandlers(
   get: () => AiHttp,
@@ -351,20 +401,12 @@ export function aiHandlers(
       });
     },
     listAiConnections: () => get().read({ kind: 'connections' }),
-    changeAiConnection: (input: Input<'changeAiConnection'>) => {
-      const { id } = input.params;
-      const { body } = input;
-      const { expectedVersion } = body;
-      return mutate(
+    changeAiConnection: (input: Input<'changeAiConnection'>) =>
+      mutate(
         'changeAiConnection',
         input,
-        body.action === 'edit-typed-models'
-          ? { kind: 'typed-models', id, expectedVersion, models: body.models }
-          : body.action === 'review-hold'
-            ? { kind: body.action, id, expectedVersion, call: body.call }
-            : { kind: body.action, id, expectedVersion },
-      );
-    },
+        connectionEdit(input.params.id, input.body),
+      ),
     createAiConnection: (input: Input<'createAiConnection'>) =>
       mutate('createAiConnection', input, {
         kind: 'subscription',

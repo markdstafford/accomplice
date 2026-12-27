@@ -30,17 +30,20 @@ test.each(['API key', 'Claude'] as const)(
       adapters = {
         'claude-subscription': claudeAdapter({
           inspect: async () => ({ kind: 'matching', value: account }),
-          prepare: async () => ({
-            kind: 'matching',
-            value: {
-              account,
-              async submit() {
-                prompts++;
-                return { kind: 'complete', text };
+          async prepare(login) {
+            expect(login).toBe(account.login);
+            return {
+              kind: 'matching',
+              value: {
+                account,
+                async submit() {
+                  prompts++;
+                  return { kind: 'complete', text };
+                },
+                close() {},
               },
-              close() {},
-            },
-          }),
+            };
+          },
         }),
       };
     } else {
@@ -77,3 +80,19 @@ test.each(['API key', 'Claude'] as const)(
     expect(prompts).toBe(1);
   },
 );
+
+test('the lab sends nothing when the account has no folder of its own', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'attention-lab-'));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const data = canonicalDirectory(home);
+  mkdirSync(data, { recursive: true, mode: 0o700 });
+  const db = new ApplicationDatabase(join(data, 'accomplice.sqlite'));
+  onTestFinished(() => db.close());
+  db.migrate();
+  chooseClaude(db);
+  // The composition that `attention:evaluate` uses, with no Claude to fall back to.
+  const lab = await openAttentionEvaluation({ accountHome: home, env: {} });
+  onTestFinished(() => lab?.close());
+  const ask = lab?.broker.run('unstructured-rules', 'x', schema, () => true);
+  expect(await ask).toBeUndefined();
+});

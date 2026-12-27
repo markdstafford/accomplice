@@ -1,4 +1,5 @@
 // Invented events only. No executable, SDK module, or provider request is started.
+import { ClaudeFolders } from '../dist/claude-folders.js';
 import { installedClaude } from '../dist/claude-runtime.js';
 
 export const sentinels = [
@@ -121,6 +122,7 @@ const cases = {
 
 /** The accounts in `cutOff` cannot be reached, so work for them only waits. */
 export const reachable = (runtime, cutOff) => ({
+  logins: runtime.logins,
   inspect: async (login, signal) =>
     cutOff.has(login)
       ? { kind: 'unavailable' }
@@ -130,6 +132,19 @@ export const reachable = (runtime, cutOff) => ({
       ? { kind: 'unavailable' }
       : runtime.prepare(login, expected, signal),
 });
+
+/** Real folders, and a browser that signs in at once. */
+export function fixtureLogins(directory) {
+  const folders = new ClaudeFolders(directory);
+  return {
+    signIn: async (login) => !!(await folders.create(login)),
+    list: () => folders.list(),
+    async forget(login) {
+      await folders.remove(login);
+      return true;
+    },
+  };
+}
 
 /** The real session checks over invented events, with an account for each login. */
 export function checkedClaudeFixture(directory, getMode, onSubmission) {
@@ -148,6 +163,7 @@ export function checkedClaudeFixture(directory, getMode, onSubmission) {
     return accounts.get(login);
   };
   return {
+    logins: fixtureLogins(directory),
     inspect: (login, signal) => at(login).inspect(login, signal),
     async prepare(login, expected, signal) {
       const session = await at(login).prepare(login, expected, signal);
@@ -174,6 +190,7 @@ function checkedAccount(directory, email, getMode, onSubmission) {
       };
     },
     spawn() {},
+    async signOut() {},
     async sdk() {
       return {
         version: '0.3.346',

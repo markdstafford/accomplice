@@ -16,6 +16,7 @@ import { SendPermits } from '../dist/ai-send-permits.js';
 import { claudeDiagnosticAppender } from '../dist/claude-diagnostics.js';
 import {
   checkedClaudeFixture,
+  fixtureLogins,
   reachable,
   safeDiagnostics,
 } from './claude-events.test-support.mjs';
@@ -256,7 +257,10 @@ process.once('message', async (init) => {
     const open = reader.readCommitted((db) =>
       db.all(sql`
         SELECT recipe FROM ai_subscription_calls
-        WHERE connection_id = ${login} AND status = 'possible'
+        WHERE status = 'possible' AND binding IN (
+          SELECT revision FROM ai_subscription_bindings
+          WHERE json_extract(binding, '$.login') = ${login}
+        )
       `),
     );
     const send = open.find(
@@ -362,6 +366,7 @@ process.once('message', async (init) => {
     };
   };
   const scripted = {
+    logins: fixtureLogins(directory),
     inspect: async (login) => look(login),
     async prepare(login) {
       prepares++;

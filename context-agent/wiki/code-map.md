@@ -1513,12 +1513,19 @@ job and foreground replay reconcile generated work from that suffix. The separat
 
 ### Claude accounts
 
+- `packages/ai/src/sign-ins.ts` holds the rules for an attempt to sign in: start, cancel, finish,
+  confirm, and which private sign-ins may exist. `apps/service/src/ai-sign-ins.ts` runs attempts
+  and removes sign-ins that the database no longer names, for any adapter with `logins`.
+  `claude-folders.ts` owns the private folders, and `claude-login.ts` is the helper process that
+  runs Claude's own sign-in. See
+  [the decision](../decisions/claude-private-sign-ins.md). Tests: `ai-sign-ins.test.ts` (the whole
+  flow over `aiService()`), `claude-folders.test.ts`, and `claude-login.int.test.ts` (the real helper
+  over a fake `claude` in `claude-login.test-fixture.sh`).
 - `apps/service/src/claude-inspect.ts` runs the pinned SDK in a private process and validates the
   CLI identity, exact model selection, options and terminal result. It checks the
   built-in Team guard and empty skill list before prompt handoff and again on init. Preflight shares one isolated
   launch descriptor with OS-derived `USER` across both installed child-launch methods
-  (`execFile` and the SDK spawn callback). Only the SDK accepts the exact case-folded
-  `claude team` label in addition to bare `team` or a nullish label. `claude-runtime.ts` forks and
+  (`execFile` and the SDK spawn callback). `claude-runtime.ts` forks and
   talks to it. The worker's private submit reply can carry a
   four-field rejection record, plus a fixed list of init checks only for `invalid-init`.
   `claude-inspect.ts` maps paths from the original init parse and sends the original completion

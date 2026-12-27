@@ -137,8 +137,20 @@
 - Input is limited to 65,536, counted as UTF-8 bytes plus 4,096 plus the answer allowance. An API key
   has no such limit. A question over the limit stops with `input-too-long` and asks for no permit.
 - The answer cutoff is 90 seconds (`claude-deadline.ts`).
-- Only Team plans are accepted until #234 stage 3.
-- `claude-inspect.ts` owns the isolated child. It compares first-party CLI Team sign-in against the
+- Each account has [a private sign-in](../decisions/claude-private-sign-ins.md) and never uses the one
+  this Mac already has. `claude-folders.ts` owns the folders, `claude-login.ts` the helper that runs
+  `claude auth login --claudeai`, and `ai-sign-ins.ts` the attempts and the cleanup. `signIn` on a
+  connection shows an attempt: `waiting` for up to five minutes, `confirm` for a different account,
+  or how the last one ended. The rules are in `packages/ai/src/sign-ins.ts`.
+- `installedClaude` is also what `runGroupingMaintenance` and `attention:evaluate` use. They read the
+  folders of the same data directory and never sign in or out.
+- Read from the pinned program: `auth status --json` exits 1 when signed out and still prints JSON.
+  It names a plan only as `pro`, `max`, `team` or `enterprise`, gives null for a free account, and
+  adds `apiKeySource` when a key could be used. The SDK's label is `Claude` and a display name such as
+  `Max 20x`. Check these again on an upgrade.
+- Those four plans are accepted. Another plan name, a key, or a label for a different plan is
+  `account-unverified`.
+- `claude-inspect.ts` owns the isolated child. It compares the first-party CLI sign-in against the
   SDK session's named account and organization, requires the exact selected model to be acknowledged,
   checks MCP status, and yields one prompt on that same session. It also verifies terminal session,
   model and completion evidence. A denied check yields nothing. SDK 0.3.346 is a pinned service
@@ -148,14 +160,16 @@
 - The [Team guard decision](../decisions/claude-team-builtin-guard.md) pins
   `cc-plugin-sec-default` at path `builtin`. Inspect and prepare require its exact
   `cc-plugin-sec-default@builtin` source, no other plugins, no reload errors or held
-  result, and empty commands, skills and MCP lists before handing off. Init repeats
-  the name/path check and rejects a conflicting source. Keep options invocation-local
+  result, and empty commands, skills and MCP lists before handing off. Other plans may
+  show that guard or an empty list. Init repeats the name/path check, needs the same number
+  of plugins, and rejects a conflicting source. Keep options invocation-local
   and requalify the fixed plugin IDs on CLI upgrades.
 - Sign-in detection (#122) adds only OS-derived `USER` to the shared allowlisted
-  environment for the CLI version and status commands and the SDK-spawned Claude process.
+  environment for every Claude command and the SDK-spawned process (`claudeLaunch`).
   A failed or blank OS lookup stops before starting either. The private worker's launch
-  environment is unchanged. The CLI still requires bare `team`; the SDK accepts an absent
-  or null label or exactly `team` or `claude team` after case folding, without trimming.
+  environment adds only the folder. The CLI's plan must be a bare name; the SDK accepts an
+  absent or null label, or that name with an optional `claude ` before and a size after,
+  after case folding, without trimming.
   The label does not replace matching the first-party email and organization, or the no-key
   check. The binding still uses the CLI organization ID. See
   [the launch decision](../decisions/claude-team-launch-username.md).

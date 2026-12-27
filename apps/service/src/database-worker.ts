@@ -1761,6 +1761,10 @@ async function start({
             ai.observeCredential(operation.observation);
             value = true;
             break;
+          case 'ai_finish_sign_in':
+            ai.finishSignIn(operation.result);
+            value = true;
+            break;
           case 'ai_observe_connection':
             ai.observeConnection(operation.seen);
             value = true;

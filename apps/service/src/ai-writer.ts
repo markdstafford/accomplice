@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   applyEdit,
   blockedCheck,
+  finishSignIn,
   ConfigError,
   planEdit,
   readConfiguration,
@@ -19,6 +20,7 @@ import {
   type Read,
   type ReadinessKey,
   type SessionObservation,
+  type SignInResult,
   type UsageQuery,
 } from '@accomplice/ai';
 import {
@@ -63,6 +65,12 @@ export type AiRead =
   | { kind: 'storage-gates' }
   | ({ kind: 'usage' } & UsageQuery)
   | { kind: 'embeddings-status' };
+/** How an attempt to sign in ended. */
+export type FinishedSignIn = {
+  id: string;
+  attempt: string;
+  value: SignInResult;
+};
 export type BindingObservation = {
   id: string;
   version: number;
@@ -104,6 +112,16 @@ export class AiWriter {
     this.database.transaction((tx) => {
       const before = readinessState(tx.db);
       this.runtime?.observed(tx, seen);
+      notifyReadiness(tx, before, this.unblock(tx));
+      this.readinessChanged?.(tx);
+    });
+  }
+  finishSignIn({ id, attempt, value }: FinishedSignIn) {
+    this.database.transaction((tx) => {
+      const before = readinessState(tx.db);
+      const write = () => finishSignIn(tx.db, id, attempt, value, Date.now());
+      if (this.runtime) this.runtime.edit(tx, write);
+      else write();
       notifyReadiness(tx, before, this.unblock(tx));
       this.readinessChanged?.(tx);
     });

@@ -1,7 +1,10 @@
 import process from 'node:process';
 import { LOCAL_ACCESS_ITEM, MemorySecretStore } from '@accomplice/store';
 import { boot } from '../dist/boot.js';
-import { checkedClaudeFixture, reachable } from './claude-events.test-support.mjs';
+import {
+  checkedClaudeFixture,
+  reachable,
+} from './claude-events.test-support.mjs';
 
 process.once('message', async ({ bearer }) => {
   const secrets = new MemorySecretStore();
@@ -30,19 +33,22 @@ process.once('message', async ({ bearer }) => {
     conversationFixture: {
       clock: true,
       ready(worker) {
-        process.on('message', async ({ id, command, advanceClockMs, ...sent }) => {
-          try {
-            if (sent.cutOff) cutOff.add(sent.cutOff);
-            if (advanceClockMs !== undefined)
-              await worker.advanceConversationFixtureClock(advanceClockMs);
-            const result = command
-              ? await worker.conversationFixture(command)
-              : submissions;
-            process.send({ id, result });
-          } catch {
-            process.send({ id, error: 'Boot fixture command failed' });
-          }
-        });
+        process.on(
+          'message',
+          async ({ id, command, advanceClockMs, ...sent }) => {
+            try {
+              if (sent.cutOff) cutOff.add(sent.cutOff);
+              if (advanceClockMs !== undefined)
+                await worker.advanceConversationFixtureClock(advanceClockMs);
+              const result = command
+                ? await worker.conversationFixture(command)
+                : submissions;
+              process.send({ id, result });
+            } catch {
+              process.send({ id, error: 'Boot fixture command failed' });
+            }
+          },
+        );
         process.send({ ready: true });
       },
     },

@@ -247,7 +247,7 @@ test('a refused check waits for a model that comes back while AI is off and its 
   s.answers.api = api;
   await s.configure({ enabled: true });
   await s.turn();
-  expect(s.connection(key)).toMatchObject({ reason: 'not-responding' });
+  expect(s.connection(key)).toMatchObject({ reason: 'server-error' });
   expect(s.sent).toHaveLength(2);
   await s.turn(60_000);
   expect(s.published.sort()).toEqual(['refused', 'slow']);
@@ -292,7 +292,7 @@ test('a refused question that comes back during an outage holds up no other', as
   s.answers.api = () => new Response('{}', { status: 503 });
   s.ask('summary', 'down');
   await s.turn();
-  expect(s.connection(key)).toMatchObject({ reason: 'not-responding' });
+  expect(s.connection(key)).toMatchObject({ reason: 'server-error' });
   s.ask('summary', 'one');
   await s.turn(0);
   const others = ['two', 'three', 'four', 'five'];

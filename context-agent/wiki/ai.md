@@ -111,6 +111,23 @@
   shows the current owner, provider or storage blocker even if the saved slot
   originally had a different reason.
 
+- A stopped connection reports one `reason` and its `health`: whether the owner has to act or
+  Accomplice keeps trying, whether a test is under way, and whether an enabled step is set to use it
+  (`usedByEnabledCheck`, from `resolveCheck(...).selected`, so readiness and counts don't matter).
+  `connectionStop` in `configuration.ts` picks the reason. A stop that needs the owner comes before
+  a storage write or an outage. `connection-unchecked` is an address or key that was saved but could
+  not be verified; nothing looks at it again until the owner does.
+- `listAiConnections` and `getAiConfiguration` take `detail=settings` for `waitingChecks` and
+  `waitingConversations`. `countWaiting` in `ai-incomplete-checks.ts` counts them with the same
+  access rules as the list of incomplete checks. Without the detail nothing is counted. Work with
+  neither a saved check nor a conversation, such as grouping while no model is chosen, proves no
+  access and is left out. If the count fails, the read succeeds without it.
+- `recheck` is also Try now. For a paused API provider it asks for the test at once, unless the
+  provider named a later time (`next_check_at_ms` past `last_failure_ms + delay_ms`). It retires the
+  pending test first, because Jobs keeps a delay of its own after a failed one. A recheck that meets
+  an outage leaves a verified endpoint `valid`; otherwise looking would stop every check on it.
+- `keyEnding` is the last four characters of a key of at least 12, taken in the HTTP process when
+  the key is saved and kept in the binding's evidence. It is never read from the Keychain.
 - Discovery checks remain configuration evidence. Successful models-list reads never clear
   runtime pauses. Endpoint, route and readiness GETs project only the safe committed
   health fields; diagnostics stay in private usage and worker logs. Catalog GETs can

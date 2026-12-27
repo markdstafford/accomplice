@@ -911,7 +911,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   process. `ai-fixture.ts` is test-only composition.
 - `ai-service.test-support.ts` (`aiService()`) runs the queue, HTTP edits, adapters and writer in one
   process with a fake clock. Use it for anything about connections: `ai-connections.test.ts` covers
-  several at once and permits, `ai-account-health.test.ts` one account's health and recovery,
+  several at once and permits, `ai-connection-stops.test.ts` what a stopped one reports, key hints and
+  Try now, `ai-account-health.test.ts` one account's health and recovery,
   `ai-upgrade.test.ts` the work that waited in the release before. `ai-sequences.test.ts` runs random
   events, restarts and crashes from fixed seeds. After any change to retries, pauses or sends, run a
   few hundred more with `SEQUENCES`, as its header shows, and give each mistake its own named test.
@@ -921,7 +922,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/contract/src/ai/` defines wire schemas; the SDK projects methods
   from the catalog. Credential writes do not automatically retry a lost
   response; replay requires the original action key and re-entered key.
-- `apps/service/src/ai-incomplete-checks.ts` authorizes and pages status under
+- `apps/service/src/ai-incomplete-checks.ts` counts waiting work for Settings, and authorizes and
+  pages status under
   the publication permit. It reads the separate writer-owned storage gate
   without waiting on credentials. `apps/mac/src/ai/incomplete-checks.tsx`
   shows the Routing table and reopens the standard preview with a fresh

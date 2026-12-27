@@ -346,11 +346,29 @@ export class EndpointHealth implements ConnectionHealth {
       this.#tryAgain(tx, row, after);
     else this.#retire(tx, row);
   }
-  /** The provider accepts the key again. Test it before sending real work. */
+  /**
+   * The owner asked to try now, and the provider answers. Test it before
+   * sending real work. A delay the provider asked for still has to pass.
+   */
   rechecked(tx: DatabaseTransaction, connection: Connection) {
     const row = activeRuntime(tx.db, connection);
-    if (row?.failureClass === 'unauthorized' && this.#accepted(tx, row))
-      this.#tryAgain(tx, row, connection);
+    if (row?.state !== 'paused' || !this.#accepted(tx, row)) return;
+    if (row.failureClass === 'unauthorized')
+      return this.#tryAgain(tx, row, connection);
+    const { nextCheckAtMs, lastFailureMs, delayMs } = row;
+    const now = this.now();
+    if (
+      nextCheckAtMs === null ||
+      lastFailureMs === null ||
+      nextCheckAtMs <= now ||
+      nextCheckAtMs > lastFailureMs + delayMs
+    )
+      return;
+    const sooner = { ...row, nextCheckAtMs: now };
+    writeRuntime(tx, sooner);
+    // The pending test keeps a delay of its own after one that failed.
+    this.jobs.retireUnclaimed(tx, probeKey(row.endpointId));
+    this.schedule(tx, sooner);
   }
   #accepted(tx: DatabaseTransaction, { endpointId }: Runtime) {
     const endpoint = tx.db.get<{ status: string }>(
@@ -505,6 +523,7 @@ export class EndpointHealth implements ConnectionHealth {
     const { row } = target;
     if (!usable) {
       row.delayMs = Math.min(300_000, row.delayMs * 2);
+      row.lastFailureMs = now;
       if (failure?.failureClass === 'unauthorized') {
         row.failureClass = 'unauthorized';
         row.nextCheckAtMs = null;

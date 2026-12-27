@@ -383,6 +383,7 @@ export const routes = {
     operationId: 'listAiConnections',
     method: 'GET',
     path: '/v1/ai/connections',
+    query: ai.aiSettingsQuery,
     responses: { 200: json(ai.aiItems(ai.aiConnection)) },
   }),
   createAiConnection: endpoint({
@@ -417,6 +418,7 @@ export const routes = {
     operationId: 'getAiConfiguration',
     method: 'GET',
     path: '/v1/ai/configuration',
+    query: ai.aiSettingsQuery,
     responses: { 200: json(ai.aiConfiguration) },
   }),
   updateAiConfiguration: endpoint({

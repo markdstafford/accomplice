@@ -81,6 +81,11 @@ export const accountReasons: Record<
   ],
   'not-responding': [couldNotConnect, triesAgain],
   'storage-unavailable': [pauseCopy.storage],
+  'key-missing': ['Add an API key for this provider.'],
+  'rate-limited': [pauseCopy['rate-limited']],
+  'server-error': [pauseCopy['server-error']],
+  'provider-rejected': [pauseCopy['provider-rejected']],
+  'connection-unchecked': ['Check the connection before using this model.'],
 };
 export function AccountStatus({ connection }: { connection: Connection }) {
   if (connection.state === 'setup') return null;

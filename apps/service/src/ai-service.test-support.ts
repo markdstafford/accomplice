@@ -356,6 +356,12 @@ export function aiService({
     state: string;
     reason: string | null;
     nextCheckAtMs: number | null;
+    keyEnding?: string;
+    health: {
+      disposition: 'owner' | 'retrying';
+      checking: boolean;
+      usedByEnabledCheck: boolean;
+    } | null;
     review: { call: string; ready: boolean } | null;
     account: string | null;
     signIn: {

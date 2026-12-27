@@ -178,6 +178,14 @@ export type RestClient = {
   getAttentionTodo(input?: {
     signal?: AbortSignal;
   }): Promise<RouteOutput<'getAttentionTodo'>>;
+  getAiConfiguration(input?: {
+    query?: RouteInput<'getAiConfiguration', 'query'>;
+    signal?: AbortSignal;
+  }): Promise<RouteOutput<'getAiConfiguration'>>;
+  listAiConnections(input?: {
+    query?: RouteInput<'listAiConnections', 'query'>;
+    signal?: AbortSignal;
+  }): Promise<RouteOutput<'listAiConnections'>>;
   listParticipants(input?: {
     query?: RouteInput<'listParticipants', 'query'>;
     signal?: AbortSignal;
@@ -191,6 +199,8 @@ export type RestClient = {
       | 'listParticipants'
       | 'getConversation'
       | 'getAiEmbeddingsStatus'
+      | 'getAiConfiguration'
+      | 'listAiConnections'
       | 'getItemAttention'
       | 'getAttentionPolicy'
       | 'getAttentionTodo'

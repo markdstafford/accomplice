@@ -10,17 +10,25 @@ import {
   type ContractReply,
 } from '@accomplice/contract';
 import { readViewReadFence, type ReadDatabase } from '@accomplice/store';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { errorReply } from './actions.js';
 import {
+  logicalKeyFor,
   retryCanRebind,
   retryCoalesced,
   retryExecutionExhausted,
   retryStopCurrent,
 } from './ai-check-retry.js';
 import { readCheckTitle } from './view-rest.js';
-import { recipes, resolveCheck } from '@accomplice/ai';
+import {
+  blockedCheck,
+  recipes,
+  resolveCheck,
+  type Recipe,
+} from '@accomplice/ai';
+
+const blockedCheckPrefix = blockedCheck('' as Recipe);
 
 const anchorSchema = z.tuple([
   z.int().min(0).max(1),
@@ -79,6 +87,98 @@ const checkpoint = (row: Saved): Anchor => [
   row.logicalKey,
 ];
 
+/** Every message of the conversation `c` is one its owner may still read. */
+const visibleConversation = (source: SQL) => sql`
+  EXISTS (SELECT 1 FROM conversation_projected_members m
+    WHERE m.viewer = c.viewer AND m.address = c.address)
+  AND NOT EXISTS (
+    SELECT 1 FROM conversation_projected_members m
+    LEFT JOIN source_messages s ON s.id = m.message_id AND s.source_id = ${source}
+    LEFT JOIN source_place_access a ON a.source_id = s.source_id
+      AND a.place = s.place_id AND a.viewer = c.viewer AND a.visible = 1
+    WHERE m.viewer = c.viewer AND m.address = c.address AND a.place IS NULL
+  )`;
+/** A check without a conversation has to prove each message it read. */
+const provenEvidence = sql`
+        json_array_length(r.owner_proof) > 0
+        AND EXISTS (SELECT 1 FROM json_each(r.owner_proof) p
+          WHERE json_extract(p.value, '$.materialRef') LIKE 'source-message:%')
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(r.owner_proof) p
+          LEFT JOIN material_state m ON m.material_ref = json_extract(p.value, '$.materialRef')
+            AND m.accessible = 1 AND m.deleted = 0 AND m.source_id = r.source
+            AND m.current_version = json_extract(p.value, '$.observedVersion')
+            AND m.access_epoch = json_extract(p.value, '$.accessEpoch')
+          LEFT JOIN material_state parent ON parent.material_ref = m.visibility_ref
+            AND parent.accessible = 1 AND parent.deleted = 0 AND parent.source_id = r.source
+          LEFT JOIN source_messages s ON m.material_ref LIKE 'source-message:%'
+            AND s.id = substr(m.material_ref, length('source-message:') + 1) AND s.source_id = r.source
+          LEFT JOIN source_place_access a ON a.source_id = s.source_id
+            AND a.place = s.place_id AND a.viewer = r.viewer AND a.visible = 1
+          WHERE m.material_ref IS NULL OR (m.visibility_ref IS NOT NULL AND parent.material_ref IS NULL)
+            OR (m.material_ref LIKE 'source-message:%' AND a.place IS NULL)
+        )`;
+// Only consider the attached carrier by primary key. No history or
+// terminal payload read is needed to disambiguate a vanished obligation.
+const exhausted = sql`coalesce(${retryExecutionExhausted}, 0)`;
+/** A saved check that is still to be asked, and whose work still exists. */
+const waitingCheck = sql`(
+  ((j.state IN ('pending', 'running', 'blocked') AND j.last_trigger_seq = r.trigger)
+    OR ${retryCanRebind} OR ${retryCoalesced}) AND r.state IN ('waiting', 'released'))`;
+
+/**
+ * How many checks wait for each connection, and how many conversations have
+ * one. A step counts for the connection it is set to use now. Work that has
+ * no saved check yet, because its step has no model, is counted by its job.
+ */
+export function countWaiting(db: ReadDatabase) {
+  const checks = new Map<string, number>();
+  const binding = currentConversationBinding(db);
+  if (!binding) return { checks, conversations: 0 };
+  const rows = db.all<{
+    key: string;
+    saved: 0 | 1;
+    recipe: Recipe;
+    address: string | null;
+  }>(sql`
+    SELECT r.logical_key AS key, 1 AS saved, r.recipe AS recipe, r.address AS address
+    FROM ai_check_retry r
+    LEFT JOIN jobs j ON j.id = r.job_id
+    LEFT JOIN conversation_projected_rows c
+      ON c.viewer = r.viewer AND c.address = r.address
+    WHERE r.recipe IS NOT NULL
+      AND r.viewer = ${binding.viewer} AND r.source = ${binding.sourceId}
+      AND ${waitingCheck} AND NOT ${exhausted}
+      AND CASE WHEN r.address IS NULL THEN ${provenEvidence}
+        ELSE c.address IS NOT NULL AND ${visibleConversation(sql`r.source`)} END
+    UNION ALL
+    SELECT j.key, 0, substr(j.blocked_reason, ${blockedCheckPrefix.length + 1}), c.address
+    FROM jobs j
+    JOIN conversation_projected_rows c ON c.viewer = ${binding.viewer}
+      AND c.address = json_extract(j.payload, '$.address')
+    WHERE j.state = 'blocked' AND j.blocked_reason IN (
+        SELECT value FROM json_each(${JSON.stringify(recipes.map(blockedCheck))}))
+      AND ${visibleConversation(sql`${binding.sourceId}`)}
+  `);
+  const connections = new Map(
+    recipes.map((recipe) => [
+      recipe,
+      resolveCheck(db, recipe).selected?.connection.id,
+    ]),
+  );
+  const seen = new Set<string>();
+  const conversations = new Set<string>();
+  for (const { key, saved, recipe, address } of rows) {
+    if (address) conversations.add(address);
+    const check = saved ? key : logicalKeyFor(key);
+    if (seen.has(check)) continue;
+    seen.add(check);
+    const connection = connections.get(recipe);
+    if (connection) checks.set(connection, (checks.get(connection) ?? 0) + 1);
+  }
+  return { checks, conversations: conversations.size };
+}
+
 /** Called in the committed read's publication turn. Filter authority in SQL,
  * before both the seek lookahead and any response projection. */
 export function readIncompleteChecks(
@@ -120,12 +220,8 @@ export function readIncompleteChecks(
   const storage = sql`r.destination IN (
     SELECT value FROM json_each(${JSON.stringify(storageDestinations)})
   )`;
-  // Only consider the attached carrier by primary key. No history or
-  // terminal payload read is needed to disambiguate a vanished obligation.
-  const exhausted = sql`coalesce(${retryExecutionExhausted}, 0)`;
   const live = sql`(
-    (((j.state IN ('pending', 'running', 'blocked') AND j.last_trigger_seq = r.trigger)
-      OR ${retryCanRebind} OR ${retryCoalesced}) AND r.state IN ('waiting', 'released'))
+    ${waitingCheck}
     OR ${retryStopCurrent}
     OR (r.state = 'sending' AND ${storage})
     OR ${exhausted}
@@ -164,15 +260,7 @@ export function readIncompleteChecks(
       LEFT JOIN jobs j ON j.id = r.job_id
       WHERE r.viewer = ${binding.viewer} AND r.source = ${binding.sourceId}
         AND ${live}
-        AND EXISTS (SELECT 1 FROM conversation_projected_members m
-          WHERE m.viewer = c.viewer AND m.address = c.address)
-        AND NOT EXISTS (
-          SELECT 1 FROM conversation_projected_members m
-          LEFT JOIN source_messages s ON s.id = m.message_id AND s.source_id = r.source
-          LEFT JOIN source_place_access a ON a.source_id = s.source_id
-            AND a.place = s.place_id AND a.viewer = c.viewer AND a.visible = 1
-          WHERE m.viewer = c.viewer AND m.address = c.address AND a.place IS NULL
-        )
+        AND ${visibleConversation(sql`r.source`)}
     )
     SELECT * FROM authorized
     ${
@@ -213,24 +301,7 @@ export function readIncompleteChecks(
       WHERE r.viewer = ${binding.viewer} AND r.source = ${binding.sourceId}
         AND r.address IS NULL AND r.check_kind IN ('grouping', 'search', 'topics')
         AND ${live}
-        AND json_array_length(r.owner_proof) > 0
-        AND EXISTS (SELECT 1 FROM json_each(r.owner_proof) p
-          WHERE json_extract(p.value, '$.materialRef') LIKE 'source-message:%')
-        AND NOT EXISTS (
-          SELECT 1 FROM json_each(r.owner_proof) p
-          LEFT JOIN material_state m ON m.material_ref = json_extract(p.value, '$.materialRef')
-            AND m.accessible = 1 AND m.deleted = 0 AND m.source_id = r.source
-            AND m.current_version = json_extract(p.value, '$.observedVersion')
-            AND m.access_epoch = json_extract(p.value, '$.accessEpoch')
-          LEFT JOIN material_state parent ON parent.material_ref = m.visibility_ref
-            AND parent.accessible = 1 AND parent.deleted = 0 AND parent.source_id = r.source
-          LEFT JOIN source_messages s ON m.material_ref LIKE 'source-message:%'
-            AND s.id = substr(m.material_ref, length('source-message:') + 1) AND s.source_id = r.source
-          LEFT JOIN source_place_access a ON a.source_id = s.source_id
-            AND a.place = s.place_id AND a.viewer = r.viewer AND a.visible = 1
-          WHERE m.material_ref IS NULL OR (m.visibility_ref IS NOT NULL AND parent.material_ref IS NULL)
-            OR (m.material_ref LIKE 'source-message:%' AND a.place IS NULL)
-        )
+        AND ${provenEvidence}
     )
     SELECT checkKind AS "check", reason, gate, min(due) AS due FROM proof
     GROUP BY checkKind, reason, gate ORDER BY

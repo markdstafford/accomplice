@@ -37,7 +37,12 @@ import {
   type ModelCapabilities,
 } from './schema/connections.js';
 
-type ApiEvidence = Destination & { kind: 'api'; keyVersion: number };
+type ApiEvidence = Destination & {
+  kind: 'api';
+  keyVersion: number;
+  /** The last characters of the key, so the owner can tell two apart. */
+  keyEnding?: string;
+};
 export type AccountEvidence = {
   kind: 'account';
   /** Compared privately. Never shown. */
@@ -283,6 +288,7 @@ export function bindEndpoint(
   db: AiWriter,
   endpoint: Endpoint,
   credential: Credential | undefined,
+  keyEnding?: string,
 ) {
   const connection = connectionForEndpoint(db, endpoint.id);
   if (!connection || (!credential && !endpoint.allowInsecureLoopback)) return;
@@ -295,6 +301,7 @@ export function bindEndpoint(
     credentialId,
     allowInsecureLoopback,
     keyVersion: credential?.keyVersion ?? 0,
+    ...(keyEnding && { keyEnding }),
   });
 }
 export const connectionForEndpoint = (db: AiReader, endpointId: string) =>

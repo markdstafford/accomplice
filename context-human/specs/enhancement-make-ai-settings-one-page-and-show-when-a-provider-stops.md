@@ -260,12 +260,12 @@ Run `pnpm verify` before reporting implementation done. Fix failures and list an
 Each story ends in a reviewable state. Keep the existing first-run screen until story 3; no temporary Settings screen. This list doesn't authorize implementation.
 
 - [ ] **Story: Replace Settings › AI with one page**
-  - [ ] **Task: Project Settings health and repair data**
+  - [x] **Task: Project Settings health and repair data**
     - **Description**: Add opt-in counts, safe key hints, compact health for subscription and API providers, and the active-use flag. Reuse current checks and schedulers.
     - **Acceptance criteria**:
-      - [ ] Counts deduplicate logical checks, exclude inaccessible and superseded work, and distinguish waiting checks from waiting conversations. Compact reads don't query counts or fetch secrets.
-      - [ ] Each current reason and API pause class has tested disposition and repair behavior. Retry-only storage has no Try now. The active-use flag follows current saved assignments and On/Off, not readiness or count.
-      - [ ] Key replacement updates only the active binding hint; both kinds of provider disconnect through the same action. Try now cannot bypass Off, review, or provider retry floors.
+      - [x] Counts deduplicate logical checks, exclude inaccessible and superseded work, and distinguish waiting checks from waiting conversations. Compact reads don't query counts or fetch secrets.
+      - [x] Each current reason and API pause class has tested disposition and repair behavior. Retry-only storage has no Try now. The active-use flag follows current saved assignments and On/Off, not readiness or count.
+      - [x] Key replacement updates only the active binding hint; both kinds of provider disconnect through the same action. Try now cannot bypass Off, review, or provider retry floors.
     - **Dependencies**: None.
   - [ ] **Task: Build the reusable provider list**
     - **Description**: Implement inline company-first connection, model-name editing, disambiguation and shared repair actions.

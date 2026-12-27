@@ -100,6 +100,7 @@ export type Edit =
       name: string;
       expectedVersion?: number;
       stage: boolean;
+      keyEnding?: string;
     }
   | {
       kind: 'endpoint';
@@ -114,6 +115,7 @@ export type Edit =
       value: EndpointInput;
       credentialId: string;
       stage: boolean;
+      keyEnding?: string;
     }
   | {
       kind: 'replace-key';
@@ -122,6 +124,7 @@ export type Edit =
       /** Names the new key if another provider still uses the old one. */
       credentialId: string;
       stage: true;
+      keyEnding?: string;
     }
   | { kind: 'test'; id: string }
   | {
@@ -308,6 +311,9 @@ export function safeRevision(row: Revision) {
     target,
   };
 }
+/** Enough of a key to tell two apart. Nothing for one too short to hint at. */
+export const keyEnding = (key: string) =>
+  key.length >= 12 ? /[\w-]{4}$/.exec(key)?.[0] : undefined;
 type StorageSince = (connectionId: string) => number | undefined;
 function safeConnection(
   db: AiReader,
@@ -317,7 +323,7 @@ function safeConnection(
   const { id, kind, label, endpointId, state, billing, version } = row;
   const { pause, signIn } = row;
   const evidence = activeBinding(db, row)?.evidence;
-  const health = connectionHealth(db, row, storageSince);
+  const health = connectionStop(db, row, storageSince);
   return {
     id,
     kind,
@@ -328,8 +334,17 @@ function safeConnection(
     version,
     capabilities: { listsModels: row.listsModels },
     account: evidence && 'identity' in evidence ? evidence.label : null,
+    ...(evidence &&
+      'keyEnding' in evidence && { keyEnding: evidence.keyEnding }),
     reason: health?.reason ?? null,
     nextCheckAtMs: health?.nextCheckAtMs ?? null,
+    health: health && {
+      disposition: ownerActs.has(health.reason)
+        ? ('owner' as const)
+        : ('retrying' as const),
+      checking: health.state === 'checking',
+      usedByEnabledCheck: usedByEnabledCheck(db, id),
+    },
     review:
       pause?.call === undefined
         ? null
@@ -383,12 +398,66 @@ function resolveSearch(db: AiReader): Readiness & {
   };
 }
 
-/** What stops a connection from taking calls now, or null. */
+/** Stops that last until the owner does something. */
+const ownerActs: ReadonlySet<string> = new Set([
+  'sign-in-required',
+  'account-changed',
+  'account-unverified',
+  'version-unsupported',
+  'isolation-unverified',
+  'review-required',
+  'key-rejected',
+  'key-missing',
+  'connection-unchecked',
+]);
+/** Is AI on, with a step set to use this connection? Readiness is not asked. */
+const usedByEnabledCheck = (db: AiReader, id: string) =>
+  languageSettingsRow(db).enabled &&
+  recipes.some(
+    (recipe) => resolveCheck(db, recipe).selected?.connection.id === id,
+  );
+
+/**
+ * What stops a connection from taking calls now, or null. A stop that needs
+ * the owner is reported before one that ends by itself.
+ */
 function connectionHealth(
   db: AiReader,
   connection: Connection,
   storageSince?: StorageSince,
 ) {
+  const { pause, availability, nextCheckAtMs, endpointId } = connection;
+  if (pause)
+    return {
+      state: 'paused' as const,
+      failureClass: 'unauthorized' as const,
+      sinceMs: pause.at,
+      nextCheckAtMs: null,
+      reason: pause.reason,
+    };
+  const saved =
+    endpointId === null
+      ? undefined
+      : db
+          .select()
+          .from(aiEndpointRuntime)
+          .where(eq(aiEndpointRuntime.endpointId, endpointId))
+          .get();
+  const row =
+    saved?.binding === String(connection.activeBinding) &&
+    saved.state !== 'ready' &&
+    saved.failureClass &&
+    saved.sinceMs !== null
+      ? {
+          state: saved.state,
+          failureClass: saved.failureClass,
+          sinceMs: saved.sinceMs,
+          nextCheckAtMs:
+            saved.state === 'checking' ? null : saved.nextCheckAtMs,
+          reason: endpointReasons[saved.failureClass] ?? 'not-responding',
+        }
+      : undefined;
+  if (row?.reason === 'key-rejected') return row;
   const storage = storageSince?.(connection.id);
   if (storage !== undefined)
     return {
@@ -397,15 +466,6 @@ function connectionHealth(
       sinceMs: storage,
       nextCheckAtMs: null,
       reason: 'storage-unavailable' as const,
-    };
-  const { pause, availability, nextCheckAtMs } = connection;
-  if (pause)
-    return {
-      state: 'paused' as const,
-      failureClass: 'unauthorized' as const,
-      sinceMs: pause.at,
-      nextCheckAtMs: null,
-      reason: pause.reason,
     };
   if (availability && availability.stage !== 'ready') {
     const quota = availability.reason === 'quota';
@@ -422,35 +482,55 @@ function connectionHealth(
         : ('not-responding' as const),
     };
   }
-  const row =
-    connection.endpointId === null
-      ? undefined
-      : db
+  return row ?? null;
+}
+const endpointReasons: Partial<Record<string, EndpointReason>> = {
+  unauthorized: 'key-rejected',
+  quota: 'allowance-reached',
+  'rate-limited': 'rate-limited',
+  'server-error': 'server-error',
+  'provider-rejected': 'provider-rejected',
+  storage: 'storage-unavailable',
+};
+type EndpointReason =
+  | 'key-rejected'
+  | 'allowance-reached'
+  | 'rate-limited'
+  | 'server-error'
+  | 'provider-rejected'
+  | 'storage-unavailable'
+  | 'not-responding';
+
+/**
+ * The same, with what the last look at a provider's address and key found.
+ * Readiness already reports that for each step, so `runtime` leaves it out.
+ */
+function connectionStop(
+  db: AiReader,
+  connection: Connection,
+  storageSince?: StorageSince,
+) {
+  const found = connectionHealth(db, connection, storageSince);
+  if (found && ownerActs.has(found.reason)) return found;
+  const endpoint =
+    connection.state === 'active' && connection.endpointId !== null
+      ? db
           .select()
-          .from(aiEndpointRuntime)
-          .where(eq(aiEndpointRuntime.endpointId, connection.endpointId))
-          .get();
-  if (
-    !row ||
-    row.state === 'ready' ||
-    row.binding !== String(connection.activeBinding) ||
-    !row.failureClass ||
-    row.sinceMs === null
-  )
-    return null;
-  const { failureClass } = row;
-  return {
-    state: row.state,
-    failureClass,
-    sinceMs: row.sinceMs,
-    nextCheckAtMs: row.state === 'checking' ? null : row.nextCheckAtMs,
-    reason:
-      failureClass === 'unauthorized'
-        ? ('key-rejected' as const)
-        : failureClass === 'quota' || failureClass === 'rate-limited'
-          ? ('allowance-reached' as const)
-          : ('not-responding' as const),
-  };
+          .from(aiEndpoints)
+          .where(eq(aiEndpoints.id, connection.endpointId))
+          .get()
+      : undefined;
+  const reason =
+    endpoint?.status === 'missing'
+      ? ('key-missing' as const)
+      : endpoint?.status !== 'invalid'
+        ? undefined
+        : endpoint.reason === 'unauthorized'
+          ? ('key-rejected' as const)
+          : ('connection-unchecked' as const);
+  return reason
+    ? { state: 'paused' as const, nextCheckAtMs: null, reason }
+    : found;
 }
 
 export type Read =
@@ -1050,7 +1130,7 @@ export function applyEdit(
     if (observed?.kind === 'matching') clearEndedSignIn(db, edit.id);
   }
   if (edit.kind === 'review-hold') endReview(db, edit.id, edit.call);
-  for (const request of plan.checks) saveCheck(db, request, results, now);
+  for (const request of plan.checks) saveCheck(db, request, results, now, edit);
   if (edit.kind === 'profile')
     checkModels(db, edit.value.target.connectionId, now);
   saveKeyStatus(db, plan.checks, results, now);
@@ -1106,10 +1186,18 @@ function saveCheck(
   { endpoint, credential }: CheckRequest,
   results: CheckResult[],
   now: number,
+  edit: Edit,
 ) {
   const { connection, models, checkedAt } = required(
     results.find((result) => result.endpointId === endpoint.id),
   );
+  // Looking again during an outage must not undo what was verified before.
+  if (
+    edit.kind === 'recheck' &&
+    endpoint.status === 'valid' &&
+    connection.reason === 'unreachable'
+  )
+    return;
   db.update(aiEndpoints)
     .set({
       status: connection.status,
@@ -1118,7 +1206,13 @@ function saveCheck(
     })
     .where(eq(aiEndpoints.id, endpoint.id))
     .run();
-  if (connection.status !== 'missing') bindEndpoint(db, endpoint, credential);
+  if (connection.status !== 'missing')
+    bindEndpoint(
+      db,
+      endpoint,
+      credential,
+      'keyEnding' in edit ? edit.keyEnding : undefined,
+    );
   const row = required(connectionForEndpoint(db, endpoint.id));
   if (row.activeBinding === null || models === null) return;
   if (models === 'unlisted') saveUnlisted(db, row, now);

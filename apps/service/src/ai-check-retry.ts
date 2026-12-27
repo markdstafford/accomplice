@@ -20,7 +20,7 @@ const leaseCheckMs = 10_000;
 /** Work whose step has no usable connection waits here. */
 export const needsSetup = 'needs-setup';
 const drainType = 'ai.retry.drain';
-const logicalKeyFor = (key: string) =>
+export const logicalKeyFor = (key: string) =>
   modelInputKey(
     key.replace(
       /^attention\.unstructured\.background:/,

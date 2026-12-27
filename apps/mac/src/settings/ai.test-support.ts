@@ -68,6 +68,7 @@ export function createAiFixture(
       account: null,
       reason: null,
       nextCheckAtMs: null,
+      health: null,
       review: null,
       signIn: null,
       ...value,

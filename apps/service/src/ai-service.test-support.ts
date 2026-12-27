@@ -70,6 +70,8 @@ export function aiService({
   /** What each sign-in shows, by connection. */
   const accounts = new Map<string, SessionObservation>();
   const looks: string[] = [];
+  /** Stands in for a full disk while a look is being saved. */
+  const disk = { full: false };
   const answers: {
     claude(
       to: string,
@@ -154,7 +156,10 @@ export function aiService({
       aiPrepare: async (request) => writer.prepare(request),
       aiCommit: async (commit) => writer.commit(commit),
       aiObserveCredential: async (seen) => writer.observeCredential(seen),
-      aiObserveConnection: async (seen) => writer.observeConnection(seen),
+      aiObserveConnection: async (seen) => {
+        if (disk.full) throw new Error('synthetic full disk');
+        writer.observeConnection(seen);
+      },
     },
     {
       readAi: async () => null,
@@ -260,6 +265,7 @@ export function aiService({
     published,
     accounts,
     looks,
+    disk,
     answers,
     edit,
     change,

@@ -49,6 +49,11 @@ export class AiHttp {
 
   readonly #checks = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #looking = new Set<string>();
+  /** Looks whose result could not be saved, by connection, with the next try. */
+  readonly #unsaved = new Map<
+    string,
+    { due: number; delay: number; at: number }
+  >();
   readonly #stop = new AbortController();
 
   close() {
@@ -106,18 +111,28 @@ export class AiHttp {
       const { id, nextCheckAtMs } = connection;
       const inspect = this.adapters[connection.kind]?.inspect;
       if (nextCheckAtMs === null || !inspect || this.#looking.has(id)) continue;
+      const unsaved = this.#unsaved.get(id);
+      const failed = unsaved?.due === nextCheckAtMs ? unsaved : undefined;
       const timer = setTimeout(
         () => {
           this.#looking.add(id);
           void inspect(connection.login, this.#stop.signal)
             .then((value) => this.observe(connection, value))
-            .catch(() => {})
+            .then(
+              () => this.#unsaved.delete(id),
+              () => {
+                // The saved time has passed and stays so until a save works.
+                const delay = Math.min((failed?.delay ?? 7_500) * 2, 300_000);
+                const at = Date.now() + delay;
+                this.#unsaved.set(id, { due: nextCheckAtMs, delay, at });
+              },
+            )
             .finally(() => {
               this.#looking.delete(id);
               this.scheduleChecks();
             });
         },
-        Math.max(0, nextCheckAtMs - Date.now()),
+        Math.max(0, (failed?.at ?? nextCheckAtMs) - Date.now()),
       );
       timer.unref();
       this.#checks.set(id, timer);

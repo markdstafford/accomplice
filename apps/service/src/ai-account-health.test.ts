@@ -64,6 +64,28 @@ test('an account that is out of reach when the service starts keeps its choices'
   expect(configuration()).toEqual(before);
 });
 
+test('a look that cannot be saved is repeated ever more slowly', async () => {
+  const { s, id } = await account();
+  s.accounts.set(id, gone);
+  s.ask('summary', 'one');
+  await s.turn();
+  s.disk.full = true;
+  s.looks.length = 0;
+  await s.turn(15_000);
+  expect(s.looks).toHaveLength(1);
+  await s.turn(15_000);
+  expect(s.looks).toHaveLength(2);
+  // 15 s, 30 s, 1 min, 2 min and 4 min, then every 5 min.
+  await s.turn(3_600_000);
+  expect(s.looks.length).toBeGreaterThan(12);
+  expect(s.looks.length).toBeLessThan(18);
+  s.disk.full = false;
+  s.matches(id, 'seat');
+  await s.turn(300_000);
+  expect(checks(s)).toEqual(['one']);
+  expect(s.connection(id)).toMatchObject({ reason: null, nextCheckAtMs: null });
+});
+
 test('a used-up allowance is waited out, and one check tries the account first', async () => {
   const { s, id } = await account();
   s.answers.claude = () => ({ kind: 'quota' });

@@ -174,7 +174,10 @@
 - `packages/ai/src/sessions.ts` owns an account's health. A lost send makes a suspect; a second one
   from another conversation within five minutes parks the account. A parked account is looked at after
   15 seconds, doubling to five minutes. A matching look allows one real check, and its answer opens
-  the account. A used-up allowance parks the same way and is shown as such.
+  the account. A used-up allowance parks the same way and is shown as such. If Claude's
+  rejected `rate_limit_event` names a limit on the whole account (`five_hour`, `seven_day`), the next
+  look waits for its `resetsAt`, which is in seconds. A limit on one model, extra usage, or a time that
+  passed or is over 8 days ahead keeps the usual delay. Try now still asks at once.
 - A changed account, an unsupported setup or missing evidence blocks sends until a look matches
   again. `recheck` looks at once.
 - Input is limited to 65,536, counted as UTF-8 bytes plus 4,096 plus the answer allowance. An API key

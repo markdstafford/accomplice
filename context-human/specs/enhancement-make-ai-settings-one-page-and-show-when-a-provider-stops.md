@@ -26,7 +26,7 @@ Most owners need one provider and one model. They should not have to learn how A
 - The owner can see what stopped, whether Accomplice is retrying, and what they can do about it.
 - The owner can dismiss a banner without losing access to the repair or seeing the same unresolved warning on relaunch.
 
-**Out of scope:** New adapters, including ChatGPT; prices, daily limits, and Usage redesign (#108); choosing a similarity model; reading mode itself (#165); the other Settings fixes in #215; compatibility screens and data upgrades. Do not change send authorization, retry policy, or which saved results remain valid.
+**Out of scope:** New adapters, including ChatGPT; prices, daily limits, and Usage redesign (#108); choosing a similarity model; reading mode itself (#165); the other Settings fixes in #215; compatibility screens and data upgrades. Do not change send authorization, retry policy, or which saved results remain valid. One change to retry timing is approved: when Claude refuses a call because the whole account reached a limit, and says when that limit ends, the saved next check is the later of that time and the usual delay.
 
 ## Design changes
 

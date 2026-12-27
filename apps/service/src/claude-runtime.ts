@@ -34,8 +34,14 @@ export type ClaudeCompletion =
   | ({ kind: 'complete'; text: string } & Reported)
   | ({ kind: 'refused' | 'truncated' } & Reported)
   | {
-      kind: 'quota' | 'pre-send' | 'ambiguous';
+      kind: 'pre-send' | 'ambiguous';
       handedOff?: boolean;
+    }
+  | {
+      kind: 'quota';
+      handedOff?: boolean;
+      /** When a limit on the whole account ends, if Claude said so. */
+      resetsAtMs?: number;
     }
   | {
       kind: 'identity-or-billing';

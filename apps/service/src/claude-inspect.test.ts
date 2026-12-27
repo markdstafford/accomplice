@@ -1046,6 +1046,35 @@ test('quota after zero accepted starts is not a rejection diagnostic', async () 
   expect(await submitFrames(f)).toEqual({ kind: 'quota', handedOff: true });
 });
 
+test.each([
+  ['five_hour', 'rejected', 1_900_000_000_000],
+  ['seven_day', 'rejected', 1_900_000_000_000],
+  ['seven_day_opus', 'rejected', undefined],
+  ['seven_day_sonnet', 'rejected', undefined],
+  ['overage', 'rejected', undefined],
+  [undefined, 'rejected', undefined],
+  ['five_hour', 'blocked', undefined],
+])(
+  'a %s limit that is %s says when the account is usable again: %s',
+  async (rateLimitType, status, resetsAtMs) => {
+    const f = fixture();
+    f.frames.splice(
+      1,
+      f.frames.length - 1,
+      {
+        type: 'rate_limit_event',
+        rate_limit_info: { status, rateLimitType, resetsAt: 1_900_000_000 },
+      },
+      { type: 'result', is_error: true, num_turns: 0 },
+    );
+    expect(await submitFrames(f)).toEqual({
+      kind: 'quota',
+      handedOff: true,
+      ...(resetsAtMs && { resetsAtMs }),
+    });
+  },
+);
+
 test('the observational count becomes and stays unknown after overflow', () => {
   expect(incrementObservedStreamStarts(0)).toBe(1);
   expect(incrementObservedStreamStarts(Number.MAX_SAFE_INTEGER - 1)).toBe(

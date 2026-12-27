@@ -381,6 +381,16 @@ export async function signOutOf(launch: Launch, boundary: ClaudeBoundary) {
 const signedOut = (status: unknown) =>
   z.object({ loggedIn: z.literal(false) }).safeParse(status).success;
 
+/**
+ * A limit on the whole account. One model's limit, or extra usage, says
+ * nothing about the account's other models. Claude gives the time in seconds.
+ */
+const accountLimit = z.object({
+  status: z.literal('rejected'),
+  rateLimitType: z.enum(['five_hour', 'seven_day']),
+  resetsAt: z.number(),
+});
+
 async function terminal(
   session: Session,
   model: string,
@@ -392,6 +402,7 @@ async function terminal(
   let streams = 0;
   let observedStreamStarts: number | null = 0;
   let quota = false;
+  let resetsAtMs: number | undefined;
   let lastStop: string | undefined;
   const ambiguous = () => ({ kind: 'ambiguous' as const, handedOff: handed() });
   const reject = (
@@ -524,13 +535,21 @@ async function terminal(
         z
           .object({ status: z.enum(['rejected', 'blocked']) })
           .safeParse(m.rate_limit_info).success
-      )
+      ) {
         quota = true;
+        const limit = accountLimit.safeParse(m.rate_limit_info);
+        if (limit.success)
+          resetsAtMs = Math.max(resetsAtMs ?? 0, limit.data.resetsAt * 1000);
+      }
       if (m.type !== 'result') continue;
       if (!sessionId || m.session_id !== sessionId || !handed())
         return ambiguous();
       if (quota && streams === 0 && m.is_error === true && m.num_turns === 0)
-        return { kind: 'quota', handedOff: true };
+        return {
+          kind: 'quota',
+          handedOff: true,
+          ...(resetsAtMs !== undefined && { resetsAtMs }),
+        };
 
       const end = success.safeParse(raw);
       if (!end.success || streams < 1) return ambiguous();

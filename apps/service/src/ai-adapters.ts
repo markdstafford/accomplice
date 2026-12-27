@@ -229,6 +229,13 @@ const lost: FailureDiagnostics = {
 const counter = (n: unknown) =>
   typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
 
+/** The longest limit lasts a week. A time further ahead is a mistake. */
+const longestLimit = 8 * 86_400_000;
+function untilReset(resetsAtMs: number | undefined) {
+  const wait = (resetsAtMs ?? 0) - Date.now();
+  return wait > 0 && wait <= longestLimit ? Math.ceil(wait) : null;
+}
+
 /** A signed-in Claude subscription, reached through Claude Code. */
 export function claudeAdapter(
   runtime: ClaudeRuntime,
@@ -344,7 +351,14 @@ export function claudeAdapter(
             case 'pre-send':
               return { status: 'unavailable' };
             case 'quota':
-              return failed({ ...lost, failureClass: 'quota' }, true);
+              return failed(
+                {
+                  ...lost,
+                  failureClass: 'quota',
+                  retryAfterMs: untilReset(result.resetsAtMs),
+                },
+                true,
+              );
             case 'identity-or-billing':
               if (!signal.aborted && Date.now() < expiry) report(result);
               return failed(lost, result.handedOff, true);

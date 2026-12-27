@@ -52,9 +52,8 @@
   Don't open a second SQLite writer after readiness: it invalidated the embedding worker's
   deferred transaction (`SQLITE_BUSY_SNAPSHOT`).
   See [commands](commands.md).
-- The Settings modal and confirmations use Radix Dialog. The AI sections use
-  an ARIA tablist with roving keyboard focus; the offline build did not have
-  the separate Radix Tabs dependency.
+- The Settings modal and confirmations use Radix Dialog. Settings › AI is
+  one page, and first run's AI step is made of its provider list and main model.
 - The AI GET reconciliation path uses the private slot's presence check, not
   its bytes. A locked/failing Keychain marks only that credential and its
   routes (`credential-unavailable`) until presence can be checked again. In
@@ -111,6 +110,40 @@
   shows the current owner, provider or storage blocker even if the saved slot
   originally had a different reason.
 
+- A stopped connection reports one `reason` and its `health`: whether the owner has to act or
+  Accomplice keeps trying, whether a test is under way, and whether an enabled step is set to use it
+  (`usedByEnabledCheck`, from `resolveCheck(...).selected`, so readiness and counts don't matter).
+  `connectionStop` in `configuration.ts` picks the reason. A stop that needs the owner comes before
+  a storage write or an outage. `connection-unchecked` is an address or key that was saved but could
+  not be verified; nothing looks at it again until the owner does.
+- `listAiConnections` takes `detail=settings` for `waitingChecks` on each connection and
+  `waitingConversations` beside them, both from one count. `countWaiting` in `ai-incomplete-checks.ts` counts them with the same
+  access rules as the list of incomplete checks. Without the detail nothing is counted. Work with
+  neither a saved check nor a conversation, such as grouping while no model is chosen, proves no
+  access and is left out. If the count fails, the read succeeds without it.
+  The count holds the publication permit, so it has to stay quick: about 30 ms for 6,000 waiting
+  checks over 5,000 conversations and 30,000 messages. Its `CROSS JOIN` fixes the join order. Without
+  it SQLite took 930 ms.
+- `AiHttp.mutate` checks a new key before it saves anything. For `replace-key` and a new API connection,
+  a key the provider rejects is refused with `ai_key_rejected`, and one it can't check with
+  `ai_provider_unanswered`. The old key, its status, binding and hint stay as they were, permits already
+  given still send, and the staged slot is collected as unused. A refusal leaves no receipt, so the
+  same request checks the key again. The separate credential and endpoint routes save what they are
+  given. The app no longer calls them.
+- An `https` address needs a key: without one the connection never becomes active. Only literal
+  loopback over `http` works without a key.
+- `recheck` is also Try now. For a paused API provider it asks for the test at once, unless the
+  provider named a later time (`next_check_at_ms` past `last_failure_ms + delay_ms`). It never moves a
+  `rate-limited` test: a short Retry-After is lost in the usual delay, so nothing saved shows that it
+  still holds, and Settings offers no Try now for that reason. It retires the
+  pending test first, because Jobs keeps a delay of its own after a failed one. A recheck that meets
+  an outage leaves a verified endpoint `valid`; otherwise looking would stop every check on it.
+- Connection `health` is a projection, not what decides a send. A `key-rejected` row whose test is due
+  or under way (a new key was accepted) is not reported, though sends stay held until the test
+  passes. The row takes the class, status and code of its latest failed test, so held sends always
+  show why. Replacing a key clears a stop that wasn't about the key without a test first. `checking` means a test or trial call is in flight; the trial stage alone is not one.
+- `keyEnding` is the last four characters of a key of at least 12, taken in the HTTP process when
+  the key is saved and kept in the binding's evidence. It is never read from the Keychain.
 - Discovery checks remain configuration evidence. Successful models-list reads never clear
   runtime pauses. Endpoint, route and readiness GETs project only the safe committed
   health fields; diagnostics stay in private usage and worker logs. Catalog GETs can
@@ -146,7 +179,10 @@
 - `packages/ai/src/sessions.ts` owns an account's health. A lost send makes a suspect; a second one
   from another conversation within five minutes parks the account. A parked account is looked at after
   15 seconds, doubling to five minutes. A matching look allows one real check, and its answer opens
-  the account. A used-up allowance parks the same way and is shown as such.
+  the account. A used-up allowance parks the same way and is shown as such. If Claude's
+  rejected `rate_limit_event` names a limit on the whole account (`five_hour`, `seven_day`), the next
+  look waits for its `resetsAt`, which is in seconds. A limit on one model, extra usage, or a time that
+  passed or is over 8 days ahead keeps the usual delay. Try now still asks at once.
 - A changed account, an unsupported setup or missing evidence blocks sends until a look matches
   again. `recheck` looks at once.
 - Input is limited to 65,536, counted as UTF-8 bytes plus 4,096 plus the answer allowance. An API key

@@ -158,7 +158,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   the activity-actor path. Participants' `projector.ts` resolves user Managers and dormant VIP
   choices through the existing ledger.
 - `apps/mac/src/onboarding/first-run.tsx` owns setup navigation, with the existing Sources and
-  AI Settings modules mounted in place. `profile/{editors,profile-live}.ts(x)` owns shared
+  `ai-step.tsx` mounted in place. The AI step holds navigation while a choice or Turn on AI
+  is being saved, and Skip first ends a sign-in under way. `profile/{editors,profile-live}.ts(x)` owns shared
   manager, VIP, and channel editors and their access epoch. `topics/settings.tsx` is reused
   inside Profile and Topics you own. See [first-run wiring](onboarding-profile.md).
 
@@ -416,10 +417,14 @@ by private workspace manifests. This is inferred package metadata, not a configu
   separately. `actions.ts` names the shipped local actions; `focus.ts` handles valid targets and
   captures focus before removing a surface. `content-state.tsx` maps safe status copy and owns the
   cancellable 200ms skeleton timer, mounted beside the session-keyed list so credentials do not
-  restart a continuous wait. `source-health.ts` owns the bounded session- and view-generation
-  scoped source read, warning classification and the `importing` answer, not connection recovery.
+  restart a continuous wait. `source-health.ts` owns the bounded session-scoped
+  source read, warning classification and the `importing` answer, not connection recovery. A failed read
+  keeps the last good answer. `problems.ts` puts it together with the connections' `health` (its own
+  30-second read, or Settings' newer one) into the toolbar's list, the banner, and the dismissed keys in
+  `localStorage`. A key names a provider, a held request or a source, and goes only when a good read
+  shows that it works again or is gone. Such a stop is one problem however its reason changes.
   `content-state.tsx` `emptyState` picks an empty view's message from `importing`, `ai/readiness.ts`
-  (from `GET /v1/ai/readiness`, read only while To do is empty) and whether the view had items this session.
+  (from `GET /v1/ai/configuration`, read only while To do is empty) and whether the view had items this session.
   Unknown stays blank; a failed read keeps the last answer, or the ordinary message if there was none.
   The shell's own "coming later" notice goes through `useItemActions({ notice })` so one stack draws both. `App` owns the key-by-view
   preview share, the live engine and cache, and the Settings handoff.
@@ -503,8 +508,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   read `getConversationPreferences()`; it requires no Settings mount and excludes unsaved intents.
   `sources/sources.tsx` owns the session-scoped five-second refresh, coverage and setup forms.
   The shell suspends its own source read while Sources is open and takes only the warning
-  classification from that screen's accepted read before refreshing on exit. Changing the shell
-  observer epoch does not replace the screen's client lifetime or cancel its actions.
+  classification from that screen's accepted read before refreshing on exit. Changing the shell's
+  session does not replace the screen's client lifetime or cancel its actions.
   Password drafts stay in the masked inputs; only a retry key survives an uncertain result.
   The SDK does not retry token submissions automatically. The browser command accepts no URL
   from the WebView. See [test and real-workspace checks](slack-setup.md).
@@ -911,7 +916,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   process. `ai-fixture.ts` is test-only composition.
 - `ai-service.test-support.ts` (`aiService()`) runs the queue, HTTP edits, adapters and writer in one
   process with a fake clock. Use it for anything about connections: `ai-connections.test.ts` covers
-  several at once and permits, `ai-account-health.test.ts` one account's health and recovery,
+  several at once and permits, `ai-connection-stops.test.ts` what a stopped one reports, key hints and
+  Try now, `ai-account-health.test.ts` one account's health and recovery,
   `ai-upgrade.test.ts` the work that waited in the release before. `ai-sequences.test.ts` runs random
   events, restarts and crashes from fixed seeds. After any change to retries, pauses or sends, run a
   few hundred more with `SEQUENCES`, as its header shows, and give each mistake its own named test.
@@ -921,23 +927,22 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/contract/src/ai/` defines wire schemas; the SDK projects methods
   from the catalog. Credential writes do not automatically retry a lost
   response; replay requires the original action key and re-entered key.
-- `apps/service/src/ai-incomplete-checks.ts` authorizes and pages status under
+- `apps/service/src/ai-incomplete-checks.ts` counts waiting work for Settings, and authorizes and
+  pages status under
   the publication permit. It reads the separate writer-owned storage gate
   without waiting on credentials. `apps/mac/src/ai/incomplete-checks.tsx`
-  shows the Routing table and reopens the standard preview with a fresh
+  lists them in Settings › AI and reopens the standard preview with a fresh
   admission read.
-- `apps/mac/src/ai/` owns AI Settings and the setup page. `settings.tsx` reads everything and saves
-  every change; `routing.tsx` draws the main model, the switch and one row per check;
-  `subscriptions.tsx` the accounts and every sign-in state, all from the service's `signIn`, so
-  reopening shows the same state; `connection-status.tsx` the health lines and the button that leads
-  to the fix; `editors.tsx` the profile and endpoint forms. A form keeps the version it was opened
-  on, so a stale save is refused and keeps what was typed. `readiness.ts` decides when setup is done
-  and when a signed-out account or a rejected key needs the owner.
+- `apps/mac/src/ai/` owns Settings › AI and first run's AI step. `settings.tsx` is the one page and
+  saves its choices. `use-ai.ts` reads what it shows and has the shared save and error helpers;
+  `providers.ts` has the words without React: names, stop messages, waiting counts, areas and what a
+  disconnect does. `provider-list.tsx` draws the entries, their inline editors and the action a banner
+  shares with its entry; `connect-form.tsx` connects a company or an address; `model-field.tsx`
+  searches the models of every connection. `choices.tsx` saves the choices and draws the main model,
+  for Settings and first run alike. `readiness.ts` says from the configuration what an empty To do needs:
+  a main model, AI turned on, or a model that works.
   `settings/ai.test-support.ts` is the stateful fixture behind both the tests and the screenshots.
-  Profiles and Endpoints use the shared
-  `DetailList` / `DetailListItem` in `packages/ui/src/components/display.tsx` for markerless semantic
-  lists with aligned name buttons and details. Routing and Usage reuse the shared data table and field
-  layout. Queries share the app TanStack cache; password fields never feed React state or mutation
+  Usage uses the shared data table. Queries share the app TanStack cache; password fields never feed React state or mutation
   cache. The Mac imports only SDK/contract surfaces.
 - See [AI integration notes](ai.md) and [rate basis](../decisions/ai-rates.md).
 
@@ -997,8 +1002,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   on a background turn and composes local model work and authoritative
   property clocks.
 - `packages/contract/src/ai/index.ts` and `routes.ts` define the typed status
-  operation; `apps/mac/src/ai/embedding-status.tsx` renders it in Routing's
-  read-only Embedding row with session-scoped polling. See [operating notes](embeddings.md).
+  operation; `apps/mac/src/ai/embedding-status.tsx` renders it as Similar text
+  under Supporting models, with session-scoped polling. See [operating notes](embeddings.md).
 
 ## Design system
 
@@ -1068,7 +1073,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   densities. The row-motion fixture tests overlap using browser hit testing,
   with later-final foreground processed first. `src/lab/font-bundle.test.ts` inspects built
   WOFF2 assets and the CSS that refers to them without starting a browser or listener.
-- `packages/ui/src/components/typeahead.tsx` owns the editable listbox and keyboard paging.
+- `packages/ui/src/components/typeahead.tsx` owns the editable listbox and keyboard paging, and
+  `SearchSelect`, which picks from a long local list with it.
   Mac `profile/editors.tsx` supplies suggestions, search results, cursors and save status.
   `packages/ui/src/components/appearance-preview.tsx` plays synthetic commits through
   `useRowEffects` without opening a live view. Mac `motion/appearance.tsx` supplies effective playback

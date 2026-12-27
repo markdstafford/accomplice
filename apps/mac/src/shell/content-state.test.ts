@@ -71,6 +71,7 @@ test.each([
     false,
   ],
   ['AI not set up', { ai: 'setup' }, 'To do needs AI', true],
+  ['AI off', { ai: 'off' }, 'To do needs AI', true],
   ['AI broken', { ai: 'unavailable' }, 'To do needs AI', true],
   ['AI unknown', { ai: null }, 'No items yet', false],
   ['source unknown', { importing: null }, 'No items yet', false],
@@ -97,6 +98,25 @@ test.each([
   const state = emptyState({ ...todo, ...change });
   expect(state.title).toBe(title);
   expect('showAll' in state && state.showAll).toBe(showAll);
+});
+
+test.each([
+  [
+    'setup',
+    'AI isn’t set up yet. Set it up in Settings › AI. Until then, your conversations are in All.',
+    'To do also needs AI, which isn’t set up yet.',
+  ],
+  [
+    'off',
+    'AI is off. Turn it on in Settings › AI. Until then, your conversations are in All.',
+    'To do also needs AI, which is off.',
+  ],
+] as const)('To do says what AI needs: %s', (ai, alone, importing) => {
+  expect(emptyState({ ...todo, ai }).detail).toBe(alone);
+  // The import comes first, and mentions AI only in passing.
+  const { title, detail } = emptyState({ ...todo, ai, importing: 'running' });
+  expect(title).toBe('Still importing from Slack');
+  expect(detail).toBe('Conversations imported so far are in All. ' + importing);
 });
 
 test.each([{ importing: undefined }, { ai: undefined }])(

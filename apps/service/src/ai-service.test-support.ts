@@ -98,6 +98,8 @@ export function aiService({
   const sentAs: string[] = [];
   /** The account that its session was opened with. */
   const sentFrom: string[] = [];
+  /** The key that each API prompt was sent with. */
+  const sentWith: (string | null)[] = [];
   const probes: string[] = [];
   /** Private sign-ins that exist, and what the owner does in the browser. */
   const folders = new Set(outside?.folders);
@@ -216,14 +218,15 @@ export function aiService({
     return found.kind === 'slot' ? (keys.get(found.key) ?? null) : null;
   };
   const fetch = async (input: unknown, init?: RequestInit) => {
-    if (String(input).endsWith('/models'))
-      return answers.models(new Headers(init?.headers).get('authorization'));
+    const key = new Headers(init?.headers).get('authorization');
+    if (String(input).endsWith('/models')) return answers.models(key);
     const body = String(init?.body);
     if (body.includes('Return exactly {\\"ok\\":true}')) {
       probes.push(api);
       return answers.api('probe', callOf('', init?.signal));
     }
     sent.push({ to: api, check: checkOf(body) });
+    sentWith.push(key);
     return answers.api(checkOf(body), callOf(body, init?.signal));
   };
   const adapters = wrap({
@@ -276,6 +279,7 @@ export function aiService({
           commit: (slot: string) => Promise<ContractReply>,
         ) {
           const prepared = secrets.prepare(action, true);
+          if (prepared.state === 'replay') return prepared.reply;
           if (prepared.state !== 'new') throw new Error('Expected a new key');
           const slot = prepared.slot!;
           keys.set(slot, value);
@@ -329,8 +333,7 @@ export function aiService({
     },
   });
   const access = Buffer.alloc(32, 9);
-  async function edit(value: Edit, secret?: string) {
-    const id = randomUUID();
+  async function edit(value: Edit, secret?: string, id = randomUUID()) {
     return http.mutate(
       actionIdentity(
         id,
@@ -356,6 +359,12 @@ export function aiService({
     state: string;
     reason: string | null;
     nextCheckAtMs: number | null;
+    keyEnding?: string;
+    health: {
+      disposition: 'owner' | 'retrying';
+      checking: boolean;
+      usedByEnabledCheck: boolean;
+    } | null;
     review: { call: string; ready: boolean } | null;
     account: string | null;
     signIn: {
@@ -410,6 +419,7 @@ export function aiService({
     sent,
     sentAs,
     sentFrom,
+    sentWith,
     probes,
     published,
     answered,

@@ -1,38 +1,22 @@
-import type { RouteOutput } from '@accomplice/contract';
+import type { AiConfiguration } from '@accomplice/contract';
 
-type Step = Pick<
-  RouteOutput<'listAiReadiness'>['items'][number],
-  'check' | 'status' | 'reason' | 'runtime'
->;
+/** `setup` and `off` wait for the user; `unavailable` is on and not working. */
+export type AiReadiness = 'ready' | 'setup' | 'off' | 'unavailable';
 
-/** `setup` waits for the user; `unavailable` was set up and is not working. */
-export type AiReadiness = 'ready' | 'setup' | 'unavailable';
-
-const brokenReasons: ReadonlySet<Step['reason']> = new Set([
-  'unauthorized',
-  'unreachable',
-  'model-unavailable',
-  'operation-unsupported',
-  'runtime-unavailable',
-]);
-
-/** Its account or key waits for the owner. Every other pause ends by itself. */
-const needsOwner = ({ runtime }: Step) =>
-  runtime?.failureClass === 'unauthorized';
-
-/** Embeddings are optional, so they never hold language features back. */
-export function aiReadiness(steps: readonly Step[]): AiReadiness {
-  const waiting = steps.filter(
-    (step) =>
-      step.check !== 'search' && (step.status !== 'ready' || needsOwner(step)),
-  );
-  if (!waiting.length) return 'ready';
-  return waiting.every(
-    (step) =>
-      step.status === 'off' ||
-      brokenReasons.has(step.reason) ||
-      needsOwner(step),
+/** Whether the checks that find requests can run, and if not, what is missing. */
+export function aiReadiness({
+  enabled,
+  mainProfileId,
+  checks,
+}: AiConfiguration): AiReadiness {
+  // Without a model there is nothing to turn on yet.
+  if (mainProfileId === null) return 'setup';
+  if (!enabled) return 'off';
+  return checks.every(
+    ({ status, runtime }) =>
+      // Every other pause ends by itself.
+      status === 'ready' && runtime?.failureClass !== 'unauthorized',
   )
-    ? 'unavailable'
-    : 'setup';
+    ? 'ready'
+    : 'unavailable';
 }

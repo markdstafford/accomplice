@@ -80,14 +80,22 @@ async function open(
     scheme,
     density,
     font,
-    holdSaves: '1',
+    // The AI tests open its page directly and let saves through.
+    ...(extra.show ? {} : { holdSaves: '1' }),
     ...extra,
   });
   await page.goto(origin + '/' + entry + '?' + query);
   await page
     .getByRole('heading', {
-      name: extra.firstRun ? 'Get started › Welcome' : 'To do',
+      name: extra.firstRun
+        ? 'Get started › Welcome'
+        : // The page opens there by itself, and may leave To do unseen.
+          extra.show
+          ? 'Settings › ' + extra.show
+          : 'To do',
       exact: true,
+      // A question that is already open hides the page behind it.
+      includeHidden: !!extra.show,
     })
     .waitFor();
 }
@@ -192,9 +200,6 @@ test.each([1280, 900, 680, 360])(
           await checkLayout('Set up AI');
           const skip = (await button(page, 'Skip').boundingBox())!;
           expect(skip.y + skip.height).toBeLessThanOrEqual(800);
-          expect(await page.getByRole('tab', { name: 'Usage' }).count()).toBe(
-            0,
-          );
           for (const step of ['Manager', 'VIPs', 'Topics you own']) {
             await keyboardClick(button(page, 'Skip'));
             await checkLayout(step);
@@ -224,7 +229,7 @@ test.each([1280, 900, 680, 360])(
   180_000,
 );
 
-test('in-place AI validation, suggestion selection and skip retain independent first-run state', async () => {
+test('AI setup, suggestion selection and skip retain independent first-run state', async () => {
   const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
   try {
     await open(page, 'light', 'regular', 'inter', { firstRun: '1' });
@@ -242,7 +247,7 @@ test('in-place AI validation, suggestion selection and skip retain independent f
     await button(page, 'Continue').click();
     await button(page, 'Skip').click();
     await intro(page, 'Set up AI').waitFor();
-    expect(await button(page, 'Continue').count()).toBe(0);
+    expect(await button(page, 'Turn on AI').count()).toBe(0);
     await firstRunNav(page)
       .getByRole('button', { name: 'Manager', exact: true })
       .click();
@@ -266,40 +271,12 @@ test('in-place AI validation, suggestion selection and skip retain independent f
     await firstRunNav(page)
       .getByRole('button', { name: 'Set up AI', exact: true })
       .click();
-    await tab(page, 'Endpoints and credentials').click();
-    await page
-      .getByLabel('Credential name', { exact: true })
-      .fill('Invented key');
-    await page.getByLabel('Provider key', { exact: true }).fill('invented');
-    await button(page, 'Save credential').click();
-    await page.getByText(/^Credential saved\./).waitFor();
-    await button(page, 'Add endpoint').click();
-    await page.getByLabel('Name', { exact: true }).fill('Anthropic');
-    await page
-      .getByLabel('Base address', { exact: true })
-      .fill('https://api.anthropic.com');
-    await choose(page, 'Credential', 'Invented key');
-    await button(page, 'Save endpoint').click();
-    await page.getByRole('list', { name: 'Endpoints' }).waitFor();
-    await button(page, 'Anthropic').click();
-    for (const succeed of [false, true]) {
-      await button(page, 'Check configuration').click();
-      await release(page, succeed);
-      if (succeed) {
-        await page.getByText('Authentication: verified').waitFor();
-      } else {
-        await page
-          .getByText(
-            'Could not save AI settings. Check the configuration and try again.',
-            { exact: true },
-          )
-          .waitFor();
-        expect(await button(page, 'Continue').count()).toBe(0);
-      }
-      await intro(page, 'Set up AI').waitFor();
-    }
-    await turnOnAi(page, 'Anthropic');
-    await button(page, 'Continue').click();
+    await pick(page, 'Connect a provider…', 'OpenRouter');
+    await page.getByLabel('API key', { exact: true }).fill('invented-91c0');
+    expect(await button(page, 'Turn on AI').count()).toBe(0);
+    await button(page, 'Connect').click();
+    await page.getByText('Pay as you go · Key ending 91c0').waitFor();
+    await turnOnAi(page);
     await intro(page, 'Manager').waitFor();
     expect(
       await page.getByRole('navigation', { name: 'Settings sections' }).count(),
@@ -313,29 +290,15 @@ test('in-place AI validation, suggestion selection and skip retain independent f
 }, 40_000);
 
 /** From a connected provider to AI on, as the owner does it in setup. */
-async function turnOnAi(page: Page, provider: string) {
-  await tab(page, 'Profiles').click();
-  await button(page, 'Add profile').click();
-  await page.getByLabel('Name', { exact: true }).fill('Fast');
-  await choose(page, 'Provider', provider);
-  await choose(page, 'Model', 'claude-haiku-5-5');
-  await button(page, 'Save profile').click();
-  await page
-    .getByRole('list', { name: 'Profiles' })
-    .getByText('Fast')
-    .waitFor();
-  await tab(page, 'Routing').click();
-  await choose(page, 'Main model', 'Fast · ' + provider);
+async function turnOnAi(page: Page) {
+  await page.getByText('Nothing is sent until you turn on AI.').waitFor();
+  expect(await button(page, 'Turn on AI').isDisabled()).toBe(true);
+  await field(page, 'Use for everything').click();
+  await page.getByRole('option', { name: /Haiku/ }).click();
   await release(page, true);
-  await page.getByText('AI is off. Your model choices are saved.').waitFor();
-  expect(await button(page, 'Continue').count()).toBe(0);
-  await button(page, 'Turn AI on').click();
-  await page
-    .getByRole('dialog')
-    .getByRole('button', { name: 'Turn AI on' })
-    .click();
+  await page.getByText('Saved', { exact: true }).waitFor();
+  await button(page, 'Turn on AI').click();
   await release(page, true);
-  await page.getByText('AI is on.', { exact: true }).waitFor();
 }
 async function release(page: Page, success: boolean) {
   await page.waitForFunction(() => 'finishSave' in window);
@@ -355,23 +318,15 @@ test('first run turns AI on with a Claude subscription', async () => {
     await firstRunNav(page)
       .getByRole('button', { name: 'Set up AI', exact: true })
       .click();
-    await tab(page, 'Subscriptions').click();
-    await button(page, 'Add subscription').click();
-    await button(page, 'Sign in').click();
-    await page
-      .getByText('Waiting for sign-in… You need a paid Claude plan.')
-      .waitFor();
-    const account = 'morgan@example.test · Example Team';
+    await startSignIn(page);
     await page.evaluate(
       (name) =>
         (
           window as unknown as { finishSignIn(account: string): void }
         ).finishSignIn(name),
-      account,
+      'morgan@example.test · Example Team',
     );
-    await page.getByRole('heading', { name: account }).waitFor();
-    await turnOnAi(page, account);
-    await button(page, 'Continue').click();
+    await turnOnAi(page);
     await firstRunNav(page)
       .getByRole('button', { name: 'Completed Set up AI', exact: true })
       .waitFor();
@@ -380,12 +335,70 @@ test('first run turns AI on with a Claude subscription', async () => {
   }
 }, 40_000);
 
+async function startSignIn(page: Page) {
+  await pick(page, 'Connect a provider…', 'Anthropic');
+  await button(page, 'Sign in…').click();
+  await page.getByText('Waiting for you to sign in.').waitFor();
+}
+
+test('To do says that AI is not set up after a skipped sign-in, and that it is off once a model is saved', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 860 },
+  });
+  page.setDefaultTimeout(5_000);
+  const finish = async () => {
+    await firstRunNav(page)
+      .getByRole('button', { name: /Topics you own/ })
+      .click();
+    await button(page, 'Finish').click();
+    await page.getByRole('strong').getByText('To do needs AI').waitFor();
+  };
+  const skipTo = async (step: string) => {
+    await firstRunNav(page).getByRole('button', { name: step }).click();
+    await button(page, 'Skip').click();
+  };
+  const ai = { firstRun: '1', emptyTodo: '1' };
+  try {
+    await open(page, 'dark', 'compact', 'inter', ai);
+    for (const step of ['Welcome', 'Choose a source']) await skipTo(step);
+    await firstRunNav(page).getByRole('button', { name: 'Set up AI' }).click();
+    await startSignIn(page);
+    expect(await button(page, 'Turn on AI').count()).toBe(0);
+    await button(page, 'Skip').click();
+    await intro(page, 'Manager').waitFor();
+    // The sign-in went with it.
+    await firstRunNav(page)
+      .getByRole('button', { name: /Set up AI/ })
+      .click();
+    await button(page, 'Connect a provider…').waitFor();
+    for (const step of ['Manager', 'VIPs']) await skipTo(step);
+    await finish();
+    await page
+      .getByText('AI isn’t set up yet. Set it up in Settings › AI.')
+      .waitFor();
+
+    await open(page, 'dark', 'compact', 'inter', { ...ai, ai: 'off' });
+    for (const step of [
+      'Welcome',
+      'Choose a source',
+      'Set up AI',
+      'Manager',
+      'VIPs',
+    ])
+      await skipTo(step);
+    await finish();
+    await page.getByText('AI is off. Turn it on in Settings › AI.').waitFor();
+    await button(page, 'Show all conversations').click();
+    await page.getByRole('option').first().waitFor();
+  } finally {
+    await page.close();
+  }
+});
+
 const section = (page: Page, label: string) =>
   page
     .getByRole('navigation', { name: 'Settings sections' })
     .getByRole('button', { name: label, exact: true });
-const tab = (page: Page, name: string) =>
-  page.getByRole('tab', { name, exact: true });
 const field = (page: Page, name: string) =>
   page.getByRole('combobox', { name, exact: true });
 const button = (page: Page, name: string) =>
@@ -710,6 +723,9 @@ function measurements(page: Page) {
             return {
               name:
                 element.getAttribute('aria-label') ??
+                element
+                  .querySelector('[role="combobox"]')
+                  ?.getAttribute('aria-label') ??
                 row?.querySelector('label')?.textContent,
               left: rect.left - column.left,
               right: rect.right - column.left,
@@ -1163,45 +1179,6 @@ async function exerciseSettingsWithdrawal(
   await panel.waitFor({ state: 'detached' });
 }
 
-async function checkDetailList(page: Page, label: string, expected: string[]) {
-  const items = await page
-    .getByRole('list', { name: label, exact: true })
-    .getByRole('listitem')
-    .evaluateAll((rows) =>
-      rows.map((row) => {
-        const column = row
-          .closest('.ac-ui-settings-content')!
-          .getBoundingClientRect();
-        return {
-          name: row.querySelector('button')?.textContent,
-          marker: getComputedStyle(row).listStyleType,
-          // Measure the first text, not the button's padded hover fill.
-          offsets: [...row.children].map((child) => {
-            const text = document.createTreeWalker(child, NodeFilter.SHOW_TEXT);
-            for (let node = text.nextNode(); node; node = text.nextNode()) {
-              const start = node.textContent!.search(/\S/);
-              if (start < 0) continue;
-              const range = document.createRange();
-              range.setStart(node, start);
-              range.setEnd(node, start + 1);
-              return range.getBoundingClientRect().left - column.left;
-            }
-            return null;
-          }),
-        };
-      }),
-    );
-  expect(items.map(({ name }) => name)).toEqual(expected);
-  for (const { name, marker, offsets } of items) {
-    expect(marker, name).toBe('none');
-    expect(offsets, name).toHaveLength(3);
-    for (const offset of offsets) {
-      expect(offset, name).not.toBeNull();
-      expect(Math.abs(offset!), name).toBeLessThanOrEqual(1);
-    }
-  }
-}
-
 async function toolbarTitleOffset(title: Locator) {
   return title.evaluate((node) => {
     const heading = node.getBoundingClientRect();
@@ -1518,10 +1495,15 @@ test.each(
         .getByLabel('User OAuth Token', { exact: true })
         .fill('invented-token');
       await section(page, 'AI').click();
-      await field(page, 'Main model').waitFor();
-      await measure('AI', ['Main model', 'Grouping', 'Outcome', 'Attention']);
-      const metered = 'Metered · Anthropic';
-      await choose(page, 'Main model', metered);
+      const mainModel = 'Use for everything';
+      await field(page, mainModel).waitFor();
+      const aiFields = [
+        mainModel,
+        'Requests and attention',
+        'Summaries and outcomes',
+      ];
+      await measure('AI', aiFields);
+      const metered = 'Sonnet 5.6 · Anthropic API key';
       const release = async (success: boolean) => {
         expect(
           await page.evaluate((ok) => {
@@ -1534,47 +1516,26 @@ test.each(
           }, success),
         ).toBe(true);
       };
+      await choose(page, mainModel, metered);
       await page.getByText('Saving…', { exact: true }).waitFor();
-      await measure('AI', ['Main model', 'Grouping']);
+      await measure('AI', aiFields);
       await release(false);
       await page.getByText('Could not save', { exact: true }).waitFor();
-      await measure('AI', ['Main model', 'Grouping']);
-      await choose(page, 'Main model', metered);
+      await measure('AI', aiFields);
+      await choose(page, mainModel, metered);
       await page.getByText('Saving…', { exact: true }).waitFor();
       await release(true);
       await page.getByText('Saved', { exact: true }).waitFor();
-      await measure('AI', ['Main model', 'Grouping']);
+      await measure('AI', aiFields);
 
-      await tab(page, 'Profiles').click();
-      await checkDetailList(page, 'Profiles', ['Fast', 'Careful', 'Metered']);
-      await button(page, 'Add profile').click();
-      await measure('AI', [
-        'Name',
-        'Provider',
-        'Model',
-        'Output limit',
-        'Effort',
-        'Adaptive thinking',
-      ]);
-      await tab(page, 'Endpoints and credentials').click();
-      await checkDetailList(page, 'Endpoints', ['Anthropic']);
-      await button(page, 'Add endpoint').click();
-      await measure('AI', [
-        'Name',
-        'Protocol',
-        'Base address',
-        'Credential',
-        'Credential name',
-        'Provider key',
-        'Replacement key',
-      ]);
-      await page
-        .getByLabel('Base address', { exact: true })
-        .fill('http://127.0.0.1:9090');
-      await measure('AI', ['Allow unencrypted loopback']);
-      await tab(page, 'Usage').click();
+      await button(page, 'Show usage').click();
       await page.getByRole('table', { name: 'AI usage' }).waitFor();
-      await measure('AI', ['From (UTC)', 'Until (UTC, exclusive)', 'Group by']);
+      await measure('AI', [
+        ...aiFields,
+        'From (UTC)',
+        'Until (UTC, exclusive)',
+        'Group by',
+      ]);
       await section(page, 'Appearance').click();
       const appearance = [
         'Theme mode',
@@ -1681,6 +1642,293 @@ test.each(
     }
   },
 );
+
+const pick = async (page: Page, menu: string, item: string) => {
+  await keyboardClick(button(page, menu));
+  await page.getByRole('menuitem', { name: item, exact: true }).press('Enter');
+};
+const focused = (target: Locator) =>
+  expect
+    .poll(() => target.evaluate((node) => node === document.activeElement))
+    .toBe(true);
+async function openAi(page: Page, scheme: string, ai: string) {
+  await open(page, scheme, 'compact', 'inter', { ai, show: 'AI' });
+  await page.addScriptTag({ path: axe });
+}
+
+test('AI goes from nothing connected to on, with the keyboard, and shows usage in place', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 860 },
+    reducedMotion: 'reduce',
+  });
+  page.setDefaultTimeout(5_000);
+  try {
+    await openAi(page, 'dark', 'empty');
+    await page.getByText('Connect a subscription or an API key').waitFor();
+    await audit(page);
+    // Leaving the form puts the keyboard back where it came from.
+    await pick(page, 'Connect a provider…', 'Another address');
+    await focused(page.getByLabel('Name', { exact: true }));
+    await keyboardClick(button(page, 'Cancel'));
+    await focused(button(page, 'Connect a provider…'));
+    await pick(page, 'Connect a provider…', 'OpenRouter');
+    const key = page.getByLabel('API key', { exact: true });
+    await focused(key);
+    await key.fill('invented-key-91c0');
+    await key.press('Enter');
+    await page.getByText('Pay as you go · Key ending 91c0').waitFor();
+
+    const main = field(page, 'Use for everything');
+    await main.focus();
+    await main.pressSequentially('sonnet');
+    await page
+      .getByRole('option', { name: /Sonnet/ })
+      .first()
+      .waitFor();
+    await audit(
+      page,
+      page.getByRole('listbox', { name: 'Use for everything' }),
+    );
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await page.getByText('Saved', { exact: true }).waitFor();
+    expect(await main.inputValue()).toMatch(/Sonnet.* · OpenRouter API key/);
+    const use = page.getByRole('switch', { name: 'Use AI' });
+    await use.press('Space');
+    await expect.poll(() => use.getAttribute('aria-checked')).toBe('true');
+
+    await pick(page, 'Use a different model for…', 'Topics');
+    await focused(field(page, 'Topics'));
+    await page.keyboard.press('Escape');
+    await keyboardClick(button(page, 'Show usage'));
+    await page.getByRole('table', { name: 'AI usage' }).waitFor();
+    await audit(page);
+    await keyboardClick(button(page, 'Hide usage'));
+    await focused(button(page, 'Show usage'));
+    expect(await page.getByRole('table', { name: 'AI usage' }).count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+});
+
+test.each([
+  ['dark', 1000],
+  ['light', 390],
+] as const)(
+  'AI warnings, exceptions, and questions fit and pass accessibility in %s at %s',
+  async (scheme, width) => {
+    const page = await browser.newPage({
+      viewport: { width, height: 860 },
+      reducedMotion: 'reduce',
+    });
+    page.setDefaultTimeout(5_000);
+    const fits = async (name: string) =>
+      expect(
+        await page
+          .locator('.ac-ui-settings-scroll')
+          .evaluate((node) => node.scrollWidth - node.clientWidth),
+        name,
+      ).toBeLessThanOrEqual(1);
+    try {
+      for (const scenario of [
+        'multiple-stops',
+        'duplicate-accounts',
+        'typed-models',
+        'embedding-download',
+        'review',
+      ]) {
+        await openAi(page, scheme, scenario);
+        await field(page, 'Use for everything').waitFor();
+        await fits(scenario);
+        await audit(page);
+      }
+      await openAi(page, scheme, 'incomplete-checks');
+      const table = page.getByRole('table', { name: 'Incomplete checks' });
+      await table.waitFor();
+      const { gaps, lines, between } = await table.evaluate((node) => ({
+        // From what a cell holds to the start of the next column.
+        between: [...node.querySelectorAll('tbody td:not(:last-child)')].map(
+          (cell) =>
+            cell.nextElementSibling!.getBoundingClientRect().left -
+            Math.max(
+              ...[...cell.children].map(
+                (item) => item.getBoundingClientRect().right,
+              ),
+            ),
+        ),
+        gaps: [...document.querySelectorAll('.ac-ui-settings-heading')].map(
+          (heading) => getComputedStyle(heading).marginBlockStart,
+        ),
+        lines: [...node.querySelectorAll('tbody tr:first-child td')].map(
+          (cell) => {
+            const text = document.createRange();
+            text.selectNodeContents(
+              document.createTreeWalker(cell, NodeFilter.SHOW_TEXT).nextNode()!,
+            );
+            return text.getBoundingClientRect().top;
+          },
+        ),
+      }));
+      expect(gaps.length).toBeGreaterThan(3);
+      expect(new Set(gaps).size, 'space above each heading').toBe(1);
+      // The columns stack in a narrow window.
+      if (width === 1000) {
+        expect(Math.max(...lines) - Math.min(...lines)).toBeLessThan(1);
+        expect(Math.min(...between)).toBeGreaterThanOrEqual(16);
+      }
+
+      // The warning opens the editor in its entry.
+      await openAi(page, scheme, 'multiple-stops');
+      await keyboardClick(button(page, 'Replace key…').first());
+      await focused(page.getByLabel('New API key', { exact: true }));
+      await fits('replace key');
+      await audit(page);
+
+      await openAi(page, scheme, 'confirm');
+      const question = page.getByRole('dialog');
+      await question.waitFor();
+      await audit(page, question);
+      await page.keyboard.press('Escape');
+      await question.waitFor({ state: 'detached' });
+
+      await openAi(page, scheme, 'catalog-paged');
+      await pick(page, 'Actions for OpenRouter API key', 'Disconnect…');
+      await question.waitFor();
+      await page.keyboard.press('Escape');
+      await focused(button(page, 'Actions for OpenRouter API key'));
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+const problems = (page: Page) => button(page, 'Problems');
+// Only a pointer that moves is pointing at something.
+const point = async (page: Page) => {
+  await problems(page).hover({ position: { x: 5, y: 5 } });
+  await problems(page).hover();
+};
+const banner = (page: Page) =>
+  page.locator('.ac-ui-shell-content > .ac-ui-banner');
+const stopProvider = async (page: Page, reason: string | null) => {
+  await page.evaluate(
+    (next) =>
+      (
+        window as unknown as {
+          stopProvider(label: string, reason: string | null): void;
+        }
+      ).stopProvider('Claude', next),
+    reason,
+  );
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event('visibilitychange')),
+  );
+};
+
+test('provider trouble shows in the toolbar and in a banner that stays dismissed until it recurs', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 860 },
+    reducedMotion: 'reduce',
+  });
+  page.setDefaultTimeout(5_000);
+  const panel = page.getByRole('dialog', { name: 'Needs attention' });
+  const list = page.getByRole('listbox', { name: 'Conversations' });
+  try {
+    await open(page, 'dark', 'compact', 'inter', { ai: 'mixed-stop' });
+    await page.addScriptTag({ path: axe });
+    await banner(page)
+      .getByText('Slack and 2 AI providers have stopped.')
+      .waitFor();
+    await audit(page);
+
+    // Pointing opens the list without taking the keyboard from the view.
+    await focused(list);
+    const selected = await list.getAttribute('aria-activedescendant');
+    await point(page);
+    await panel.waitFor();
+    await focused(list);
+    await page.keyboard.press('j');
+    await expect
+      .poll(() => list.getAttribute('aria-activedescendant'))
+      .not.toBe(selected);
+    await panel.getByText('Slack is disconnected.').hover();
+    await page.mouse.move(400, 600);
+    await panel.waitFor({ state: 'detached' });
+    await focused(list);
+
+    // A click keeps it open and moves into it. Escape gives the icon focus.
+    await point(page);
+    await panel.waitFor();
+    await problems(page).click();
+    await focused(panel.getByRole('button', { name: 'Open Sources' }));
+    await page.mouse.move(400, 600);
+    await audit(page, panel);
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'detached' });
+    await focused(problems(page));
+
+    // Both pages need the owner, so the banner opens the same list.
+    await keyboardClick(button(page, 'See problems'));
+    await focused(panel.getByRole('button', { name: 'Open Sources' }));
+    await panel.getByRole('button', { name: 'Open AI settings' }).click();
+    await focused(page.getByRole('heading', { name: 'Settings › AI' }));
+    await keyboardClick(button(page, 'Back to app'));
+
+    await button(page, 'Triage').click();
+    await page.getByRole('heading', { name: 'Triage' }).waitFor();
+    await banner(page).waitFor();
+    await button(page, 'See problems').click();
+    await panel.getByRole('button', { name: 'Open AI settings' }).click();
+    await focused(page.getByRole('heading', { name: 'Settings › AI' }));
+    await keyboardClick(button(page, 'Back to app'));
+    await page.getByRole('heading', { name: 'Triage' }).waitFor();
+    await focused(problems(page));
+    await button(page, 'Exit triage').click();
+
+    await keyboardClick(button(page, 'Dismiss warning'));
+    await banner(page).waitFor({ state: 'detached' });
+    await focused(problems(page));
+    await page.reload();
+    await problems(page).waitFor();
+    expect(await banner(page).count()).toBe(0);
+
+    // It works again, and then stops again.
+    await stopProvider(page, null);
+    await problems(page).click();
+    await expect.poll(() => panel.innerText()).not.toContain('Claude');
+    await page.keyboard.press('Escape');
+    await stopProvider(page, 'sign-in-required');
+    await banner(page)
+      .getByText('Claude signed you out. Some things may be missing')
+      .waitFor();
+    await banner(page)
+      .getByRole('button', { name: 'Open AI settings' })
+      .waitFor();
+  } finally {
+    await page.close();
+  }
+});
+
+test.each([
+  ['retrying', 'OpenRouter isn'],
+  ['off-with-stop', 'OpenRouter isn'],
+  ['unused-provider-stop', 'OpenRouter isn'],
+])('%s shows the icon without a banner', async (ai, text) => {
+  const page = await browser.newPage({
+    viewport: { width: 390, height: 860 },
+    reducedMotion: 'reduce',
+  });
+  page.setDefaultTimeout(5_000);
+  try {
+    await open(page, 'light', 'compact', 'inter', { ai });
+    await problems(page).click();
+    const panel = page.getByRole('dialog', { name: 'Needs attention' });
+    await panel.getByText(text).waitFor();
+    expect(await banner(page).count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+});
 
 test('discovers shortcuts from the list, edits without an optimistic change, and manages conflicts and reset', async () => {
   const page = await browser.newPage({

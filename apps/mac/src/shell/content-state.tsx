@@ -58,10 +58,12 @@ export function emptyState(context: EmptyContext) {
   if (context.importing === undefined || (todo && context.ai === undefined))
     return { ...nothingYet, pending: true } as const;
   const needsAi = todo && context.ai !== 'ready' && context.ai !== null;
-  const aiProblem =
+  const [aiProblem, aiFix] =
     context.ai === 'unavailable'
-      ? 'isn’t working right now'
-      : 'isn’t set up yet';
+      ? ['isn’t working right now', 'Check it']
+      : context.ai === 'off'
+        ? ['is off', 'Turn it on']
+        : ['isn’t set up yet', 'Set it up'];
   if (context.importing === 'stopped')
     return {
       kind: 'empty',
@@ -89,7 +91,7 @@ export function emptyState(context: EmptyContext) {
       kind: 'empty',
       waiting: true,
       title: 'To do needs AI',
-      detail: `AI ${aiProblem}. ${context.ai === 'unavailable' ? 'Check it' : 'Set it up'} in Settings › AI. Until then, your conversations are in All.`,
+      detail: `AI ${aiProblem}. ${aiFix} in Settings › AI. Until then, your conversations are in All.`,
       showAll: true,
     } as const;
   // All empties only when conversations go away, which nobody cleared.

@@ -60,6 +60,7 @@ import { hintFor, hintText } from './keyboard/hints.js';
 import { ShortcutPreference } from './keyboard/preference.js';
 import { KeyboardSettings } from './keyboard/settings.js';
 import { ShortcutList } from './keyboard/shortcut-list.js';
+import { useProblems } from './shell/problems.js';
 import { useSourceHealth } from './shell/source-health.js';
 
 interface AppOptions {
@@ -215,7 +216,7 @@ export function App({
     ) => {
       if (
         active.current ||
-        triageActive.current ||
+        (triageActive.current && !fromWarning) ||
         sheetOpen.current ||
         (fromWarning ? activeModal() : interactiveOverlay())
       )
@@ -229,17 +230,21 @@ export function App({
   const [previewShares, setPreviewShares] = useState<
     ReadonlyMap<string, number>
   >(() => new Map());
-  const {
-    warning,
-    importing,
-    record: recordSource,
-  } = useSourceHealth(
+  const reachable =
     state.phase === 'ready' && state.healthy && rendered.status !== 'held'
       ? state.session
-      : undefined,
-    rendered.status === 'live' ? rendered.generation : undefined,
+      : undefined;
+  const sourceHealth = useSourceHealth(
+    reachable,
     section === 'Sources' || firstRun,
   );
+  const { importing, record: recordSource } = sourceHealth;
+  const problems = useProblems({
+    session: reachable,
+    sources: sourceHealth,
+    paused: section === 'AI' || firstRun,
+    cache: queries,
+  });
   const reduced = useReducedMotion();
   const { value } = useSyncExternalStore(
     preference.state.subscribe,
@@ -575,7 +580,7 @@ export function App({
                 new Map(shares).set(view.viewId, share),
               )
             }
-            warning={warning?.detail}
+            problems={problems}
             importing={importing}
             settingsActive={settingsActive || firstRun}
             heading={heading}
@@ -586,7 +591,7 @@ export function App({
             shortcuts={snapshot.value}
             commands={shellCommands}
             openSettings={() => openSettings('settings')}
-            openSources={() => openSettings('warning', true, 'Sources')}
+            openPage={(page) => openSettings('warning', true, page)}
             retry={connection.retry}
             openBackground={() =>
               openSettings(currentInvoker(), false, 'Background Service')

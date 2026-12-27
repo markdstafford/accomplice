@@ -97,8 +97,6 @@ test('Routing shows scoped copy, pages, retries a read error and drops a revoked
           key={epoch}
           session={session}
           accessEpoch={epoch}
-          refreshVersion={0}
-          fixedLimit={() => false}
           timeline={timeline}
         />
       </QueryClientProvider>,
@@ -122,7 +120,7 @@ test('Routing shows scoped copy, pages, retries a read error and drops a revoked
     await act(async () => button('Next').click());
     await show('The account or billing settings need review.');
     expect(container.textContent).toContain(
-      'Review the connection in AI Settings to continue this check.',
+      'Review the provider in Settings › AI to continue this check.',
     );
     expect(container.textContent).not.toContain(item.conversation.label);
     expect(button('Next').disabled).toBe(true);
@@ -135,12 +133,12 @@ test('Routing shows scoped copy, pages, retries a read error and drops a revoked
     expect(requested.slice(0, 4)).toEqual([null, 'second', null, null]);
 
     await act(async () => button('Open conversation').click());
-    await show('No incomplete checks.');
+    // Nothing is left to say, so the whole section goes.
+    await vi.waitFor(() => expect(container.textContent).toBe(''));
     expect(deniedOpens).toBe(1);
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     await act(async () => render(1));
-    await show('No incomplete checks.');
-    expect(container.textContent).not.toContain(item.conversation.label);
+    await vi.waitFor(() => expect(container.textContent).toBe(''));
   } finally {
     await act(async () => root.unmount());
     query.clear();

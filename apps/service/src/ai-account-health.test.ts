@@ -126,6 +126,60 @@ test('a used-up allowance is waited out, and one check tries the account first',
   ]);
 });
 
+const [hour, day] = [3_600_000, 24 * 3_600_000];
+test('a used-up allowance waits until Claude says that it ends', async () => {
+  const { s, id } = await account();
+  const resetsAtMs = Date.now() + 5 * hour;
+  s.answers.claude = () => ({ kind: 'quota', resetsAtMs });
+  s.ask('summary', 'one');
+  await s.turn();
+  expect(s.connection(id)).toMatchObject({
+    reason: 'allowance-reached',
+    nextCheckAtMs: resetsAtMs,
+  });
+  s.looks.length = 0;
+  await s.turn(4 * hour);
+  expect(s.looks).toEqual([]);
+  expect(s.sent).toHaveLength(1);
+
+  // Try now asks at once. The same refusal waits for the same time.
+  await s.act(id, 'recheck');
+  await s.turn();
+  expect(s.sent).toHaveLength(2);
+  expect(s.connection(id)).toMatchObject({
+    reason: 'allowance-reached',
+    nextCheckAtMs: resetsAtMs,
+  });
+
+  // A refusal after that time, without a new one, waits the usual delay.
+  await s.turn(resetsAtMs - Date.now() + 1000);
+  expect(s.sent).toHaveLength(3);
+  const { reason, nextCheckAtMs } = s.connection(id);
+  expect(reason).toBe('allowance-reached');
+  expect(nextCheckAtMs).toBeGreaterThan(Date.now());
+  expect(nextCheckAtMs! - Date.now()).toBeLessThanOrEqual(300_000);
+  s.answers.claude = () => complete;
+  await s.turn(300_000);
+  expect(s.published).toEqual(['one']);
+  expect(s.connection(id)).toMatchObject({ reason: null });
+});
+
+test.each([
+  ['passed', -1000],
+  ['is more than a week away', 8 * day + hour],
+])('an end time that %s is ignored', async (_, ahead) => {
+  const { s, id } = await account();
+  s.answers.claude = () => ({
+    kind: 'quota',
+    resetsAtMs: Date.now() + ahead,
+  });
+  s.ask('summary', 'one');
+  await s.turn();
+  const { reason, nextCheckAtMs } = s.connection(id);
+  expect(reason).toBe('allowance-reached');
+  expect(nextCheckAtMs! - Date.now()).toBeLessThanOrEqual(15_000);
+});
+
 const unreadable = { kind: 'complete', text: 'no' } as const;
 
 test('a check that owes a second try keeps it through a used-up allowance', async () => {

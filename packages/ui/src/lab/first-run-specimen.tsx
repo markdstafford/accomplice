@@ -7,6 +7,10 @@ import {
   Typeahead,
   Checklist,
   ChecklistStep,
+  DetailEntry,
+  DetailLine,
+  DetailList,
+  SearchSelect,
   RadioGroup,
   SecretField,
   SettingsField,
@@ -51,7 +55,8 @@ export function FirstRunSpecimen({
   const [channel, setChannel] = useState('');
   const [step, select] = useState('Welcome');
   const [slack, setSlack] = useState(false);
-  const [validated, setValidated] = useState(false);
+  const [connected, connect] = useState(false);
+  const [model, setModel] = useState('');
   const [feedback, setFeedback] = useState<FieldFeedback | null>(null);
   const [sectionMode, showProfile] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -175,34 +180,36 @@ export function FirstRunSpecimen({
               {step === 'Set up AI' && (
                 <>
                   <p>
-                    Summaries, asks, and model rules wait for AI. Slack, views,
-                    and formal rules still work.
+                    AI groups conversations, finds requests and writes
+                    summaries. Without it, you still get Slack and your views.
                   </p>
-                  <SettingsField label="Language routes" feedback={feedback}>
-                    <p>
-                      {validated ? 'All language routes ready' : 'Needs setup'}
-                    </p>
-                    <Button
-                      variant={validated ? 'secondary' : 'primary'}
-                      onClick={() => {
-                        setValidated(true);
-                        setFeedback({ kind: 'saved', at: Date.now() });
-                      }}
-                    >
-                      Validate AI
-                    </Button>
-                    <Button
-                      onClick={() => {
-                        setValidated(false);
-                        setFeedback({
-                          kind: 'failed',
-                          detail: 'Could not validate',
-                        });
-                      }}
-                    >
-                      Failed validation example
-                    </Button>
-                  </SettingsField>
+                  {connected ? (
+                    <>
+                      <DetailList label="Providers">
+                        <DetailEntry name="Example subscription">
+                          <DetailLine>
+                            Subscription · sam@example.com
+                          </DetailLine>
+                        </DetailEntry>
+                      </DetailList>
+                      <SettingsField label="Use for everything" feedback={null}>
+                        <SearchSelect
+                          label="Use for everything"
+                          placeholder="Choose a model"
+                          value={model}
+                          options={[{ value: 'Swift 2', label: 'Swift 2' }]}
+                          onSelect={setModel}
+                        />
+                      </SettingsField>
+                      <p role="status">Nothing is sent until you turn on AI.</p>
+                    </>
+                  ) : (
+                    <SettingsActions>
+                      <Button variant="primary" onClick={() => connect(true)}>
+                        Connect a provider…
+                      </Button>
+                    </SettingsActions>
+                  )}
                 </>
               )}
             </>
@@ -281,9 +288,10 @@ export function FirstRunSpecimen({
           {!sectionMode && (
             <>
               <SettingsActions pinned>
-                {(step !== 'Set up AI' || validated) && (
+                {(step !== 'Set up AI' || connected) && (
                   <Button
                     variant="primary"
+                    disabled={step === 'Set up AI' && !model}
                     onClick={
                       step === 'Topics you own' ? () => showProfile(true) : next
                     }
@@ -292,7 +300,9 @@ export function FirstRunSpecimen({
                       ? 'Get started'
                       : step === 'Topics you own'
                         ? 'Finish'
-                        : 'Continue'}
+                        : step === 'Set up AI'
+                          ? 'Turn on AI'
+                          : 'Continue'}
                   </Button>
                 )}
                 <Button variant="ghost" onClick={next}>

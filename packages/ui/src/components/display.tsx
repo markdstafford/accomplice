@@ -1,6 +1,6 @@
-import { CircleAlert, CircleCheck, Info } from 'lucide-react';
-import type { ComponentPropsWithRef, ReactNode } from 'react';
-import { Button } from './buttons.tsx';
+import { CircleAlert, CircleCheck, Info, X } from 'lucide-react';
+import type { ComponentPropsWithRef, ReactNode, Ref } from 'react';
+import { Button, IconButton } from './buttons.tsx';
 import { Icon } from './keys.tsx';
 
 export function SectionLabel({
@@ -72,14 +72,30 @@ export function SelectValue({
 export function Banner({
   children,
   tone,
+  action,
+  onDismiss,
+  ref,
 }: {
   children: ReactNode;
   tone: 'warn' | 'danger';
+  /** Sits at the end of the banner, level with its text. */
+  action?: ReactNode;
+  onDismiss?: () => void;
+  ref?: Ref<HTMLDivElement>;
 }) {
   return (
-    <div className="ac-ui-banner" data-tone={tone}>
+    <div ref={ref} className="ac-ui-banner" data-tone={tone}>
       <Icon icon={CircleAlert} />
-      {children}
+      <span className="ac-ui-banner-text">{children}</span>
+      {action}
+      {onDismiss && (
+        <IconButton
+          label="Dismiss warning"
+          icon={X}
+          variant="ghost"
+          onClick={onDismiss}
+        />
+      )}
     </div>
   );
 }
@@ -227,6 +243,53 @@ export function DetailListItem({
       </Button>
       {children}
     </li>
+  );
+}
+
+/** An entry whose actions sit beside its name, with its details below. */
+export function DetailEntry({
+  name,
+  actions,
+  children,
+}: {
+  name: string;
+  actions?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <li>
+      <div className="ac-ui-detail-name">
+        {name}
+        {actions}
+      </div>
+      {children}
+    </li>
+  );
+}
+
+/** One line of an entry, what is wrong with it, and what to do about it. */
+export function DetailLine({
+  children,
+  problem,
+  action,
+}: {
+  children: ReactNode;
+  problem?: string | undefined;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="ac-ui-detail-line">
+      <span>
+        {children}
+        {problem && (
+          <>
+            {' · '}
+            <span className="ac-ui-detail-problem">{problem}</span>
+          </>
+        )}
+      </span>
+      {action}
+    </div>
   );
 }
 

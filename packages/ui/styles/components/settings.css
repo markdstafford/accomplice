@@ -95,6 +95,9 @@
 .ac-ui-settings-content dl:not([class]) dd {
   margin: 0;
 }
+.ac-ui-settings-content .ac-ui-banner {
+  margin-block-end: var(--spacing-ui-2);
+}
 .ac-ui-settings-actions {
   display: flex;
   align-items: center;
@@ -253,9 +256,14 @@
   table-layout: fixed;
 }
 .ac-ui-data-table[data-fields='true'] :is(th, td) {
-  padding-inline: 0;
+  /* The outer edges are the page's. Columns are as far apart as in any table. */
+  padding-inline: 0 var(--spacing-ui-4);
 }
-.ac-ui-data-table[data-fields='true'] thead th:first-child {
+.ac-ui-data-table[data-fields='true'] :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+/* Row names line up with the labels of the fields around the table. */
+.ac-ui-data-table[data-fields='true']:has(tbody th) thead th:first-child {
   inline-size: calc(var(--settings-label) + var(--settings-field-gap));
 }
 .ac-ui-data-table[data-fields='true'] tbody th {
@@ -352,6 +360,7 @@
   .ac-ui-data-table[data-fields='true'],
   .ac-ui-data-table[data-fields='true'] :is(thead, tbody, tr, th, td) {
     display: block;
+    padding-inline-end: 0;
   }
   .ac-ui-data-table[data-fields='true'] tbody th {
     border-block-end: 0;
@@ -501,7 +510,7 @@
 .ac-ui-settings-input > [role='status'] > p {
   margin-block: var(--spacing-ui-1);
 }
-.ac-ui-settings-field:has([role='combobox']) > span {
+.ac-ui-settings-field:has([role='combobox'], .ac-ui-radios) > span {
   padding-block-start: var(--spacing-ui-1);
 }
 .ac-ui-settings-input > p[role='status'] {

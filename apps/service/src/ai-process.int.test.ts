@@ -944,6 +944,7 @@ test('AI GETs check presence without reading credentials and isolate a Keychain 
     await client.listAiReadiness({});
     await client.listAiProfiles({});
     await client.listAiEndpoints({});
+    await client.listAiConnections({ query: { detail: 'settings' } });
     return { pair, credentials: await client.listAiCredentials({}) };
   };
   expect((await readSettings()).pair).toMatchObject({
@@ -978,6 +979,16 @@ test('AI GETs check presence without reading credentials and isolate a Keychain 
     },
     { timeout: 4000 },
   );
+  // Only Settings asks for counts.
+  expect(
+    await client.listAiConnections({ query: { detail: 'settings' } }),
+  ).toMatchObject({
+    items: [{ waitingChecks: 0, health: null }],
+    waitingConversations: 0,
+  });
+  const uncounted = await client.listAiConnections({});
+  expect(uncounted).not.toHaveProperty('waitingConversations');
+  expect(uncounted.items[0]).not.toHaveProperty('waitingChecks');
   const after = await server.state();
   expect(after.secretReads).toBe(before.secretReads);
   expect(after.presenceChecks).toBeGreaterThan(before.presenceChecks);

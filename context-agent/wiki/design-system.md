@@ -181,7 +181,7 @@ or the native window title. Settings reuses the toolbar with just its section ti
   error states. `StatePane` uses the green check only for good news (`empty`); `waiting` is an empty view
   that is missing something, with a neutral mark. It lays out the primary action and optional ghost secondary
   action, in that keyboard order, using the same spacing as its title and detail.
-  The red service indicator and the amber source-warning popover share
+  The red service indicator and the amber Problems popover share
   the toolbar message slot. The popover mounts outside the list and preview scrollers.
 - `SettingsActions pinned` holds a step's Continue or Skip at the bottom edge while the step scrolls.
   First run uses it. Checkbox and radio marks, and a tag after the label, stay level with a long label's first line.
@@ -322,6 +322,7 @@ lab in every state listed.
 | Text field | Default, focus, filled, placeholder, disabled, invalid with error text, with help text. |
 | Secret field | As text field, monospace, masked, with a show button. Disabling remasks it. No autocomplete, spellcheck, or echo into state. |
 | Typeahead | Editable combobox. A single 2px inset focus outline replaces the resting border. Focus shows suggestions, typing requests results, arrows and Enter choose, Escape closes. More results keeps focus in the input. |
+| Search select | `SearchSelect`: a typeahead over a choice from a list too long for a menu. It shows the choice until a click or a keystroke, then searches every option by its words, 30 at a time. Leaving or Escape keeps the choice. |
 | Select, menu, context menu | Open, highlighted item, current item, disabled item, with key caps. Menu and typeahead highlights use the accent fill and on-accent ink. Menus can also show actions and separators. Context menu gestures do not replace the trigger’s primary action. |
 | Switch, checkbox, radio | Plain label with a bordered track or mark, no outer button box. Off, on, focus, disabled. A radio uses an accent dot when selected. |
 | Segmented control | One joined control with a 4px outer radius and thin dividers. Single-selection Radix Toggle Group exposes radio semantics. Arrows move focus; Space or Enter commits. Activating the current segment keeps it selected. Selection uses the tint, body text, and weight 500; focus adds a separate outline. |
@@ -329,16 +330,16 @@ lab in every state listed.
 | Settings page | Shell toolbar, section navigation, and a single scrollable column. Uses shared field edges for text, secrets, selects, checkboxes, and grouped choices. |
 | Field note | Fixed inline slot for pending, confirmed, and failed saves; optional Retry. The Saved note fades with the base motion token and does not animate under Reduce Motion. |
 | Checklist step | Open or collapsed, locally done, current sunken panel, or muted future step. Status text stays visible when collapsed. |
-| Detail list | A semantic list with no bullets or inset. The name is a ghost button with its fill 8px before the text edge; the name and detail lines share the text edge. |
-| Data table | Real headers and subtle row dividers; read-only tables scroll in their own region. Field tables share the surrounding form edges. |
+| Detail list | A semantic list with no bullets or inset. The name is a ghost button with its fill 8px before the text edge; the name and detail lines share the text edge. `DetailListItem` names open an editor. `DetailEntry` is for an item that is not opened: a plain name, actions opposite it, and `DetailLine`s below, each with an optional warning (`problem`) and one action. |
+| Data table | Real headers and subtle row dividers; read-only tables scroll in their own region. Columns are 16px apart. Field tables share the surrounding form edges. One whose rows have names lines them up with the field labels and uses the form's gap after them. |
 | Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
 | Card, panel | Sunken, 6 or 8px radius, no border. |
-| Dialog, popover | The overlay treatment for the theme; 8px radius. Dialogs have a scrim. |
+| Dialog, popover | The overlay treatment for the theme; 8px radius. Dialogs have a scrim. `PopoverSection` puts a heading over a group, 16px after the last one. `HoverPopover` also opens on hover (see Trouble). |
 | Tooltip | One inverted surface in both themes: `color-text` fills to the edge; `color-bg` colors text and key glyphs. Use the standard overlay edge and shadow, but no `overlay-bg` frame or separate inner surface. Opens on pointer movement or keyboard focus, stays closed on programmatic focus return, dismisses with Escape or window blur, and contains no interactive controls. Leaving, Escape or blur before it has drawn cancels it; that Escape is not consumed. |
 | Toast | Overlay treatment; bottom center of the content area; one at a time. |
 | Badge (pill) | ok, warn, danger, accent, plain; with or without a dot. Plain uses a control outline and muted text without a fill. |
 | Tag, select value | See Rows. |
-| Banner | Warn and danger tints. |
+| Banner | Warn and danger tints. One 8px step around and between the icon, text and action. The text wraps; an optional `action` stays at the end, then Dismiss when `onDismiss` is set. |
 | Key cap | See Keyboard. |
 | Undo marker | See Feedback. |
 | State pane | Empty, error. See States. |
@@ -411,9 +412,17 @@ lab in every state listed.
 
 ### Trouble
 
-Nothing when healthy. Degraded: an amber warning icon in the toolbar; it opens a small panel that says
-what is wrong and links to Sources. Broken: the icon and a banner at the top of the list. When the list
-is held back (service down), the centered error state takes the banner's place.
+Nothing when healthy. Something Accomplice keeps trying: an amber warning icon in the toolbar. Its panel
+lists what is wrong under Sources and AI, each with a button to that page, and three providers at most.
+Something in use that only the user can fix: the icon, and one banner across the top of the content, above
+the list and the preview and above triage. The banner has one button and Dismiss. With problems on both
+pages, its button opens the panel. When the list is held back (service down), the centered error state
+takes the place of both.
+
+The panel is a `HoverPopover`. Pointing at the icon opens it as a preview: focus and shortcuts stay where
+they were, and it closes when the pointer leaves both. A click or Return pins it and moves focus in. Only
+a pointer that moves counts, so an icon that shifts under a still pointer opens nothing. `data-preview`
+keeps a preview out of the open-overlay shortcut gate.
 
 ## Settings pages
 
@@ -438,11 +447,15 @@ is held back (service down), the centered error state takes the banner's place.
   under Coverage details, with affected periods and change kinds under each description. Finished steps collapse to a
   line with a green mark; the current step is open on a sunken panel; later steps are muted. Progress
   persists, which means the service has to remember a half-finished setup. The kind picker shows sources that are not available yet as "Coming later".
-- AI profiles and endpoints use detail lists. The name opens the editor; the lines below it are
-  read-only and align with the name.
-- Routing and usage are true data tables and keep a quiet row divider. Routing's editable field
-  column aligns with the Main model field above it, the AI editors and Usage filters; stack filters
-  above the Usage table. In a `fields` table, row names sit level with the text in their controls.
+- AI is one page: a banner per stopped provider, used or not, the Use AI switch, Model,
+  Except, Providers, Supporting models, Incomplete checks (only when there are any) and Usage, which
+  opens in place. Models are search selects on the shared field edges. Providers are `DetailEntry`
+  items with a menu; their editors open inside the entry. A banner and its entry show the same action
+  and the same progress.
+- First run's AI step shows the providers, then the main model once one is connected. Turn on AI is
+  the step's main button. It appears with the first provider and waits for a saved model.
+- Usage is a true data table with a quiet row divider. Stack filters above it. In a `fields` table,
+  row names sit level with the text in their controls.
   Lines and buttons under a control go inside its `SettingsControl` or `SettingsField`, so they
   share its start edge and spacing.
 - All controls in a section share the same outer edges at a given size and density, including the secret
@@ -461,7 +474,7 @@ is held back (service down), the centered error state takes the banner's place.
 - Focus the Settings heading on entry and section changes. Back to app and unhandled Escape reveal
   the live view without replaying row motion. A Select or confirmation handles Escape before the page.
   From More, return to the active list when it has a selected conversation and fall back to More.
-  Otherwise restore the invoker, or App settings and then the app heading when a source warning has cleared.
+  Otherwise restore the invoker, or App settings and then the app heading when the problem has cleared.
   The Settings overlay target sits within the app's theme scope but outside the page scroller.
 - Confirmed theme mode, named accent, typeface and density apply to the whole app, including overlays.
   The Appearance preview uses synthetic rows and the production motion engine. Speed or style
@@ -470,7 +483,7 @@ is held back (service down), the centered error state takes the banner's place.
   System uses the current Latte or Macchiato scheme without a write. Inter and System change the UI
   face; monospace content and secrets still use Fira Code.
 
-**Settings entry:** Settings opens to Profile unless entered from the source warning or shortcuts sheet. Repeating the native Settings action while open
+**Settings entry:** Settings opens to Profile unless entered from the Problems panel, a banner or shortcuts sheet. Repeating the native Settings action while open
 leaves the section and its requests alone. Scope limits versus the target above:
 
 - Only routing, motion and the four new appearance choices show implicit save feedback. Applicable

@@ -1,507 +1,361 @@
-import { retryContentRead } from '../connection/async.js';
-import { aiReadiness } from './readiness.js';
-import { useQuery, type QueryClient } from '@tanstack/react-query';
+import type { RestClient } from '@accomplice/sdk';
 import {
+  Banner,
   Button,
+  DetailEntry,
   DetailList,
-  DetailListItem,
-  type FieldFeedback,
+  Menu,
+  SettingsActions,
+  SettingsHeading,
+  Switch,
 } from '@accomplice/ui';
-import { ApiError, InvalidReplyError, TransportError } from '@accomplice/sdk';
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import type { Session } from '../live/use-live-view.js';
-import {
-  ProfileEditor,
-  EndpointEditor,
-  CredentialEditor,
-  type Change,
-} from './editors.js';
-import { OutputWarning, RuntimeNotice, type Fix } from './connection-status.js';
-import {
-  checkRows,
-  connectionOf,
-  providerName,
-  reasonLabels,
-  stateLabels,
-} from './labels.js';
-import { Routing, type Choice } from './routing.js';
-import { Subscriptions } from './subscriptions.js';
-import { Usage } from './usage.js';
-import { EmbeddingStatus } from './embedding-status.js';
-import { CatchingUpNotice, IncompleteChecks } from './incomplete-checks.js';
+import { useQuery, type QueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { TimelineEnvironment } from '../live/conversation-timeline.js';
+import type { Session } from '../live/use-live-view.js';
+import { focusAvailable } from '../shell/focus.js';
+import {
+  MainModel,
+  mainProfileOf,
+  modelFields,
+  power,
+  useChoices,
+} from './choices.js';
+import { SimilarTextStatus } from './embedding-status.js';
+import { IncompleteChecks } from './incomplete-checks.js';
+import type { Profile } from './labels.js';
+import {
+  choiceOf,
+  ModelField,
+  sameChoice,
+  type ModelChoice,
+} from './model-field.js';
+import { ProviderList, RepairButton, useProviders } from './provider-list.js';
+import {
+  activeConnections,
+  areas,
+  providerStop,
+  stepsOf,
+  waitingChecks,
+  waitingConversations,
+  type Area,
+} from './providers.js';
+import { Usage } from './usage.js';
+import { useAi, type AiData } from './use-ai.js';
 
-const allSections = [
-  'Routing',
-  'Profiles',
-  'Endpoints and credentials',
-  'Subscriptions',
-  'Usage',
-] as const;
-type Section = (typeof allSections)[number];
-type Editor = {
-  section: 'Profiles' | 'Endpoints and credentials';
-  id: string;
-  /** Opening an item again shows its current values. */
-  visit: number;
-};
-
-export function AiSettings({
-  session,
+/** The local model that finds related messages. It works without a provider. */
+function SupportingModels({
+  client,
   healthy,
   cache,
-  setupOnly = false,
-  primaryEditor = false,
-  reportReady,
-  reportBusy,
-  reportFailure,
-  accessEpoch = 0,
-  timeline,
+  sessionId,
 }: {
-  session: Session | undefined;
+  client: RestClient;
   healthy: boolean;
   cache: QueryClient;
-  setupOnly?: boolean;
-  primaryEditor?: boolean;
-  reportReady?: (ready: boolean) => void;
-  reportBusy?: (busy: boolean) => void;
-  reportFailure?: ((failed: boolean) => void) | undefined;
-  accessEpoch?: number;
-  timeline?: TimelineEnvironment;
+  sessionId: number;
 }) {
-  const sections = setupOnly ? allSections.slice(0, 4) : allSections;
-  const client = session?.client;
-  const [section, setSection] = useState<Section>('Routing');
-  const [editor, setEditor] = useState<Editor>();
-  const [formGeneration, resetForms] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const pending = useRef(false);
-  const [message, setMessage] = useState('');
-  const [writeFailed, setWriteFailed] = useState(false);
-  function attemptFailed(failed: boolean) {
-    setWriteFailed(failed);
-    reportFailure?.(failed);
-  }
-  const [notes, setNotes] = useState<Partial<Record<string, FieldFeedback>>>(
-    {},
-  );
-  const note = (field: string, feedback: FieldFeedback) =>
-    setNotes((last) => ({ ...last, [field]: feedback }));
-  const tabId = useId();
-  const triggers = useRef<(HTMLButtonElement | null)[]>([]);
-  const query = useQuery(
+  const status = useQuery(
     {
-      queryKey: ['ai', session?.id, 'settings'],
-      enabled: healthy && !!client,
-      refetchInterval: 1000,
-      refetchOnWindowFocus: 'always',
-      retry: false,
+      queryKey: ['ai', sessionId, 'embeddings-status'],
       queryFn: ({ signal }) =>
-        retryContentRead(
-          signal,
-          async (signal) => {
-            const [configuration, readiness, profiles, endpoints, credentials] =
-              await Promise.all([
-                client!.getAiConfiguration({ signal }),
-                client!.listAiReadiness({ signal }),
-                client!.listAiProfiles({ signal }),
-                client!.listAiEndpoints({ signal }),
-                client!.listAiCredentials({ signal }),
-              ]);
-            return {
-              configuration,
-              readiness: readiness.items,
-              profiles: profiles.items,
-              endpoints: endpoints.items,
-              credentials: credentials.items,
-            };
-          },
-          2,
-        ),
-    },
-    cache,
-  );
-  const connectionQuery = useQuery(
-    {
-      queryKey: ['ai', session?.id, 'connections'],
-      queryFn: ({ signal }) => client!.listAiConnections({ signal }),
-      enabled: healthy && !!client,
-      retry: false,
-      refetchInterval: 1000,
-    },
-    cache,
-  );
-  const embeddingStatus = useQuery(
-    {
-      queryKey: ['ai', session?.id, 'embeddings-status'],
-      queryFn: ({ signal }) =>
-        client!.getAiEmbeddingsStatus({
+        client.getAiEmbeddingsStatus({
           signal,
           query: { detail: 'progress' },
         }),
-      enabled: healthy && !!client && section === 'Routing',
-      refetchInterval: section === 'Routing' && healthy ? 5000 : false,
+      enabled: healthy,
+      refetchInterval: 5000,
       refetchIntervalInBackground: true,
       retry: false,
     },
     cache,
   );
-  const refresh = () =>
-    cache.invalidateQueries({ queryKey: ['ai', session?.id] });
-  // What the owner typed stays in its form whatever the reply was.
-  async function change(run: Change, field?: string) {
-    if (pending.current || !healthy) return;
-    pending.current = true;
-    setBusy(true);
-    reportBusy?.(true);
-    setMessage('');
-    if (field) note(field, { kind: 'pending' });
-    try {
-      await run();
-      await refresh();
-      attemptFailed(false);
-      if (field) note(field, { kind: 'saved', at: Date.now() });
-      else setMessage('AI settings saved.');
-    } catch (error) {
-      if (field) note(field, { kind: 'failed' });
-      attemptFailed(true);
-      const code = error instanceof ApiError ? error.code : undefined;
-      const uncertain =
-        error instanceof TransportError ||
-        error instanceof InvalidReplyError ||
-        (error instanceof ApiError &&
-          (error.status >= 500 || code === 'idempotency_in_progress'));
-      setMessage(
-        code === 'ai_edit_conflict'
-          ? 'Settings changed. Review the current values before trying again.'
-          : code === 'ai_account_connected'
-            ? 'This account is already connected.'
-            : field && uncertain
-              ? 'The route change could not be confirmed. Review the refreshed settings before selecting again.'
-              : 'Could not save AI settings. Check the configuration and try again.',
-      );
-      await refresh();
-    } finally {
-      pending.current = false;
-      setBusy(false);
-      reportBusy?.(false);
-    }
-  }
-  function keyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    const next =
-      event.key === 'ArrowRight'
-        ? (index + 1) % sections.length
-        : event.key === 'ArrowLeft'
-          ? (index + sections.length - 1) % sections.length
-          : event.key === 'Home'
-            ? 0
-            : event.key === 'End'
-              ? sections.length - 1
-              : -1;
-    if (next < 0) return;
-    event.preventDefault();
-    setSection(sections[next]!);
-    triggers.current[next]?.focus();
-  }
-  const data = query.data;
-  const connections = connectionQuery.data?.items;
-  const current = healthy && !query.isError;
-  const languageReady =
-    current && !!data && aiReadiness(data.configuration.checks) === 'ready';
-  useEffect(() => {
-    reportReady?.(languageReady);
-  }, [languageReady, reportReady]);
-  const disabled = busy || !healthy;
-  function open(next: Section) {
-    setSection(next);
-    triggers.current[sections.indexOf(next)]?.focus();
-  }
-  function edit(section: Editor['section'], id: string) {
-    setEditor((last) => ({ section, id, visit: (last?.visit ?? 0) + 1 }));
-  }
-  function fix(target: Fix) {
-    if ('id' in target) edit(target.section, target.id);
-    open(target.section);
-  }
-  function choose({ field, body }: Choice) {
-    const expectedVersion = data!.configuration.version;
-    void change(async () => {
-      const saved = await client!.updateAiConfiguration({
-        body: { ...body, expectedVersion },
-      });
-      if (saved.version <= expectedVersion) throw new InvalidReplyError();
-    }, field);
-  }
   return (
     <>
-      <div role="tablist" aria-label="AI settings sections">
-        {sections.map((name, i) => (
-          <Button
-            key={name}
-            type="button"
-            variant="ghost"
-            role="tab"
-            ref={(node) => {
-              triggers.current[i] = node;
-            }}
-            id={tabId + i}
-            aria-controls={tabId + '-panel'}
-            aria-selected={section === name}
-            tabIndex={section === name ? 0 : -1}
-            onKeyDown={(event) => keyDown(event, i)}
-            onClick={() => setSection(name)}
-          >
-            {name}
-          </Button>
-        ))}
-      </div>
-      <p role="status">
-        {!healthy
-          ? 'Connect to Accomplice to see current AI settings.'
-          : busy
-            ? 'Saving AI settings…'
-            : query.isError
-              ? 'AI settings are unavailable.'
-              : !data
-                ? 'Loading AI settings…'
-                : message}
-      </p>
-      {setupOnly && writeFailed && (
-        <Button
-          variant="ghost"
-          onClick={() => {
-            attemptFailed(false);
-            setMessage('');
-            setNotes({});
-            resetForms((n) => n + 1);
-          }}
-        >
-          Discard attempted AI change
+      <SettingsHeading title="Supporting models" />
+      <DetailList label="Supporting models">
+        <DetailEntry name="Similar text">
+          <div>Finds related messages for grouping and topics</div>
+          <SimilarTextStatus
+            status={status.isError ? undefined : status.data}
+            loading={status.isPending}
+          />
+        </DetailEntry>
+      </DetailList>
+    </>
+  );
+}
+
+function UsageSection(props: Parameters<typeof Usage>[0]) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <SettingsHeading title="Usage" />
+      <SettingsActions>
+        <Button aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Hide usage' : 'Show usage'}
         </Button>
-      )}
-      {healthy && query.isError && (
-        <Button type="button" onClick={() => void query.refetch()}>
-          Retry AI settings
-        </Button>
-      )}
-      {data && client && (
-        <section
-          role="tabpanel"
-          id={tabId + '-panel'}
-          aria-labelledby={tabId + sections.indexOf(section)}
-          tabIndex={0}
-        >
-          {!connections ? (
-            <>
-              <p role="status">
-                {connectionQuery.isError
-                  ? 'Subscriptions are unavailable.'
-                  : 'Loading subscriptions…'}
-              </p>
-              {connectionQuery.isError && (
-                <Button onClick={() => void connectionQuery.refetch()}>
-                  Retry
-                </Button>
-              )}
-            </>
-          ) : section === 'Routing' ? (
-            <>
-              <Routing
-                configuration={data.configuration}
-                profiles={data.profiles}
-                connections={connections}
-                endpoints={data.endpoints}
-                search={data.readiness.find(({ check }) => check === 'search')}
-                embeddingStatus={
-                  <EmbeddingStatus
-                    status={
-                      embeddingStatus.isError ? undefined : embeddingStatus.data
-                    }
-                    loading={embeddingStatus.isPending}
-                  />
-                }
-                notes={notes}
-                disabled={disabled}
-                primary={primaryEditor}
-                choose={choose}
-                fix={fix}
-              />
-              {!setupOnly && session && healthy && (
-                <IncompleteChecks
-                  key={session.id + ':' + accessEpoch}
-                  session={session}
-                  accessEpoch={accessEpoch}
-                  timeline={timeline}
-                  refreshVersion={formGeneration}
-                  fixedLimit={(check) =>
-                    data.configuration.checks.some((step) => {
-                      const profile = data.profiles.find(
-                        ({ id }) => id === step.profileId,
-                      );
-                      return (
-                        step.check === check &&
-                        !!profile &&
-                        connectionOf(profile.current, connections)
-                          ?.endpointId === null
-                      );
-                    })
-                  }
+      </SettingsActions>
+      {open && <Usage {...props} />}
+    </>
+  );
+}
+
+function Page({
+  client,
+  data,
+  catalog,
+  refresh,
+  reportBusy,
+  children,
+}: {
+  client: RestClient;
+  data: AiData;
+  catalog: Parameters<typeof ProviderList>[0]['catalog'];
+  refresh: () => Promise<unknown>;
+  reportBusy: ((busy: boolean) => void) | undefined;
+  children: ReactNode;
+}) {
+  const { configuration, connections, profiles, endpoints } = data;
+  const { enabled, checks } = configuration;
+  const providers = useProviders({ client, connections, refresh });
+  const choices = useChoices(client, data, refresh);
+  const { saving, notes, messages } = choices;
+  const [draft, setDraft] = useState<string>();
+  /** Read as the menu closes, when the menu itself may already be gone. */
+  const opening = useRef<string>(undefined);
+  const except = useRef<HTMLDivElement>(null);
+  const now = Date.now();
+  const active = activeConnections(connections);
+  const connected = active.length > 0;
+  const fields = modelFields(data, providers, catalog);
+  const { names } = fields;
+  const mainProfile = mainProfileOf(data);
+  const shown = areas
+    .map((area) => {
+      const steps = stepsOf(area, checks);
+      const chosen = new Set(
+        steps.map(({ followsMain, profileId }) =>
+          followsMain ? null : profileId,
+        ),
+      );
+      const [own] = chosen;
+      return {
+        area,
+        steps,
+        own: steps.some(({ followsMain }) => !followsMain),
+        differs: chosen.size > 1,
+        profile:
+          chosen.size === 1 ? profiles.find(({ id }) => id === own) : undefined,
+      };
+    })
+    .filter(({ area, own }) => own || area.name === draft);
+  const rest = areas.filter(
+    ({ name }) => !shown.some(({ area }) => area.name === name),
+  );
+  // A cleared field takes the focus with it.
+  const focusExcept = () =>
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body)
+        focusAvailable(
+          except.current?.querySelector<HTMLElement>('[aria-haspopup="menu"]'),
+        );
+    });
+  async function choose(
+    area: Area,
+    profile: Profile | undefined,
+    choice: ModelChoice | 'main',
+  ) {
+    const { name } = area;
+    const unsaved = !shown.find((item) => item.area.name === name)?.own;
+    if (choice === 'main' && unsaved) {
+      setDraft(undefined);
+      focusExcept();
+      return;
+    }
+    if (choice !== 'main' && sameChoice(choiceOf(profile), choice)) return;
+    if (!(await choices.chooseArea(area, choice))) return;
+    setDraft((last) => (last === name ? undefined : last));
+    if (choice === 'main') focusExcept();
+  }
+  useEffect(() => {
+    reportBusy?.(saving);
+    return () => reportBusy?.(false);
+  }, [reportBusy, saving]);
+  return (
+    <>
+      {active.map((connection) => {
+        const stop = providerStop(connection, names, now);
+        return (
+          stop && (
+            <Banner
+              key={connection.id}
+              tone="warn"
+              action={
+                <RepairButton
+                  providers={providers}
+                  connection={connection}
+                  repair={stop.repair}
                 />
-              )}
-            </>
-          ) : section === 'Subscriptions' ? (
-            <Subscriptions
-              connections={connections.filter(
-                ({ endpointId }) => endpointId === null,
-              )}
-              client={client}
-              change={change}
-              disabled={disabled}
-              primary={primaryEditor}
+              }
+            >
+              {stop.text}
+              {waitingChecks(connection.waitingChecks)}
+            </Banner>
+          )
+        );
+      })}
+      <Switch
+        label="Use AI"
+        checked={enabled}
+        disabled={!mainProfile}
+        onCheckedChange={(next) => {
+          if (!saving) void choices.setEnabled(next);
+        }}
+      />
+      {messages[power] && <p role="status">{messages[power]}</p>}
+      <SettingsHeading title="Model" />
+      <MainModel data={data} fields={fields} choices={choices} />
+      {connected && (
+        <p>
+          {/* The count changes too often to be announced. */}
+          <span role="status">
+            {enabled
+              ? 'AI is on.'
+              : 'AI is off. Nothing is sent to your providers.'}
+          </span>
+          {enabled && waitingConversations(data.waitingConversations)}
+        </p>
+      )}
+      {mainProfile && (
+        <div ref={except}>
+          {shown.length > 0 && <h3>Except</h3>}
+          {shown.map(({ area, steps, own, differs, profile }) => (
+            <ModelField
+              {...fields}
+              key={area.name}
+              label={area.name}
+              profile={profile}
+              placeholder={differs ? 'Different models' : 'Choose a model'}
+              exception
+              steps={steps}
+              feedback={notes[area.name]}
+              message={messages[area.name]}
+              disabled={saving}
+              onChoose={(choice) => void choose(area, profile, choice)}
+              onLeave={() => {
+                // One that is being saved, or could not be, stays.
+                if (!own && !saving && !choices.failed(area.name))
+                  setDraft(undefined);
+              }}
             />
-          ) : null}
-          {connectionQuery.isError && (
-            <>
-              {connections && (
-                <p role="status">Subscriptions are unavailable.</p>
-              )}
-              <Button onClick={() => void connectionQuery.refetch()}>
-                Retry
-              </Button>
-            </>
-          )}
-          {section === 'Profiles' && connections && (
-            <>
-              <DetailList label="Profiles">
-                {data.profiles.map((profile) => (
-                  <DetailListItem
-                    key={profile.id}
-                    name={profile.current.name}
-                    onActivate={() => edit(section, profile.id)}
-                  >
-                    <div>
-                      {profile.current.model} · Revision{' '}
-                      {profile.current.revisionNumber} ·{' '}
-                      {stateLabels[profile.check.status]}
-                    </div>
-                    {checkRows.map(({ name, checks }) => {
-                      const step = data.configuration.checks.find(
-                        (step) =>
-                          step.profileId === profile.id &&
-                          step.outputWarning &&
-                          checks.includes(step.check),
-                      );
-                      return (
-                        step?.outputWarning && (
-                          <OutputWarning
-                            key={name}
-                            name={name}
-                            warning={step.outputWarning}
-                          />
-                        )
-                      );
-                    })}
-                    <div>
-                      Provider:{' '}
-                      {providerName(connectionOf(profile.current, connections))}
-                    </div>
-                  </DetailListItem>
-                ))}
-              </DetailList>
-              <Button type="button" onClick={() => edit(section, 'new')}>
-                Add profile
-              </Button>
-              {editor?.section === 'Profiles' && (
-                <ProfileEditor
-                  key={editor.id + ':' + editor.visit + ':' + formGeneration}
-                  profile={data.profiles.find((row) => row.id === editor.id)}
-                  connections={connections}
-                  primary={primaryEditor}
-                  disabled={disabled}
-                  client={client}
-                  cache={cache}
-                  sessionId={session.id}
-                  change={change}
-                />
-              )}
-            </>
-          )}
-          {section === 'Endpoints and credentials' && (
-            <>
-              <DetailList label="Endpoints">
-                {data.endpoints.map((endpoint) => (
-                  <DetailListItem
-                    key={endpoint.id}
-                    name={endpoint.name}
-                    onActivate={() => edit(section, endpoint.id)}
-                  >
-                    <div>
-                      {endpoint.protocol} · {endpoint.baseAddress} ·{' '}
-                      {data.credentials.find(
-                        (c) => c.id === endpoint.credentialId,
-                      )?.name ?? 'No credential'}
-                    </div>
-                    {endpoint.catchingUp && <CatchingUpNotice />}
-                    {endpoint.runtime ? (
-                      <RuntimeNotice runtime={endpoint.runtime} />
-                    ) : (
-                      <div>
-                        Connection: {endpoint.check.status}
-                        {endpoint.check.reason
-                          ? ' — ' + reasonLabels[endpoint.check.reason]
-                          : ''}
-                        {endpoint.check.checkedAt !== null && (
-                          <>
-                            {' '}
-                            ·{' '}
-                            {new Date(
-                              endpoint.check.checkedAt,
-                            ).toLocaleString()}
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </DetailListItem>
-                ))}
-              </DetailList>
-              <Button type="button" onClick={() => edit(section, 'new')}>
-                Add endpoint
-              </Button>
-              {editor?.section === 'Endpoints and credentials' && (
-                <EndpointEditor
-                  key={editor.id + ':' + editor.visit + ':' + formGeneration}
-                  endpoint={data.endpoints.find((row) => row.id === editor.id)}
-                  credentials={data.credentials}
-                  primary={primaryEditor}
-                  disabled={disabled}
-                  change={change}
-                  client={client}
-                />
-              )}
-              <h3>Credentials</h3>
-              {data.credentials.map((credential) => (
-                <CredentialEditor
-                  key={credential.id + ':' + formGeneration}
-                  credential={credential}
-                  reportBusy={reportBusy}
-                  reportFailure={setupOnly ? attemptFailed : undefined}
-                  client={client}
-                  refresh={refresh}
-                />
-              ))}
-              <CredentialEditor
-                client={client}
-                refresh={refresh}
-                reportBusy={reportBusy}
-                reportFailure={setupOnly ? attemptFailed : undefined}
-                primary={primaryEditor && !editor && !data.credentials.length}
+          ))}
+          {rest.length > 0 && (
+            <SettingsActions>
+              <Menu
+                label="Use a different model for"
+                trigger={<Button>Use a different model for…</Button>}
+                onCloseAutoFocus={(event) => {
+                  const field = except.current?.querySelector<HTMLElement>(
+                    `[role="combobox"][aria-label="${opening.current}"]`,
+                  );
+                  opening.current = undefined;
+                  if (!field) return;
+                  event.preventDefault();
+                  field.focus();
+                }}
+                items={rest.map(({ name }) => ({
+                  kind: 'action' as const,
+                  id: name,
+                  label: name,
+                  onSelect: () => {
+                    opening.current = name;
+                    setDraft(name);
+                  },
+                }))}
               />
-            </>
+            </SettingsActions>
           )}
-          {section === 'Usage' && (
-            <Usage cache={cache} client={client} sessionId={session.id} />
-          )}
-        </section>
+        </div>
+      )}
+      <SettingsHeading title="Providers" />
+      <ProviderList
+        providers={providers}
+        choices={{ enabled, main: mainProfile, profiles, checks }}
+        configurationVersion={configuration.version}
+        endpoints={endpoints}
+        catalog={catalog}
+        now={now}
+      />
+      {children}
+    </>
+  );
+}
+
+/** Settings › AI: one page, from what stopped to what it cost. */
+export function AiSettings({
+  session,
+  healthy,
+  cache,
+  accessEpoch = 0,
+  timeline,
+  reportBusy,
+}: {
+  session: Session | undefined;
+  healthy: boolean;
+  cache: QueryClient;
+  /** A choice is being saved. */
+  reportBusy?: (busy: boolean) => void;
+  accessEpoch?: number;
+  timeline?: TimelineEnvironment;
+}) {
+  const { settings, catalog, refresh } = useAi({ session, healthy, cache });
+  const status = !healthy
+    ? 'Connect to Accomplice to see current AI settings.'
+    : settings.isError
+      ? 'AI settings are unavailable.'
+      : !settings.data
+        ? 'Loading AI settings…'
+        : undefined;
+  return (
+    <>
+      {status && <p role="status">{status}</p>}
+      {healthy && settings.isError && (
+        <SettingsActions>
+          <Button onClick={() => void settings.refetch()}>Retry</Button>
+        </SettingsActions>
+      )}
+      {session && settings.data && (
+        <div inert={!healthy}>
+          <Page
+            key={session.id}
+            reportBusy={reportBusy}
+            client={session.client}
+            data={settings.data}
+            catalog={{ data: catalog.data, failed: catalog.isError }}
+            refresh={refresh}
+          >
+            <SupportingModels
+              client={session.client}
+              healthy={healthy}
+              cache={cache}
+              sessionId={session.id}
+            />
+            {healthy && (
+              <IncompleteChecks
+                key={session.id + ':' + accessEpoch}
+                session={session}
+                accessEpoch={accessEpoch}
+                timeline={timeline}
+              />
+            )}
+            <UsageSection
+              cache={cache}
+              client={session.client}
+              sessionId={session.id}
+            />
+          </Page>
+        </div>
       )}
     </>
   );

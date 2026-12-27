@@ -78,6 +78,8 @@ function park(
   reason: Availability['reason'],
   now: number,
   suspects = connection.availability?.suspects,
+  /** The provider said that it won't answer for this long. */
+  retryAfterMs = 0,
 ) {
   const prior = connection.availability;
   const again = !!prior && prior.stage !== 'ready';
@@ -90,7 +92,7 @@ function park(
       delay,
       ...(suspects && { suspects }),
     },
-    nextCheckAtMs: now + delay,
+    nextCheckAtMs: now + Math.max(delay, retryAfterMs),
     trialCall: null,
   });
 }
@@ -225,6 +227,7 @@ export function settleSession(
   call: SessionCall,
   outcome: SessionOutcome,
   now: number,
+  retryAfterMs?: number,
 ) {
   const connection = current(db, call.connectionId);
   if (!connection) return;
@@ -241,7 +244,7 @@ export function settleSession(
   switch (outcome) {
     case 'quota':
       if (availability?.stage !== 'inspect' || availability.reason !== 'quota')
-        park(db, connection, 'quota', now);
+        park(db, connection, 'quota', now, undefined, retryAfterMs);
       break;
     case 'unavailable':
       if (availability?.stage !== 'inspect')

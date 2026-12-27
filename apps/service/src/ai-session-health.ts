@@ -86,6 +86,7 @@ export class SessionHealth implements ConnectionHealth {
     request: Pick<CallRequest, 'id' | 'basis' | 'owner' | 'maintenance'>,
     outcome: SessionOutcome,
     now = this.now(),
+    retryAfterMs?: number,
   ) {
     const { id } = admission.target.connection;
     const call: SessionCall = {
@@ -99,7 +100,9 @@ export class SessionHealth implements ConnectionHealth {
         request.maintenance?.input ??
         request.id,
     };
-    this.#change(tx, id, (db) => settleSession(db, call, outcome, now));
+    this.#change(tx, id, (db) =>
+      settleSession(db, call, outcome, now, retryAfterMs),
+    );
   }
   settle(
     tx: DatabaseTransaction,
@@ -112,7 +115,14 @@ export class SessionHealth implements ConnectionHealth {
         : failure
           ? 'unanswered'
           : 'answered';
-    this.#settle(tx, admission, request, outcome, now);
+    this.#settle(
+      tx,
+      admission,
+      request,
+      outcome,
+      now,
+      failure?.retryAfterMs ?? undefined,
+    );
     const connection = connectionById(tx.db, admission.target.connection.id)!;
     return !!this.waiting(tx.db, connection);
   }

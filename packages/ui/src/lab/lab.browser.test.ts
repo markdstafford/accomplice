@@ -1861,9 +1861,7 @@ test.each(matrix)(
               await overlay.waitFor();
               await page.keyboard.press('Tab');
               await overlay.waitFor({ state: 'hidden' });
-              await expectFocus(buttonIn(preview, 'tooltip'));
-              await page.keyboard.press('Escape');
-              await closedTooltip(page);
+              await expectFocus(buttonIn(preview, 'hover-popover'));
             }
           }
         }
@@ -2533,17 +2531,12 @@ test.each(matrix)(
         .fill('platform');
       await action('Skip').press('Enter');
       await expectFocus(heading('Get started › Set up AI'));
-      expect(await action('Continue').count()).toBe(0);
-      await action('Failed validation example').press('Enter');
-      await setup
-        .getByRole('status')
-        .filter({ hasText: 'Could not validate' })
-        .waitFor();
-      await action('Validate AI').press('Enter');
-      await setup
-        .getByText('All language routes ready', { exact: true })
-        .waitFor();
-      await action('Continue').press('Enter');
+      expect(await action('Turn on AI').count()).toBe(0);
+      await action('Connect a provider…').press('Enter');
+      expect(await action('Turn on AI').isDisabled()).toBe(true);
+      await setup.getByRole('combobox', { name: 'Use for everything' }).click();
+      await page.getByRole('option', { name: 'Swift 2' }).click();
+      await action('Turn on AI').press('Enter');
       await expectFocus(heading('Get started › Manager'));
 
       await step('Topics you own').press('Enter');
@@ -2604,6 +2597,83 @@ test('Settings specimen reserves field edges through save feedback and opens a s
         expect(await edges()).toEqual(original);
       }
       await settings.getByRole('button', { name: 'AI', exact: true }).click();
+      const model = settings.getByRole('combobox', { name: 'Example model' });
+      await model.click();
+      await model.pressSequentially('zzz');
+      const choices = page.locator('.ac-ui-typeahead');
+      await choices.getByText('No matches.').waitFor();
+      await page.keyboard.press('Escape');
+      expect(await model.inputValue()).toBe('');
+      // Choose one, so that Tab selects its name. Typing then replaces it.
+      await choices.waitFor({ state: 'detached' });
+      await model.press('ArrowDown');
+      const chosen = 'Model 3 · Example subscription';
+      await choices.getByText(chosen, { exact: true }).click();
+      expect(await model.inputValue()).toBe(chosen);
+      const tabTo = async () => {
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Tab');
+        await expect
+          .poll(() =>
+            model.evaluate((node: HTMLInputElement) => [
+              node.value,
+              node === document.activeElement,
+              node.selectionStart,
+              node.selectionEnd,
+            ]),
+          )
+          .toEqual([chosen, true, 0, chosen.length]);
+      };
+      const cdp = await page.context().newCDPSession(page);
+      for (const [edit, left] of [
+        [() => page.keyboard.type('model 7'), 'model 7'],
+        // The same letter as the name it replaces starts with.
+        [() => page.keyboard.type(chosen[0]!), chosen[0]!],
+        [() => page.keyboard.press('Backspace'), ''],
+        [() => page.keyboard.insertText('pasted'), 'pasted'],
+        [
+          async () => {
+            for (const text of ['k', 'ka', 'か'])
+              await cdp.send('Input.imeSetComposition', {
+                text,
+                selectionStart: text.length,
+                selectionEnd: text.length,
+              });
+            await cdp.send('Input.insertText', { text: 'か' });
+          },
+          'か',
+        ],
+        [
+          async () => {
+            await page.keyboard.press('End');
+            await page.keyboard.type('new');
+          },
+          'new',
+        ],
+      ] as const) {
+        await tabTo();
+        await edit();
+        await expect.poll(() => model.inputValue()).toBe(left);
+      }
+      await page.keyboard.press('Escape');
+      await cdp.detach();
+      const [entry, heading] = await settings
+        .getByRole('list', { name: 'Example providers' })
+        .evaluate((node) => {
+          const left = (text: string) => {
+            const range = document.createRange();
+            range.selectNodeContents(
+              [...node.querySelectorAll('*')].find(
+                (element) =>
+                  !element.children.length &&
+                  element.textContent!.startsWith(text),
+              ) ?? node,
+            );
+            return range.getBoundingClientRect().left;
+          };
+          return [left('Models: '), left('Example subscription')];
+        });
+      expect(Math.abs(entry! - heading!)).toBeLessThanOrEqual(1);
       const profile = settings
         .getByRole('list', { name: 'Example profiles' })
         .getByRole('listitem');

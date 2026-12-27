@@ -3,6 +3,7 @@ import * as PopoverPrimitive from '@radix-ui/react-popover';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -206,6 +207,7 @@ export function Popover({
   contentRef,
   onCloseAutoFocus,
   boundary,
+  preview = false,
 }: OverlayProps & {
   width?: 'view-settings';
   trigger: ReactElement;
@@ -213,6 +215,8 @@ export function Popover({
   onCloseAutoFocus?: (event: Event) => void;
   /** Place the panel inside this pane instead of below the trigger. */
   boundary?: HTMLElement | null | undefined;
+  /** Opened by pointing at it. It leaves the keyboard where it was. */
+  preview?: boolean;
 }) {
   const target = useOverlayTarget();
   const [origin, setOrigin] = useState<HTMLButtonElement | null>(null);
@@ -286,6 +290,10 @@ export function Popover({
         <PopoverPrimitive.Portal container={target}>
           <PopoverPrimitive.Content
             ref={contentRef}
+            data-preview={preview || undefined}
+            onOpenAutoFocus={(event) => {
+              if (preview) event.preventDefault();
+            }}
             onCloseAutoFocus={(event) => {
               suppressReturnTooltip(origin);
               onCloseAutoFocus?.(event);
@@ -314,6 +322,118 @@ export function Popover({
         </PopoverPrimitive.Portal>
       )}
     </PopoverPrimitive.Root>
+  );
+}
+
+export type HoverPopoverMode = 'closed' | 'preview' | 'pinned';
+/**
+ * A popover that also opens while the pointer is over its trigger. That
+ * preview takes no focus. A click or Return keeps it open and moves into it.
+ */
+export function HoverPopover({
+  mode,
+  onModeChange,
+  contentRef,
+  onCloseAutoFocus,
+  ...props
+}: Omit<
+  Parameters<typeof Popover>[0],
+  'open' | 'onOpenChange' | 'preview' | 'width' | 'boundary'
+> & {
+  mode: HoverPopoverMode;
+  onModeChange: (mode: HoverPopoverMode) => void;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Closing a preview has no focus to give back.
+  const wasPinned = useRef(false);
+  const arrived = useRef(false);
+  const latest = useRef(mode);
+  useLayoutEffect(() => {
+    latest.current = mode;
+    if (mode === 'pinned') wasPinned.current = true;
+  }, [mode]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const attach = useCallback(
+    (node: HTMLDivElement | null) => {
+      panel.current = node;
+      if (typeof contentRef === 'function') contentRef(node);
+      else if (contentRef) contentRef.current = node;
+    },
+    [contentRef],
+  );
+  function change(next: HoverPopoverMode) {
+    clearTimeout(timer.current);
+    if (next === 'pinned') wasPinned.current = true;
+    if (next !== latest.current) onModeChange(next);
+  }
+  // Time to cross the gap between the trigger and the panel.
+  function later(from: HoverPopoverMode, to: HoverPopoverMode, ms: number) {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      if (latest.current === from) change(to);
+    }, ms);
+  }
+  return (
+    <span
+      onPointerEnter={() => {
+        clearTimeout(timer.current);
+        arrived.current = true;
+      }}
+      onPointerMove={({ movementX, movementY }) => {
+        // A trigger that moved under a still pointer was not pointed at.
+        if (!arrived.current || (!movementX && !movementY)) return;
+        arrived.current = false;
+        later('closed', 'preview', 150);
+      }}
+      onPointerLeave={() => later('preview', 'closed', 250)}
+      onFocusCapture={(event) => {
+        if (panel.current?.contains(event.target)) change('pinned');
+      }}
+      onClickCapture={(event) => {
+        clearTimeout(timer.current);
+        if (
+          mode !== 'preview' ||
+          !event.currentTarget.contains(event.target as Node)
+        )
+          return;
+        // The trigger would close what it now keeps open.
+        event.preventDefault();
+        event.stopPropagation();
+        change('pinned');
+        panel.current
+          ?.querySelector<HTMLElement>('a[href], button:not(:disabled)')
+          ?.focus();
+      }}
+    >
+      <Popover
+        {...props}
+        open={mode !== 'closed'}
+        onOpenChange={(open) => change(open ? 'pinned' : 'closed')}
+        preview={mode === 'preview'}
+        contentRef={attach}
+        onCloseAutoFocus={(event) => {
+          if (!wasPinned.current) event.preventDefault();
+          wasPinned.current = false;
+          onCloseAutoFocus?.(event);
+        }}
+      />
+    </span>
+  );
+}
+/** One heading in a popover, with what belongs under it. */
+export function PopoverSection({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="ac-ui-popover-section">
+      <h3>{title}</h3>
+      {children}
+    </section>
   );
 }
 

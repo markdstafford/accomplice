@@ -7,7 +7,7 @@ import { pruneAiState } from './ai-recover-dead.js';
 import { aiIncompleteChecks } from '@accomplice/contract';
 import { sql } from 'drizzle-orm';
 import { expect, test } from 'vitest';
-import { readIncompleteChecks } from './ai-incomplete-checks.js';
+import { countWaiting, readIncompleteChecks } from './ai-incomplete-checks.js';
 import { aiCheckRetry } from './schema/ai-check-retry.js';
 import {
   addMessage,
@@ -373,6 +373,134 @@ test('a stop is listed when the same question was asked again before its answer'
     expect(aiIncompleteChecks.parse(body).items).toMatchObject([
       { id: 'summary', condition: 'stopped', reason: 'rejected' },
     ]);
+  } finally {
+    db.close();
+  }
+});
+
+test('waiting work is counted once per check and once per conversation', () => {
+  const db = new ApplicationDatabase(':memory:');
+  try {
+    db.migrate();
+    referenceFixture(db);
+    const setup = chooseModel(db);
+    setup.connect('second');
+    setup.configure({ checks: { summary: 'second' } });
+    const main = setup.connection('scripted').id;
+    const second = setup.connection('second').id;
+    const denied = 'b'.repeat(43);
+    db.transaction((tx) => {
+      const visible = addMessage(tx, 1, 'Synthetic visible text');
+      const hidden = addMessage(tx, 2, 'Synthetic hidden text', {
+        place: 'CSECOND',
+      });
+      tx.db.run(
+        sql`INSERT INTO conversation_projected_rows VALUES (${viewer}, ${denied}, 1, '[]')`,
+      );
+      tx.db
+        .run(sql`UPDATE conversation_projected_members SET address = ${denied}
+        WHERE message_id = ${hidden.key}`);
+      tx.db.run(
+        sql`UPDATE source_place_access SET visible = 0 WHERE place = 'CSECOND'`,
+      );
+      for (const { key } of [visible, hidden])
+        tx.db.run(sql`INSERT INTO material_state
+          (material_ref, source_id, current_version, accessible, access_epoch)
+          VALUES (${'source-message:' + key}, ${sourceId}, 1, 1, 0)`);
+      const proof = (key: number | string) => [
+        {
+          materialRef: 'source-message:' + key,
+          observedVersion: 1,
+          accessEpoch: 0,
+        },
+      ];
+      let id = 0;
+      const save = (
+        name: string,
+        value: Partial<typeof aiCheckRetry.$inferInsert>,
+      ) => {
+        insertCarrier(tx, ++id, 'fixture:' + name);
+        tx.db
+          .insert(aiCheckRetry)
+          .values({
+            logicalKey: name,
+            input: 'input',
+            basis: name,
+            revision: 'revision',
+            task: 'conversation-summary',
+            recipe: 'summary',
+            viewer,
+            source: sourceId,
+            // Saved before the owner chose another provider for this step.
+            destination: main,
+            binding: '1',
+            generation: 1,
+            jobId: id,
+            jobKey: 'fixture:' + name,
+            trigger: id,
+            sentAt: 1,
+            changedAt: 1,
+            dueAt: 1000,
+            phase: 1,
+            mode: 'initial',
+            state: 'waiting',
+            reason: 'connection',
+            ...value,
+          })
+          .run();
+      };
+      save('summary', { address });
+      save('properties', { address, recipe: 'properties' });
+      save('hidden', { address: denied });
+      save('refused', { address, state: 'stopped', reason: 'refusal' });
+      save('sending', { address, state: 'sending' });
+      save('search', { recipe: null, ownerProof: proof(visible.key) });
+      save('pair', {
+        recipe: 'grouping-pair',
+        ownerProof: proof(visible.key),
+      });
+      save('hidden-pair', {
+        recipe: 'grouping-pair',
+        ownerProof: proof(hidden.key),
+      });
+      save('superseded', { address, trigger: 999 });
+      // Its job gave up, so it is a stop and not work that waits.
+      for (const name of ['given-up', 'given-up-pair']) {
+        save(
+          name,
+          name === 'given-up'
+            ? { address, reason: 'attempts-used-up' }
+            : { recipe: 'grouping-pair', ownerProof: proof(visible.key) },
+        );
+        tx.db.run(sql`UPDATE jobs SET state = 'dead',
+          last_error = 'handler-failed', blocked_reason = NULL WHERE id = ${id}`);
+      }
+    });
+    const count = () => {
+      const { checks, conversations } = db.read(countWaiting);
+      return { checks: Object.fromEntries(checks), conversations };
+    };
+    expect(count()).toEqual({
+      checks: { [main]: 2, [second]: 1 },
+      conversations: 1,
+    });
+
+    // A step without a model has only its job to show that it waits.
+    db.transaction((tx) => {
+      for (const [id, key, owner] of [
+        [50, 'topic', address],
+        [51, 'hidden-topic', denied],
+      ] as const) {
+        insertCarrier(tx, id, 'fixture:' + key);
+        tx.db.run(sql`UPDATE jobs SET
+          payload = ${JSON.stringify({ address: owner })},
+          blocked_reason = 'needs-setup:check:topic-assignment' WHERE id = ${id}`);
+      }
+      tx.db.run(sql`DELETE FROM ai_check_retry`);
+    });
+    expect(count()).toEqual({ checks: { [main]: 1 }, conversations: 1 });
+    setup.configure({ main: null });
+    expect(count()).toEqual({ checks: {}, conversations: 1 });
   } finally {
     db.close();
   }

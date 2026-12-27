@@ -1,5 +1,12 @@
+import { Ellipsis, Pencil } from 'lucide-react';
 import { useRef, useState } from 'react';
 import {
+  Banner,
+  DetailEntry,
+  DetailLine,
+  IconButton,
+  Menu,
+  SearchSelect,
   AppearancePreview,
   ConversationSample,
   SettingsHeading,
@@ -39,6 +46,79 @@ const options = [
   { value: 'system', label: 'System' },
   { value: 'light', label: 'Light' },
 ];
+
+const sampleModels = Array.from({ length: 40 }, (_, index) => ({
+  value: 'model-' + index,
+  label: 'Model ' + (index + 1) + ' · Example subscription',
+}));
+
+/** The pieces of Settings › AI: a warning, a long choice, and entries. */
+function AiSpecimen() {
+  const [model, setModel] = useState('');
+  return (
+    <>
+      <Banner tone="warn" action={<Button>Try now</Button>}>
+        Example isn’t answering. 93 checks are waiting.
+      </Banner>
+      <SettingsField label="Example model" feedback={null}>
+        <SearchSelect
+          label="Example model"
+          placeholder="Choose a model"
+          value={sampleModels.find(({ value }) => value === model)?.label ?? ''}
+          options={sampleModels}
+          first={{ value: '', label: 'Same as everything else' }}
+          onSelect={setModel}
+        />
+      </SettingsField>
+      <SettingsField label="Unavailable model" feedback={null}>
+        <SearchSelect
+          label="Unavailable model"
+          placeholder="Connect a provider first"
+          value=""
+          options={[]}
+          disabled
+          onSelect={() => {}}
+        />
+      </SettingsField>
+      <DetailList label="Example providers">
+        <DetailEntry
+          name="Example subscription"
+          actions={
+            <Menu
+              label="Actions for Example subscription"
+              trigger={
+                <IconButton
+                  variant="ghost"
+                  icon={Ellipsis}
+                  label="Actions for Example subscription"
+                />
+              }
+              items={[
+                {
+                  kind: 'action',
+                  id: 'disconnect',
+                  label: 'Disconnect…',
+                  onSelect: () => {},
+                },
+              ]}
+            />
+          }
+        >
+          <DetailLine problem="Not answering" action={<Button>Try now</Button>}>
+            Subscription · sam@example.com
+          </DetailLine>
+          <DetailLine
+            action={
+              <IconButton variant="ghost" icon={Pencil} label="Edit models" />
+            }
+          >
+            Models: example-small, example-large
+          </DetailLine>
+        </DetailEntry>
+      </DetailList>
+    </>
+  );
+}
 
 export function SettingsSpecimen({
   scheme,
@@ -291,6 +371,7 @@ export function SettingsSpecimen({
           )}
           {section === 'AI' && (
             <>
+              <AiSpecimen />
               <DetailList label="Example profiles">
                 <DetailListItem
                   name="Fast example"

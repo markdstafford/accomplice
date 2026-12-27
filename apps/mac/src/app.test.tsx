@@ -5,12 +5,11 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { QueryClient } from '@tanstack/react-query';
 import {
   marker,
-  type AiConfiguration,
   slackCreateAppUrl,
   type Source,
   type ViewRow,
 } from '@accomplice/contract';
-import { accounts, createAiFixture } from './settings/ai.test-support.js';
+import { createAiFixture, rejectedKey } from './settings/ai.test-support.js';
 import { App } from './app.js';
 import {
   createSettingsFixture,
@@ -1740,269 +1739,52 @@ test('focus moved elsewhere during holdback is not stolen on wake', async () => 
   }
 });
 
-test('AI settings uses the typed client, reports failed connections, keeps the key transient after a lost reply, and separates usage costs', async () => {
+test('AI settings opens on one page, keeps a refused key out of the cache, and separates usage costs', async () => {
   const service = new Fixture();
   const cache = createClientCache();
   const baseFetch = service.fetch;
   const ai = createAiFixture('connected');
-  const newProfiles: unknown[] = [];
-  let statusRequests = 0;
-  let statusUnavailable = false;
-  const identities: string[] = [];
-  const key = 'ui-test-provider-key-2e9714ed';
-  let paused = false;
-  const runtime = {
-    state: 'paused',
-    failureClass: 'quota',
-    sinceMs: 1_000,
-    nextCheckAtMs: 16_000,
-  } as const;
-  service.fetch = async (input, init = {}) => {
-    const url = new URL(String(input));
-    const path = url.pathname;
-    const saved = await ai.fetch(url, init);
-    if (!saved) return baseFetch(input, init);
-    if (path === '/v1/ai/configuration') {
-      const configuration = (await saved.json()) as AiConfiguration;
-      return json({
-        ...configuration,
-        checks: configuration.checks.map((step) => ({
-          ...step,
-          outputWarning:
-            paused && step.step === 'pair'
-              ? {
-                  limit: 1000,
-                  needed: 4096,
-                  reasoningCounts: true,
-                  truncatedCalls: 3,
-                }
-              : null,
-        })),
-      });
-    }
-    if (path === '/v1/ai/readiness') {
-      const { items } = (await saved.json()) as { items: object[] };
-      return json({
-        items: [
-          ...items.slice(0, -1),
-          {
-            ...items.at(-1),
-            status: 'invalid',
-            reason: 'runtime-unavailable',
-          },
-        ],
-      });
-    }
-    if (path === '/v1/ai/profiles' && init.method === 'POST')
-      newProfiles.push(JSON.parse(String(init.body)));
-    if (path === '/v1/ai/endpoints') {
-      const { items } = (await saved.json()) as { items: object[] };
-      return json({
-        items: items.map((item) => ({
-          ...item,
-          runtime: paused ? runtime : null,
-        })),
-      });
-    }
-    if (path === '/v1/ai/endpoints/anthropic-default/test')
-      return json({
-        endpointId: 'anthropic-default',
-        checkedAt: 1000,
-        connection: {
-          status: 'invalid',
-          reason: 'unauthorized',
-          auth: 'rejected',
-          checkedAt: 1000,
-        },
-        profiles: [
-          {
-            revisionId: 'fast:1',
-            status: 'invalid',
-            reason: 'model-unavailable',
-            checkedAt: 1000,
-            modelVerified: false,
-          },
-        ],
-      });
-    if (path === '/v1/ai/embeddings/status') {
-      statusRequests++;
-      if (statusUnavailable) return failure(503, 'storage_unavailable');
-      return json({
-        download: {
-          state: 'downloading',
-          bytesReceived: 420_000_000,
-          totalBytes: null,
-          reason: null,
-        },
-        serving: null,
-        pendingReason: 'no-serving-space',
-        rebuild: {
-          spaceId: 'space:default',
-          profileId: 'local',
-          model: 'Qwen',
-          phase: 'enumerating',
-          covered: 0,
-          remaining: null,
-          throughPosition: null,
-        },
-      });
-    }
-    if (path === '/v1/ai/credentials' && init.method === 'POST') {
-      const body = JSON.parse(String(init.body)) as { secret: string };
-      if (body.secret !== key) return failure(400, 'invalid_config');
-      identities.push(new Headers(init.headers).get('idempotency-key')!);
-      if (identities.length === 1) throw new Error('reply lost');
-    }
-    if (path === '/v1/ai/usage')
-      return json({
-        items: [
-          {
-            id: 'grouping-judge',
-            calls: 4,
-            tokens: { input: 18, output: 12, cacheRead: 3, cacheWrite: 0 },
-            missing: { input: 0, output: 0, cacheRead: 0, cacheWrite: 4 },
-            reported: [{ amount: 100, currency: 'EUR' }],
-            estimated: [{ amount: 50, currency: 'USD' }],
-            unknownCost: 1,
-            localZero: 1,
-          },
-        ],
-      });
-    return saved;
-  };
+  service.fetch = async (input, init = {}) =>
+    (await ai.fetch(new URL(String(input)), init)) ?? baseFetch(input, init);
   await mount(service, true, cache);
   await send(service, caught(1));
   await act(() => service.menu!());
   await act(() => button('AI').click());
   await tick(25);
+  expect(document.querySelector('[role="tablist"]')).toBeNull();
   expect(
-    document.querySelector('[aria-label="Task routes"] tbody')?.children,
-  ).toHaveLength(7);
-  expect(document.body.textContent).toContain(
-    'local embedding runtime is not available',
-  );
-  expect(document.body.textContent).not.toContain('Serving:');
-  expect(document.body.textContent).toContain('Counting inputs…');
-  expect(document.body.textContent).toContain('Similarity pending');
-  expect(
-    document
-      .querySelector('[aria-label="Local model download"]')
-      ?.hasAttribute('value'),
-  ).toBe(false);
-  paused = true;
-  await tick(1050);
-  expect(document.body.textContent).toContain('Model work paused');
-  expect(document.body.textContent).toContain(
-    'spend limit and available quota',
-  );
-  expect(document.body.textContent).toContain(
-    'Output limit 1,000 is below the 4,096',
-  );
-  expect(document.body.textContent).toContain(
-    'Truncated calls since this revision was saved: 3',
-  );
-  paused = false;
-  await tick(1050);
-  expect(document.body.textContent).not.toContain('Model work paused');
-  statusUnavailable = true;
-  await tick(5050);
-  expect(statusRequests).toBeGreaterThan(1);
-  expect(document.body.textContent).toContain('Embedding status unavailable.');
-  expect(
-    document.querySelector('[aria-label="Task routes"] tbody')?.children,
-  ).toHaveLength(7);
-  await press('ArrowRight', button('Routing'));
-  expect(document.activeElement).toBe(button('Profiles'));
-  await click('Add profile');
-  const profileForm = document.querySelector<HTMLFormElement>(
-    'form[aria-label="Profile editor"]',
-  )!;
-  const profileName = profileForm.querySelector('input')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      'value',
-    )!.set!.call(profileName, 'Invented draft');
-    profileName.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await chooseOption('Provider', 'Anthropic');
+    [...settingsPage()!.querySelectorAll('h2')].map((node) => node.textContent),
+  ).toEqual(['Model', 'Providers', 'Supporting models', 'Usage']);
+  await press('Enter', toolbarButton('Actions for Anthropic API key'));
   await tick(25);
-  await chooseOption('Model', 'claude-haiku-5-5');
-  await chooseOption('Effort', 'high');
-  await click('Adaptive thinking');
-  expect(newProfiles).toHaveLength(0);
-  await click('Save profile');
-  expect(newProfiles).toEqual([
-    {
-      name: 'Invented draft',
-      kind: 'language',
-      model: 'claude-haiku-5-5',
-      target: {
-        kind: 'remote',
-        connectionId: ai.connections.find(({ label }) => label === 'Anthropic')!
-          .id,
-      },
-      settings: { effort: 'high', thinking: 'adaptive' },
-    },
-  ]);
-  await press('ArrowRight', button('Profiles'));
-  await act(() => button('Anthropic').click());
+  const replace = [
+    ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ].find((node) => node.textContent === 'Replace key…')!;
+  await act(async () => replace.click());
+  await tick(25);
+  const form = document.querySelector<HTMLFormElement>(
+    'form[aria-label="Replace key"]',
+  )!;
+  form.querySelector<HTMLInputElement>('input')!.value = rejectedKey;
   await act(async () => {
-    button('Check configuration').click();
+    form.dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true }),
+    );
     await vi.advanceTimersByTimeAsync(25);
   });
-  expect(document.body.textContent).toContain(
-    'The provider rejected the credential.',
-  );
-  expect(document.body.textContent).toContain(
-    'The provider did not list this model.',
-  );
-
-  const form = document.querySelector<HTMLFormElement>(
-    'form[aria-label="New credential"]',
-  )!;
-  const password = form.querySelector<HTMLInputElement>(
-    'input[type="password"]',
-  )!;
-  const name = form.querySelector<HTMLInputElement>('input[name="name"]')!;
-  const submit = () =>
-    act(async () => {
-      form.dispatchEvent(
-        new Event('submit', { bubbles: true, cancelable: true }),
-      );
-      await vi.advanceTimersByTimeAsync(25);
-    });
-  name.value = 'Provider';
-  password.value = key;
-  await submit();
-  expect(password.value).toBe('');
-  expect(document.body.textContent).toContain('re-enter the same key');
+  expect(form.textContent).toContain("Anthropic didn't accept this key.");
   expect(
     JSON.stringify(
       cache
         .getQueryCache()
         .getAll()
         .map((query) => query.state),
-    ).includes(key),
+    ).includes('"' + rejectedKey + '"'),
   ).toBe(false);
-  expect(cache.getMutationCache().getAll()).toEqual([]);
-  password.value = key;
-  await submit();
-  expect(password.value).toBe('');
-  expect(identities).toHaveLength(2);
-  expect(identities[0]).toBe(identities[1]);
-  password.value = key;
-  await act(() => button('Routing').click());
-  expect(password.isConnected).toBe(false);
-  expect(password.value).toBe('');
-  expect(document.body.textContent).toContain(
-    'local embedding runtime is not available',
-  );
-  await act(() => button('Usage').click());
+  await act(() => button('Show usage').click());
   await tick(25);
   const table = document.querySelector('table[aria-label="AI usage"]');
   expect(table?.textContent).toContain('Reported charge');
-  expect(table?.textContent).toContain('Estimate');
   expect(table?.textContent).toContain('Unknown cost');
   expect(table?.textContent).toContain('No per-call charge');
   expect(table?.textContent).toContain('Not reported');
@@ -2158,51 +1940,74 @@ test('an unfinished launch with no pending steps still offers Finish; revisiting
   expect(settingsPage()).toBeNull();
 });
 
-test.each(['first run', 'Settings'])(
-  '%s settles a failed saved-endpoint test and shows the result of a manual retry',
-  async (mode) => {
-    const firstRun = mode === 'first run';
-    const failed = deferred<boolean>();
-    const succeeded = deferred<boolean>();
-    const waitForSave = vi
-      .fn<(key: string) => Promise<boolean>>()
-      .mockReturnValueOnce(failed.promise)
-      .mockReturnValueOnce(succeeded.promise);
-    const { native, fetch, openNativeSettings } = createSettingsFixture(
-      new URLSearchParams(firstRun ? 'firstRun=1&ai=unchecked' : ''),
-      waitForSave,
-    );
-    root = createRoot(host);
-    await act(async () => root!.render(<App native={native} fetch={fetch} />));
-    await tick();
-    if (firstRun) {
-      await act(async () => firstRunStep('Set up AI').click());
-    } else {
-      await act(async () => openNativeSettings());
-      await click('AI');
-    }
-    await tick();
-    await click('Endpoints and credentials');
-    await click('Anthropic');
-    await click('Check configuration');
-    expect(waitForSave).toHaveBeenCalledExactlyOnceWith('test-endpoint');
-    expect(host.textContent).toContain('Saving AI settings…');
-    await act(async () => failed.resolve(false));
-    expect(host.textContent).toContain(
-      'Could not save AI settings. Check the configuration and try again.',
-    );
-    expect(button('Continue')).toBeUndefined();
-    expect(button('Check configuration').disabled).toBe(false);
+test('first run turns on AI only once the service has, and nothing leaves the step meanwhile', async () => {
+  const failed = deferred<boolean>();
+  const succeeded = deferred<boolean>();
+  const waitForSave = vi
+    .fn<(key: string) => Promise<boolean>>()
+    .mockReturnValueOnce(failed.promise)
+    .mockReturnValueOnce(succeeded.promise);
+  const { ai, native, fetch } = createSettingsFixture(
+    new URLSearchParams('firstRun=1&ai=off'),
+    waitForSave,
+  );
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  await act(async () => firstRunStep('Set up AI').click());
+  await tick();
+  expect(host.textContent).toContain('Nothing is sent until you turn on AI.');
+  const held = async () => {
+    expect(button('Turn on AI').disabled).toBe(true);
+    expect(button('Skip').disabled).toBe(true);
+    await act(async () => firstRunStep('Manager').click());
+    expect(introHeading()).toBe('Get started › Set up AI');
+  };
+  await click('Turn on AI');
+  await held();
+  await act(async () => failed.resolve(false));
+  await tick();
+  expect(host.textContent).toContain('Settings changed.');
+  expect(introHeading()).toBe('Get started › Set up AI');
+  expect(ai.configure({}).enabled).toBe(false);
 
-    await click('Check configuration');
-    expect(waitForSave).toHaveBeenCalledTimes(2);
-    await act(async () => succeeded.resolve(true));
-    await tick();
-    expect(host.textContent).toContain('Authentication: verified');
-    expect(host.textContent).not.toContain('Could not save AI settings.');
-    if (firstRun) expect(button('Continue')).toBeDefined();
-  },
-);
+  await click('Turn on AI');
+  await held();
+  await act(async () => succeeded.resolve(true));
+  await tick();
+  expect(waitForSave).toHaveBeenCalledTimes(2);
+  expect(ai.configure({}).enabled).toBe(true);
+  expect(firstRunStep('Set up AI').textContent).toContain('✓');
+  expect(introHeading()).not.toBe('Get started › Set up AI');
+
+  await act(async () => firstRunStep('Set up AI').click());
+  await tick();
+  expect(host.textContent).toContain('AI is on.');
+  expect(button('Turn on AI')).toBeUndefined();
+  await click('Continue');
+  await tick();
+  expect(waitForSave).toHaveBeenCalledTimes(2);
+  expect(introHeading()).not.toBe('Get started › Set up AI');
+});
+
+test('skipping AI ends a sign-in under way and keeps what was connected', async () => {
+  const { ai, native, fetch } = createSettingsFixture(
+    new URLSearchParams('firstRun=1&ai=waiting'),
+  );
+  ai.configure({ enabled: false });
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  await act(async () => firstRunStep('Set up AI').click());
+  await tick();
+  expect(ai.connections).toHaveLength(2);
+  await click('Skip');
+  await tick();
+  expect(introHeading()).not.toBe('Get started › Set up AI');
+  expect(ai.connections.map(({ state }) => state)).toEqual(['active']);
+  expect(ai.configure({})).toMatchObject({ enabled: false });
+  expect(ai.configure({}).mainProfileId).not.toBeNull();
+});
 
 async function showSources(service: Fixture) {
   await act(async () => {
@@ -3022,21 +2827,21 @@ test.each([true, false])(
     await send(service, caught(1));
     expect(sourceReads(service)).toHaveLength(1);
     expect(count()?.textContent).toBe('3 total');
-    act(() => toolbarButton('Source warning').click());
+    act(() => toolbarButton('Problems').click());
     expect(host.textContent).toContain('Slack updates are behind');
     expect(host.textContent).not.toContain('Not safe copy for the shell');
     await tick(1);
     await press('Escape', button('Open Sources'));
     await tick(1);
-    expect(document.activeElement).toBe(toolbarButton('Source warning'));
+    expect(document.activeElement).toBe(toolbarButton('Problems'));
 
-    act(() => toolbarButton('Source warning').click());
+    act(() => toolbarButton('Problems').click());
     await click('Open Sources');
     await tick(1);
     const title = document.activeElement!;
     expect(title.textContent).toBe('Settings › Sources');
     expect(title.closest('.ac-ui-settings')).toBe(settingsPage());
-    expect(toolbarButton('Source warning')).toBeNull();
+    expect(toolbarButton('Problems')).toBeNull();
     expect(toolbarButton('More')).toBeNull();
     expect(button('Open Sources')).toBeUndefined();
     if (!keepWarning) source.health.live = { status: 'current', since: 1 };
@@ -3048,12 +2853,12 @@ test.each([true, false])(
     await tick(1);
     expect(sourceReads(service)).toHaveLength(before + 7);
     expect(document.activeElement).toBe(
-      toolbarButton(keepWarning ? 'Source warning' : 'More'),
+      toolbarButton(keepWarning ? 'Problems' : 'More'),
     );
   },
 );
 
-test('source read timeout, visibility, and an old credential response cannot drive Retry or restore an obsolete warning', async () => {
+test('source read timeout, visibility, and an old credential response cannot drive Retry or change the last warning', async () => {
   const service = new Fixture();
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
   try {
@@ -3086,25 +2891,28 @@ test('source read timeout, visibility, and an old credential response cannot dri
     await tick();
     expect(first.init.signal?.aborted).toBe(true);
     await send(service, caught(2));
-    expect(toolbarButton('Source warning')).not.toBeNull();
+    expect(toolbarButton('Problems')).not.toBeNull();
 
-    act(() => toolbarButton('Source warning').focus());
+    act(() => toolbarButton('Problems').focus());
     await tick(30_000);
     expect(sourceReads(service)).toHaveLength(3);
     await tick(5_000);
     expect(sourceReads(service)[2]?.init.signal?.aborted).toBe(true);
-    expect(toolbarButton('Source warning')).toBeNull();
-    expect(document.activeElement).toBe(toolbarButton('More'));
+    // One failed read proves nothing, and neither do replies that come late.
     await act(async () => {
-      late.resolve(json({ sources: [source] }));
-      slow.resolve(json({ sources: [source] }));
+      late.resolve(json({ sources: [] }));
+      slow.resolve(json({ sources: [] }));
     });
-    expect(toolbarButton('Source warning')).toBeNull();
+    expect(toolbarButton('Problems')).not.toBeNull();
     expect(button('Retry')).toBeUndefined();
     expect(count()?.textContent).toBe('3 total');
     expect(
       service.calls.filter(({ url }) => url.pathname === '/health'),
     ).toHaveLength(2);
+    // The next good one does.
+    await tick(25_000);
+    expect(toolbarButton('Problems')).toBeNull();
+    expect(document.activeElement).toBe(toolbarButton('More'));
   } finally {
     hidden.mockRestore();
   }
@@ -3117,7 +2925,7 @@ test('service down supersedes warning and never carries rows, preview or count',
   service.sources = () => json({ sources: [source] });
   await mount(service);
   await send(service, caught(1));
-  act(() => toolbarButton('Source warning').click());
+  act(() => toolbarButton('Problems').click());
   await tick(1);
   expect(document.activeElement).toBe(button('Open Sources'));
   service.readHealth = () => failure(403, 'forbidden');
@@ -3126,7 +2934,7 @@ test('service down supersedes warning and never carries rows, preview or count',
   expect(host.querySelector('[aria-label="Service down"]')).not.toBeNull();
   expect(button('Retry')).toBeDefined();
   expect(button('Open Sources')).toBeUndefined();
-  expect(toolbarButton('Source warning')).toBeNull();
+  expect(toolbarButton('Problems')).toBeNull();
   expect(preview()).toBeNull();
   expect(count()).toBeNull();
   expect(options()).toHaveLength(0);
@@ -3191,10 +2999,10 @@ test('a rate-only warning expires without another poll or moving unrelated focus
   service.sources = () => json({ sources: [source] });
   await mount(service);
   await send(service, caught(1));
-  expect(toolbarButton('Source warning')).not.toBeNull();
+  expect(toolbarButton('Problems')).not.toBeNull();
   act(() => list().focus());
   await tick(4500);
-  expect(toolbarButton('Source warning')).toBeNull();
+  expect(toolbarButton('Problems')).toBeNull();
   expect(sourceReads(service)).toHaveLength(1);
   expect(document.activeElement).toBe(list());
 });
@@ -3255,7 +3063,7 @@ test('Escape dismisses the source popover before the peek under it', async () =>
   resize(900);
   await mount(service);
   await send(service, caught(1));
-  const warning = toolbarButton('Source warning');
+  const warning = toolbarButton('Problems');
   act(() => warning.click());
   await tick(1);
   act(() =>
@@ -3267,9 +3075,10 @@ test('Escape dismisses the source popover before the peek under it', async () =>
     ),
   );
   expect(column()?.dataset.mode).toBe('peek');
-  await press('Escape', button('Open Sources'));
+  const panel = () => host.querySelector('.ac-ui-popover');
+  await press('Escape', panel()!.querySelector('button')!);
   await tick(1);
-  expect(button('Open Sources')).toBeUndefined();
+  expect(panel()).toBeNull();
   expect(document.activeElement).toBe(warning);
   expect(column()?.dataset.mode).toBe('peek');
   // The focus tooltip is only a hint; it does not block dismissing the peek.
@@ -3620,16 +3429,12 @@ test('an empty To do says what it is waiting for and leads to All', async () => 
     const reply = await fixture.fetch(input, init);
     if (pathname === '/v1/views/local-todo/snapshot')
       return json({ ...(await reply.json()), items: [], count: 0 });
-    if (pathname === '/v1/ai/readiness') {
-      const { items } = (await reply.json()) as { items: object[] };
+    if (pathname === '/v1/ai/configuration' && !ready)
       return json({
-        items: items.map((item) => ({
-          ...item,
-          status: ready ? 'ready' : 'needs-setup',
-          reason: ready ? null : 'missing-credential',
-        })),
+        ...(await reply.json()),
+        enabled: false,
+        mainProfileId: null,
       });
-    }
     return reply;
   };
   root = createRoot(host);
@@ -3665,10 +3470,11 @@ test.each([
       const reply = await fixture.fetch(input, init);
       if (pathname === '/v1/views/local-todo/snapshot')
         return json({ ...(await reply.json()), items: [], count: 0 });
-      if (pathname === '/v1/ai/readiness') {
-        const { items } = (await reply.json()) as { items: object[] };
+      if (pathname === '/v1/ai/configuration') {
+        const configuration = (await reply.json()) as { checks: object[] };
         return json({
-          items: items.map((item) => ({
+          ...configuration,
+          checks: configuration.checks.map((item) => ({
             ...item,
             status: 'ready',
             reason: null,
@@ -4136,20 +3942,29 @@ test('the Settings browser fixture connects through the real client and loads ea
 
   await click('AI');
   await tick(25);
-  const careful = 'Careful · ' + accounts.second;
-  expect(combo('Summary').textContent).toBe('Use main model');
-  await chooseOption('Summary', careful);
-  expect(combo('Summary').textContent).toBe('Use main model');
+  const requests = () =>
+    document.querySelector<HTMLInputElement>(
+      '[role="combobox"][aria-label="Requests and attention"]',
+    )!;
+  const chooseHaiku = async () => {
+    act(() => requests().click());
+    await tick(16);
+    const choice = options().find((node) =>
+      node.textContent.startsWith('Haiku 5.5 · morgan@personal'),
+    )!;
+    await act(async () => (choice as HTMLElement).click());
+    await tick(25);
+  };
+  const metered = 'Sonnet 5.6 · Anthropic API key';
+  expect(requests().value).toBe(metered);
+  await chooseHaiku();
+  expect(requests().value).toBe(metered);
   expect(settingsPage().textContent).toContain('Could not save');
-  await chooseOption('Summary', careful);
-  expect(combo('Summary').textContent).toBe(careful);
-  await click('Profiles');
-  await click('Add profile');
-  expect(combo('Provider').textContent).toBe('Select provider');
-  await click('Endpoints and credentials');
-  await click('Add endpoint');
-  expect(combo('Protocol').disabled).toBe(false);
-  await click('Usage');
+  await chooseHaiku();
+  expect(requests().value).toBe(
+    'Haiku 5.5 · morgan@personal.example.test · Anthropic subscription',
+  );
+  await click('Show usage');
   await tick(25);
   expect(
     settingsPage().querySelector('table[aria-label="AI usage"]')?.textContent,
@@ -4425,7 +4240,7 @@ test('Topics keeps explanations during Slack reconnect and handles Escape inside
   source.health.live = { status: 'behind', reason: 'Mac woke' };
   source.health.accessCheckPending = true;
   await tick(30_000);
-  expect(toolbarButton('Source warning')).toBeDefined();
+  expect(toolbarButton('Problems')).toBeDefined();
   expect(settingsPage().textContent).toContain(explanation);
   expect(settingsPage().textContent).toContain(mapping);
 
@@ -4579,7 +4394,7 @@ test('sources_sync_now_shows_coverage_separately', async () => {
       : json({ sources: [source] });
   await mount(service);
   await send(service, caught(1));
-  act(() => toolbarButton('Source warning').click());
+  act(() => toolbarButton('Problems').click());
   await click('Open Sources');
   await tick();
   expect(settingsPage().textContent).toContain('Last accepted event:');

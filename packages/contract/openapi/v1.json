@@ -2768,7 +2768,17 @@
     "/v1/ai/connections": {
       "get": {
         "operationId": "listAiConnections",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "detail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "settings"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Operation reply",
@@ -21092,6 +21102,11 @@
                     }
                   ]
                 },
+                "keyEnding": {
+                  "type": "string",
+                  "minLength": 4,
+                  "maxLength": 4
+                },
                 "reason": {
                   "anyOf": [
                     {
@@ -21106,7 +21121,12 @@
                         "isolation-unverified",
                         "key-rejected",
                         "review-required",
-                        "storage-unavailable"
+                        "storage-unavailable",
+                        "key-missing",
+                        "rate-limited",
+                        "server-error",
+                        "provider-rejected",
+                        "connection-unchecked"
                       ]
                     },
                     {
@@ -21125,6 +21145,42 @@
                       "type": "null"
                     }
                   ]
+                },
+                "health": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "disposition": {
+                          "type": "string",
+                          "enum": [
+                            "owner",
+                            "retrying"
+                          ]
+                        },
+                        "checking": {
+                          "type": "boolean"
+                        },
+                        "usedByEnabledCheck": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "disposition",
+                        "checking",
+                        "usedByEnabledCheck"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "waitingChecks": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
                 },
                 "review": {
                   "anyOf": [
@@ -21207,7 +21263,12 @@
                                 "isolation-unverified",
                                 "key-rejected",
                                 "review-required",
-                                "storage-unavailable"
+                                "storage-unavailable",
+                                "key-missing",
+                                "rate-limited",
+                                "server-error",
+                                "provider-rejected",
+                                "connection-unchecked"
                               ]
                             },
                             {
@@ -21243,11 +21304,17 @@
                 "account",
                 "reason",
                 "nextCheckAtMs",
+                "health",
                 "review",
                 "signIn"
               ],
               "additionalProperties": false
             }
+          },
+          "waitingConversations": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -21485,6 +21552,11 @@
               }
             ]
           },
+          "keyEnding": {
+            "type": "string",
+            "minLength": 4,
+            "maxLength": 4
+          },
           "reason": {
             "anyOf": [
               {
@@ -21499,7 +21571,12 @@
                   "isolation-unverified",
                   "key-rejected",
                   "review-required",
-                  "storage-unavailable"
+                  "storage-unavailable",
+                  "key-missing",
+                  "rate-limited",
+                  "server-error",
+                  "provider-rejected",
+                  "connection-unchecked"
                 ]
               },
               {
@@ -21518,6 +21595,42 @@
                 "type": "null"
               }
             ]
+          },
+          "health": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "disposition": {
+                    "type": "string",
+                    "enum": [
+                      "owner",
+                      "retrying"
+                    ]
+                  },
+                  "checking": {
+                    "type": "boolean"
+                  },
+                  "usedByEnabledCheck": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "disposition",
+                  "checking",
+                  "usedByEnabledCheck"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waitingChecks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "review": {
             "anyOf": [
@@ -21600,7 +21713,12 @@
                           "isolation-unverified",
                           "key-rejected",
                           "review-required",
-                          "storage-unavailable"
+                          "storage-unavailable",
+                          "key-missing",
+                          "rate-limited",
+                          "server-error",
+                          "provider-rejected",
+                          "connection-unchecked"
                         ]
                       },
                       {
@@ -21636,6 +21754,7 @@
           "account",
           "reason",
           "nextCheckAtMs",
+          "health",
           "review",
           "signIn"
         ],
@@ -21863,7 +21982,9 @@
               "code": {
                 "type": "string",
                 "enum": [
-                  "ai_action_unsupported"
+                  "ai_action_unsupported",
+                  "ai_key_rejected",
+                  "ai_provider_unanswered"
                 ]
               },
               "message": {
@@ -22028,6 +22149,11 @@
               }
             ]
           },
+          "keyEnding": {
+            "type": "string",
+            "minLength": 4,
+            "maxLength": 4
+          },
           "reason": {
             "anyOf": [
               {
@@ -22042,7 +22168,12 @@
                   "isolation-unverified",
                   "key-rejected",
                   "review-required",
-                  "storage-unavailable"
+                  "storage-unavailable",
+                  "key-missing",
+                  "rate-limited",
+                  "server-error",
+                  "provider-rejected",
+                  "connection-unchecked"
                 ]
               },
               {
@@ -22061,6 +22192,42 @@
                 "type": "null"
               }
             ]
+          },
+          "health": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "disposition": {
+                    "type": "string",
+                    "enum": [
+                      "owner",
+                      "retrying"
+                    ]
+                  },
+                  "checking": {
+                    "type": "boolean"
+                  },
+                  "usedByEnabledCheck": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "disposition",
+                  "checking",
+                  "usedByEnabledCheck"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waitingChecks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "review": {
             "anyOf": [
@@ -22143,7 +22310,12 @@
                           "isolation-unverified",
                           "key-rejected",
                           "review-required",
-                          "storage-unavailable"
+                          "storage-unavailable",
+                          "key-missing",
+                          "rate-limited",
+                          "server-error",
+                          "provider-rejected",
+                          "connection-unchecked"
                         ]
                       },
                       {
@@ -22179,6 +22351,7 @@
           "account",
           "reason",
           "nextCheckAtMs",
+          "health",
           "review",
           "signIn"
         ],
@@ -22257,6 +22430,11 @@
               }
             ]
           },
+          "keyEnding": {
+            "type": "string",
+            "minLength": 4,
+            "maxLength": 4
+          },
           "reason": {
             "anyOf": [
               {
@@ -22271,7 +22449,12 @@
                   "isolation-unverified",
                   "key-rejected",
                   "review-required",
-                  "storage-unavailable"
+                  "storage-unavailable",
+                  "key-missing",
+                  "rate-limited",
+                  "server-error",
+                  "provider-rejected",
+                  "connection-unchecked"
                 ]
               },
               {
@@ -22290,6 +22473,42 @@
                 "type": "null"
               }
             ]
+          },
+          "health": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "disposition": {
+                    "type": "string",
+                    "enum": [
+                      "owner",
+                      "retrying"
+                    ]
+                  },
+                  "checking": {
+                    "type": "boolean"
+                  },
+                  "usedByEnabledCheck": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "disposition",
+                  "checking",
+                  "usedByEnabledCheck"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waitingChecks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "review": {
             "anyOf": [
@@ -22372,7 +22591,12 @@
                           "isolation-unverified",
                           "key-rejected",
                           "review-required",
-                          "storage-unavailable"
+                          "storage-unavailable",
+                          "key-missing",
+                          "rate-limited",
+                          "server-error",
+                          "provider-rejected",
+                          "connection-unchecked"
                         ]
                       },
                       {
@@ -22408,6 +22632,7 @@
           "account",
           "reason",
           "nextCheckAtMs",
+          "health",
           "review",
           "signIn"
         ],
@@ -22635,7 +22860,9 @@
               "code": {
                 "type": "string",
                 "enum": [
-                  "ai_action_unsupported"
+                  "ai_action_unsupported",
+                  "ai_key_rejected",
+                  "ai_provider_unanswered"
                 ]
               },
               "message": {

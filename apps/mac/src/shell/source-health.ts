@@ -1,9 +1,16 @@
 import type { Source } from '@accomplice/contract';
-import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useLayoutEffect, useState } from 'react';
 import type { Session } from '../live/use-live-view.js';
 import { bounded } from '../connection/async.js';
 
-type SourceWarning = { detail: string; until?: number };
+type SourceWarning = {
+  detail: string;
+  /** All that the banner says about it. */
+  headline: string;
+  /** Only the owner can fix it. Accomplice keeps trying the others. */
+  owner: boolean;
+  until?: number;
+};
 
 export function sourceWarning(
   source: Source | undefined,
@@ -11,30 +18,38 @@ export function sourceWarning(
 ): SourceWarning | undefined {
   if (!source) return;
   const { health } = source;
+  const attention = 'Slack needs attention.';
+  const owner = (detail: string, headline = attention) => ({
+    detail,
+    headline,
+    owner: true,
+  });
+  const retrying = (detail: string) => ({
+    detail,
+    headline: attention,
+    owner: false,
+  });
   if (source.status === 'disconnected')
-    return { detail: 'Slack is disconnected. Reconnect it in Sources.' };
+    return owner('Slack is disconnected.', 'Slack is disconnected.');
   if (health.accessIssue)
-    return {
-      detail:
-        'Accomplice no longer has the Slack access it needs. Check Sources for next steps.',
-    };
+    return owner(
+      'Accomplice no longer has the Slack access it needs. Check Sources for next steps.',
+    );
   if (health.accessCheckPending)
-    return {
-      detail: 'Accomplice is checking whether it still has access to Slack.',
-    };
+    return retrying(
+      'Accomplice is checking whether it still has access to Slack.',
+    );
   if (health.validationNotice)
-    return {
-      detail: 'Accomplice couldn’t check Slack access. It will try again.',
-    };
+    return retrying(
+      'Accomplice couldn’t check Slack access. It will try again.',
+    );
   if (health.live.status === 'needs-attention')
-    return {
-      detail: 'Slack updates need attention. Check Sources for next steps.',
-    };
+    return owner('Slack updates need attention. Check Sources for next steps.');
   if (health.live.status === 'behind')
-    return { detail: 'Slack updates are behind. Check Sources for progress.' };
+    return retrying('Slack updates are behind. Check Sources for progress.');
   if (health.rateLimitDelay && health.rateLimitDelay.retryAt > now)
     return {
-      detail: 'Slack is limiting how often Accomplice can read updates.',
+      ...retrying('Slack is limiting how often Accomplice can read updates.'),
       until: health.rateLimitDelay.retryAt,
     };
 }
@@ -56,18 +71,18 @@ const timeoutMs = 5_000;
 
 export function useSourceHealth(
   session: Session | undefined,
-  generation: number | undefined,
   sourcesOpen: boolean,
 ) {
-  // Invalidate the visible report in render, before polling cleanup runs.
-  const epoch = useMemo(() => ({ session, generation }), [session, generation]);
+  /** The last good answer. Null means that no source is set up. */
   const [report, setReport] = useState<{
-    epoch: typeof epoch;
-    warning: SourceWarning;
+    session: Session;
+    source: Source | null;
+    warning: SourceWarning | undefined;
+    /** The read itself found no trouble. A delay that ran out proves less. */
+    healthy: boolean;
   }>();
-  const warning = report?.epoch === epoch ? report.warning : undefined;
-  // Unlike a warning, this is not about the view on screen. Keep it through
-  // view changes, so an empty view does not lose its reason while rechecking.
+  const current = report && report.session === session ? report : undefined;
+  const warning = current?.warning;
   const [history, setHistory] = useState<{
     session: Session;
     importing: ImportState | null;
@@ -76,19 +91,25 @@ export function useSourceHealth(
     history && history.session === session ? history.importing : undefined;
   const record = useCallback(
     (source: Source | undefined, failed = false) => {
-      if (session)
-        // One failed read does not make the last answer wrong.
-        setHistory((last) =>
-          failed
-            ? last?.session === session
-              ? last
-              : { session, importing: null }
-            : { session, importing: importState(source) },
-        );
-      const warning = session && sourceWarning(source, Date.now());
-      setReport(warning ? { epoch, warning } : undefined);
+      if (!session) return;
+      // One failed read does not make the last answer wrong.
+      setHistory((last) =>
+        failed
+          ? last?.session === session
+            ? last
+            : { session, importing: null }
+          : { session, importing: importState(source) },
+      );
+      if (failed) return;
+      const warning = sourceWarning(source, Date.now());
+      setReport({
+        session,
+        source: source ?? null,
+        warning,
+        healthy: !warning,
+      });
     },
-    [epoch, session],
+    [session],
   );
 
   useLayoutEffect(() => {
@@ -149,12 +170,22 @@ export function useSourceHealth(
     function expire() {
       const remaining = until - Date.now();
       if (remaining <= 0)
-        setReport((last) => (last?.warning === warning ? undefined : last));
+        setReport((last) =>
+          last && last.warning === warning
+            ? { ...last, warning: undefined }
+            : last,
+        );
       else timer = setTimeout(expire, Math.min(2_147_483_647, remaining));
     }
     expire();
     return () => clearTimeout(timer);
   }, [warning]);
 
-  return { warning, importing, record };
+  return {
+    source: current?.source,
+    healthy: current?.healthy,
+    warning,
+    importing,
+    record,
+  };
 }

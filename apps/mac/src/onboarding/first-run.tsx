@@ -22,7 +22,7 @@ import {
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { ApiError } from '@accomplice/sdk';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { AiSettings } from '../ai/settings.js';
+import { AiStep } from './ai-step.js';
 import type { Session } from '../live/use-live-view.js';
 import {
   ImportantChannels,
@@ -169,7 +169,6 @@ export function FirstRun({
   );
   const [visitRevision, resetVisit] = useState(0);
   const [choice, setChoice] = useState(value.selectedSource === 'slack');
-  const [ready, setReady] = useState(false);
   const [warningOpen, setWarningOpen] = useState(false);
   const warningNavigated = useRef(false);
   const [gate, setGate] = useState<EditorGate>();
@@ -231,14 +230,6 @@ export function FirstRun({
     },
     [accessEpoch, cache, session.id],
   );
-  const languageReady = useCallback(
-    (isReady: boolean) => {
-      setReady(isReady);
-      if (isReady)
-        void cache.invalidateQueries({ queryKey: ['onboarding', session.id] });
-    },
-    [cache, session.id],
-  );
   const context = {
     session,
     accessEpoch,
@@ -256,7 +247,6 @@ export function FirstRun({
     report(undefined);
     setError('');
     setShowPending(false);
-    setReady(false);
     if (next === 'choose-source') setChoice(value.selectedSource === 'slack');
     if (next === section) resetVisit((n) => n + 1);
     setSection(next);
@@ -325,9 +315,7 @@ export function FirstRun({
   const slackReady =
     source?.status === 'connected' && source.health.live.status === 'current';
   const showPrimary =
-    (section !== 'connect-slack' && section !== 'ai-setup') ||
-    current.status === 'completed' ||
-    (section === 'connect-slack' ? slackReady : ready);
+    section !== 'connect-slack' || current.status === 'completed' || slackReady;
   const primary =
     section === 'welcome'
       ? 'Get started'
@@ -340,6 +328,29 @@ export function FirstRun({
       : section === 'owned-topics'
         ? { action: 'finish' }
         : { action: 'complete' };
+  const messages = (
+    <>
+      {gate === 'draft' && (
+        <p role="status">Create or discard the topic draft before finishing.</p>
+      )}
+      {gate === 'failed' && (
+        <p role="status">
+          Retry or discard the attempted edit before continuing.
+        </p>
+      )}
+      {error && <p role="status">{error}</p>}
+      {showPending && pending.length > 0 && (
+        <div>
+          <p role="status">
+            Still to do: {pending.map(({ id }) => stepTitles[id]).join(', ')}.
+          </p>
+          <Button variant="ghost" onClick={() => open(pending[0]!.id)}>
+            Go to {stepTitles[pending[0]!.id]}
+          </Button>
+        </div>
+      )}
+    </>
+  );
   return (
     <SettingsPage
       title={'Get started › ' + stepTitles[section]}
@@ -408,7 +419,6 @@ export function FirstRun({
       )}
       {section === 'manager' && <h2>Who is your manager?</h2>}
       {section === 'vips' && <h2>Who are your VIPs?</h2>}
-      {section === 'ai-setup' && <h2>Set up AI</h2>}
       {readFailed && (
         <StatePane
           kind="error"
@@ -467,69 +477,47 @@ export function FirstRun({
             openSlack={() => open('connect-slack')}
           />
         ))}
-      {section === 'ai-setup' && (
-        <>
-          <p>
-            Summaries, asks, and model rules wait for AI. Slack, views, and
-            formal rules still work. Embeddings aren’t required to continue.
-          </p>
-          <AiSettings
-            cache={cache}
-            session={session}
-            healthy
-            setupOnly
-            primaryEditor={!showPrimary}
-            reportReady={languageReady}
-            reportBusy={reportBusy}
-            reportFailure={reportFailure}
-          />
-        </>
-      )}
       {section === 'manager' && <PeopleEditor {...context} kind="manager" />}
       {section === 'vips' && <PeopleEditor {...context} kind="vip" />}
       {section === 'owned-topics' && (
         <OwnedTopics key={visitRevision} context={context} />
       )}
-      {gate === 'draft' && (
-        <p role="status">Create or discard the topic draft before finishing.</p>
-      )}
-      {gate === 'failed' && (
-        <p role="status">
-          Retry or discard the attempted edit before continuing.
-        </p>
-      )}
-      {error && <p role="status">{error}</p>}
-      {showPending && pending.length > 0 && (
-        <div>
-          <p role="status">
-            Still to do: {pending.map(({ id }) => stepTitles[id]).join(', ')}.
-          </p>
-          <Button variant="ghost" onClick={() => open(pending[0]!.id)}>
-            Go to {stepTitles[pending[0]!.id]}
-          </Button>
-        </div>
-      )}
-      <SettingsActions pinned>
-        {showPrimary && (
-          <Button
-            variant="primary"
-            busy={busy}
-            disabled={
-              gate !== undefined || (section === 'choose-source' && !choice)
-            }
-            onClick={() => void act(primaryAction)}
-          >
-            {primary}
-          </Button>
-        )}
-        <Button
-          variant="ghost"
-          disabled={guarded}
-          onClick={() => void act({ action: 'skip' })}
+      {section === 'ai-setup' ? (
+        <AiStep
+          cache={cache}
+          session={session}
+          busy={guarded}
+          reportBusy={reportBusy}
+          act={act}
         >
-          Skip
-        </Button>
-      </SettingsActions>
+          {messages}
+        </AiStep>
+      ) : (
+        <>
+          {messages}
+          <SettingsActions pinned>
+            {showPrimary && (
+              <Button
+                variant="primary"
+                busy={busy}
+                disabled={
+                  gate !== undefined || (section === 'choose-source' && !choice)
+                }
+                onClick={() => void act(primaryAction)}
+              >
+                {primary}
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              disabled={guarded}
+              onClick={() => void act({ action: 'skip' })}
+            >
+              Skip
+            </Button>
+          </SettingsActions>
+        </>
+      )}
     </SettingsPage>
   );
 }

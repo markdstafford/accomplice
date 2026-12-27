@@ -32,7 +32,7 @@ export type Commands = Partial<Record<CommandId, Command>>;
 
 export const interactiveOverlay = () =>
   !!document.querySelector(
-    '[data-state="open"][role="dialog"], [data-state="open"][role="menu"], [data-state="open"][role="listbox"]',
+    '[data-state="open"][role="dialog"]:not([data-preview]), [data-state="open"][role="menu"], [data-state="open"][role="listbox"]',
   );
 
 const editableTarget = (target: EventTarget | null) =>

@@ -296,6 +296,10 @@ export const aiReadiness = z.union([
     ...runtime,
   }),
 ]);
+/** Settings also asks how much work is waiting. Other readers don't. */
+export const aiConnectionsQuery = z.strictObject({
+  detail: z.literal('settings').optional(),
+});
 export const aiConfiguration = z.strictObject({
   version,
   enabled: z.boolean(),
@@ -345,6 +349,12 @@ const connectionReason = z.enum([
   'key-rejected',
   'review-required',
   'storage-unavailable',
+  'key-missing',
+  'rate-limited',
+  'server-error',
+  'provider-rejected',
+  /** Its address or key was not verified, so its models can't be used yet. */
+  'connection-unchecked',
 ]);
 export const aiConnection = z.strictObject({
   id,
@@ -358,9 +368,23 @@ export const aiConnection = z.strictObject({
   capabilities: z.strictObject({ listsModels: z.boolean() }),
   /** The signed-in account. An API provider has none. */
   account: name.nullable(),
+  /** The last characters of the key in use, for one saved with a hint. */
+  keyEnding: z.string().length(4).optional(),
   /** Why no check can use it now, and when it is looked at again. */
   reason: connectionReason.nullable(),
   nextCheckAtMs: time.nullable(),
+  /** What the stop named by `reason` needs. Null while it works. */
+  health: z
+    .strictObject({
+      /** The owner has to act, or Accomplice keeps trying by itself. */
+      disposition: z.enum(['owner', 'retrying']),
+      checking: z.boolean(),
+      /** AI is on and a check is set to use it, whatever its readiness. */
+      usedByEnabledCheck: z.boolean(),
+    })
+    .nullable(),
+  /** Only for `detail=settings`. Missing when it could not be counted. */
+  waitingChecks: time.optional(),
   /** A send to review. It can end once the account has checked out again. */
   review: z.strictObject({ call: id, ready: z.boolean() }).nullable(),
   /** The attempt to sign in that is under way, or how the last one ended. */
@@ -380,6 +404,10 @@ export const aiConnection = z.strictObject({
       reason: connectionReason.nullable(),
     })
     .nullable(),
+});
+export const aiConnections = aiItems(aiConnection).extend({
+  /** Only for `detail=settings`. Missing when it could not be counted. */
+  waitingConversations: time.optional(),
 });
 export const createConnectionBody = z.discriminatedUnion('kind', [
   z.strictObject({

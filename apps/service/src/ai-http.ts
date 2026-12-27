@@ -16,6 +16,7 @@ import {
   recipes,
   checkSteps,
   snapshot,
+  keyEnding,
   type AiFetch,
   type Credential,
   type Endpoint,
@@ -40,7 +41,7 @@ import type { AiRead } from './ai-writer.js';
 import type { Input } from './http-contract.js';
 import type { PublicationPermit } from './live/permit.js';
 import type { ManagedSecrets } from './managed-secrets.js';
-import { readIncompleteChecks } from './ai-incomplete-checks.js';
+import { countWaiting, readIncompleteChecks } from './ai-incomplete-checks.js';
 import type { FastifyReply } from 'fastify';
 
 export class AiHttp {
@@ -286,6 +287,7 @@ export class AiHttp {
       query.kind !== 'embeddings-status' &&
       query.kind !== 'usage' &&
       query.kind !== 'configuration' &&
+      query.kind !== 'connections' &&
       query.kind !== 'endpoints' &&
       query.kind !== 'readiness'
     ) {
@@ -300,6 +302,30 @@ export class AiHttp {
       }
     }
     return this.db.aiRead(query);
+  }
+  /** The connections for Settings, with how much work is waiting. */
+  async connectionsForSettings() {
+    const reply = await this.read({ kind: 'connections' });
+    if (reply.status !== 200) return reply;
+    const count = () => this.reader.readCommitted(countWaiting);
+    let waiting: ReturnType<typeof countWaiting>;
+    try {
+      waiting = await (this.permit ? this.permit.run(count) : count());
+    } catch {
+      // The page says less without the counts, but it still works.
+      return reply;
+    }
+    const { items } = reply.body as { items: { id: string }[] };
+    return {
+      ...reply,
+      body: {
+        items: items.map((item) => ({
+          ...item,
+          waitingChecks: waiting.checks.get(item.id) ?? 0,
+        })),
+        waitingConversations: waiting.conversations,
+      },
+    };
   }
   async incompleteChecks(
     query: Input<'listAiIncompleteChecks'>['query'],
@@ -346,9 +372,10 @@ export class AiHttp {
         (edit.kind === 'api' && edit.value.name.includes(secret)))
     )
       return errorReply('invalid_config');
+    const ending = secret === undefined ? undefined : keyEnding(secret);
     const request = {
       action,
-      edit,
+      edit: ending ? { ...edit, keyEnding: ending } : edit,
       nonce: randomUUID(),
       at: Date.now(),
     };
@@ -366,6 +393,16 @@ export class AiHttp {
           return checkProvider(check, key, this.fetchPort);
         }),
       );
+      // A key that was not accepted is never saved, so it cannot take the
+      // place of one that works. The staged slot is collected as unused.
+      if (edit.kind === 'replace-key' || edit.kind === 'api')
+        for (const { connection } of results)
+          if (connection.status === 'invalid')
+            return errorReply(
+              connection.auth === 'rejected'
+                ? 'ai_key_rejected'
+                : 'ai_provider_unanswered',
+            );
       const { session } = prepared;
       const observed =
         session &&
@@ -483,7 +520,10 @@ export function aiHandlers(
         }),
       });
     },
-    listAiConnections: () => get().read({ kind: 'connections' }),
+    listAiConnections: ({ query }: Input<'listAiConnections'>) =>
+      query.detail
+        ? get().connectionsForSettings()
+        : get().read({ kind: 'connections' }),
     changeAiConnection: (input: Input<'changeAiConnection'>) =>
       mutate(
         'changeAiConnection',

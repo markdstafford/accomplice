@@ -92,6 +92,13 @@ const endpointFailure = (result: FailureDiagnostics) =>
   result.inferenceFailure !== 'timeout' &&
   result.failureClass !== 'configuration' &&
   result.failureClass !== 'request-rejected';
+/** Why a test failed, in the classes that a stopped provider reports. */
+const stopClass = (failure?: FailureDiagnostics) =>
+  !failure || failure.failureClass === 'configuration'
+    ? 'network'
+    : failure.failureClass === 'request-rejected'
+      ? 'provider-rejected'
+      : failure.failureClass;
 
 function newRow(admission: Admission, task: Task, revision: Revision): Runtime {
   const { endpoint, credential } = admission.target;
@@ -346,11 +353,31 @@ export class EndpointHealth implements ConnectionHealth {
       this.#tryAgain(tx, row, after);
     else this.#retire(tx, row);
   }
-  /** The provider accepts the key again. Test it before sending real work. */
+  /**
+   * The owner asked to try now, and the provider answers. Test it before
+   * sending real work. A delay the provider asked for still has to pass, and
+   * a provider that limits requests is left alone until its test is due.
+   */
   rechecked(tx: DatabaseTransaction, connection: Connection) {
     const row = activeRuntime(tx.db, connection);
-    if (row?.failureClass === 'unauthorized' && this.#accepted(tx, row))
-      this.#tryAgain(tx, row, connection);
+    if (row?.state !== 'paused' || !this.#accepted(tx, row)) return;
+    if (row.failureClass === 'unauthorized')
+      return this.#tryAgain(tx, row, connection);
+    const { nextCheckAtMs, lastFailureMs, delayMs } = row;
+    const now = this.now();
+    if (
+      row.failureClass === 'rate-limited' ||
+      nextCheckAtMs === null ||
+      lastFailureMs === null ||
+      nextCheckAtMs <= now ||
+      nextCheckAtMs > lastFailureMs + delayMs
+    )
+      return;
+    const sooner = { ...row, nextCheckAtMs: now };
+    writeRuntime(tx, sooner);
+    // The pending test keeps a delay of its own after one that failed.
+    this.jobs.retireUnclaimed(tx, probeKey(row.endpointId));
+    this.schedule(tx, sooner);
   }
   #accepted(tx: DatabaseTransaction, { endpointId }: Runtime) {
     const endpoint = tx.db.get<{ status: string }>(
@@ -505,12 +532,15 @@ export class EndpointHealth implements ConnectionHealth {
     const { row } = target;
     if (!usable) {
       row.delayMs = Math.min(300_000, row.delayMs * 2);
-      if (failure?.failureClass === 'unauthorized') {
-        row.failureClass = 'unauthorized';
-        row.nextCheckAtMs = null;
-      } else
-        row.nextCheckAtMs =
-          now + Math.max(row.delayMs, failure?.retryAfterMs ?? 0);
+      row.lastFailureMs = now;
+      // The stop says what the latest test met, not what first caused it.
+      row.failureClass = stopClass(failure);
+      row.httpStatus = failure?.httpStatus ?? null;
+      row.providerErrorCode = failure?.providerErrorCode ?? null;
+      row.nextCheckAtMs =
+        row.failureClass === 'unauthorized'
+          ? null
+          : now + Math.max(row.delayMs, failure?.retryAfterMs ?? 0);
       row.state = 'paused';
       writeRuntime(tx, row);
       this.schedule(tx, row);

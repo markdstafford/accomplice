@@ -121,7 +121,7 @@ const baseRows: ViewRow[] = samples.map((sample, index) => {
 });
 
 /** Invented, in-memory service data for the normal Mac shell, including its SSE mutations. */
-export function createLiveViewsFixture(extraTodoRows = 0) {
+export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
   const rows = [
     ...baseRows.map((row) => ({ ...row })),
     ...Array.from({ length: extraTodoRows }, (_, i): ViewRow => {
@@ -143,7 +143,9 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
   let replacement:
     | { view: BuiltinViewKey; promise: Promise<void>; release: () => void }
     | undefined;
-  const watching = new Set([rows[3]!.itemRef.id]);
+  const watching = new Set(
+    (emptyTodo ? rows : [rows[3]!]).map(({ itemRef }) => itemRef.id),
+  );
   const choices = new Map<
     string,
     { kind: 'done' | 'mute'; actionId: string }

@@ -87,8 +87,15 @@ async function open(
   await page.goto(origin + '/' + entry + '?' + query);
   await page
     .getByRole('heading', {
-      name: extra.firstRun ? 'Get started › Welcome' : 'To do',
+      name: extra.firstRun
+        ? 'Get started › Welcome'
+        : // The page opens there by itself, and may leave To do unseen.
+          extra.show
+          ? 'Settings › ' + extra.show
+          : 'To do',
       exact: true,
+      // A question that is already open hides the page behind it.
+      includeHidden: !!extra.show,
     })
     .waitFor();
 }

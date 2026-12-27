@@ -27,7 +27,6 @@ export function closeSend(
   tx: DatabaseTransaction,
   id: string,
   delivery: Delivery = { handoff: 'indeterminate' },
-  held = false,
 ) {
   const send = tx.db
     .select()
@@ -40,9 +39,7 @@ export function closeSend(
     .update(aiSubscriptionCalls)
     .set({
       ...delivery,
-      ...(send.status === 'possible' && {
-        status: held ? ('held' as const) : ('settled' as const),
-      }),
+      ...(send.status === 'possible' && { status: 'settled' as const }),
     })
     .where(eq(aiSubscriptionCalls.id, id))
     .run();

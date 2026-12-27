@@ -26,6 +26,9 @@ inside `ai-adapters.ts`.
 **Constraints:** An answer to a call that left before Off may publish. After a disconnect, or a new
 model or account, it settles usage only. A send that met the wrong account or payment is held until
 the owner reviews it, with a matching look newer than the send. A recheck alone never ends a hold.
+A send is held only while its connection shows a review. An answer that arrives after a new sign-in
+to the same account still starts one. After a change of account there is nothing to review, so the
+send closes as unknown. A start does the same for a held send that has no review.
 The adapter measures its input before a permit is asked for.
 
 **Rejected:**

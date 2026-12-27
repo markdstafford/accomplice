@@ -91,6 +91,7 @@ export class SessionHealth implements ConnectionHealth {
     const call: SessionCall = {
       id: request.id,
       connectionId: id,
+      binding: Number(admission.binding),
       generation: admission.generation,
       owner:
         request.owner?.address ??

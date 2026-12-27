@@ -54,12 +54,13 @@ const operations: Partial<Record<Edit['kind'], string>> = {
  */
 export function aiService({
   adapters: wrap = (adapters) => adapters,
-}: { adapters?: (adapters: Adapters) => Adapters } = {}) {
+  path = ':memory:',
+}: { adapters?: (adapters: Adapters) => Adapters; path?: string } = {}) {
   vi.useFakeTimers({
     toFake: ['Date', 'setTimeout', 'clearTimeout', 'setImmediate'],
   });
   vi.setSystemTime(100_000_000);
-  const db = new ApplicationDatabase(':memory:', Date.now);
+  const db = new ApplicationDatabase(path, Date.now);
   db.migrate();
   const jobs = new Jobs(db, {
     syntheticInternalTypes: [type],

@@ -79,14 +79,24 @@ export const connectionsInUse = (db: AiReader) =>
     .where(ne(aiConnections.state, 'disconnected'))
     .orderBy(aiConnections.id)
     .all();
-export function activeBinding(db: AiReader, connection: Connection) {
-  return connection.activeBinding === null
-    ? undefined
-    : db
-        .select()
-        .from(aiSubscriptionBindings)
-        .where(eq(aiSubscriptionBindings.id, connection.activeBinding))
-        .get();
+const bindingById = (db: AiReader, id: number) =>
+  db
+    .select()
+    .from(aiSubscriptionBindings)
+    .where(eq(aiSubscriptionBindings.id, id))
+    .get();
+export const activeBinding = (
+  db: AiReader,
+  { activeBinding: id }: Connection,
+) => (id === null ? undefined : bindingById(db, id));
+/** Still the account this binding was for, however often it signed in since. */
+export function onSameAccount(
+  db: AiReader,
+  connection: Connection,
+  binding: number,
+) {
+  const [now, then] = [activeBinding(db, connection), bindingById(db, binding)];
+  return !!now && !!then && sameAccount(now.evidence, then.evidence);
 }
 /** The private sign-in a connection uses. One in setup has none. */
 export function loginOf(db: AiReader, connection: Connection) {

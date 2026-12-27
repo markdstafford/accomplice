@@ -1,4 +1,7 @@
-import { afterEach, expect, test } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, onTestFinished, test } from 'vitest';
 import { connectionById, connectionModels, type Recipe } from '@accomplice/ai';
 import { sql } from 'drizzle-orm';
 import { openSend } from './ai-send-ledger.js';
@@ -17,8 +20,8 @@ afterEach(async () => {
 });
 
 /** One Claude account for every check. */
-async function account() {
-  const s = (service = aiService());
+async function account(path?: string) {
+  const s = (service = aiService({ ...(path && { path }) }));
   const id = await s.signIn('seat');
   await s.configure({ main: await s.profile(id, haiku!), enabled: true });
   s.jobs.start();
@@ -29,6 +32,7 @@ const checks = (s: AiService) => s.sent.map(({ check }) => check);
 const gone = { kind: 'unavailable' } as const;
 const lost = { kind: 'ambiguous' } as const;
 const complete = { kind: 'complete', text: '{"ok":true}' } as const;
+const wrong = { kind: 'identity-or-billing', handedOff: true } as const;
 
 test('an account that is out of reach when the service starts keeps its choices', async () => {
   const { s, id } = await account();
@@ -210,10 +214,7 @@ test('after an outage, a new check goes before the ones that met it', async () =
 
 test('a send from the wrong account waits for the owner, not for a look', async () => {
   const { s, id } = await account();
-  s.answers.claude = () => ({
-    kind: 'identity-or-billing',
-    handedOff: true,
-  });
+  s.answers.claude = () => wrong;
   s.ask('summary', 'one');
   await s.turn();
   const { review, version } = s.connection(id);
@@ -245,6 +246,136 @@ test('a send from the wrong account waits for the owner, not for a look', async 
   await s.turn(5000);
   expect(checks(s)).toEqual(['one', 'one']);
   expect(s.published).toEqual(['one']);
+});
+
+/** Ask these checks and hold every answer. Later calls succeed. */
+async function inFlight(s: AiService, ...asked: string[]) {
+  const waiting = new Map(
+    asked.map((check) => [check, Promise.withResolvers<typeof wrong>()]),
+  );
+  s.answers.claude = (_to, check) => waiting.get(check)?.promise ?? complete;
+  for (const check of asked) s.ask('summary', check);
+  await s.turn();
+  expect(checks(s).sort()).toEqual([...asked].sort());
+  return async (check: string) => {
+    waiting.get(check)!.resolve(wrong);
+    waiting.delete(check);
+    await s.turn(0);
+  };
+}
+/** A send may wait only for a review that the owner can see. */
+const held = (s: AiService) =>
+  s.ledger().filter(({ status }) => status === 'held').length;
+async function endReview(s: AiService, id: string) {
+  const { review, version } = s.connection(id);
+  expect(review).toMatchObject({ ready: true });
+  await s.change({
+    kind: 'review-hold',
+    id,
+    call: review!.call,
+    expectedVersion: version,
+  });
+  expect(s.connection(id)).toMatchObject({ reason: null, review: null });
+  expect(held(s)).toBe(0);
+}
+
+test('signing in again to the same account does not lose a late review', async () => {
+  const { s, id } = await account();
+  const answer = await inFlight(s, 'one');
+  await s.browse(await s.open(id), 'seat');
+  await answer('one');
+  expect(s.connection(id)).toMatchObject({
+    reason: 'review-required',
+    review: { ready: false },
+  });
+  expect(held(s)).toBe(1);
+  await s.act(id, 'recheck');
+  await endReview(s, id);
+  await s.turn(5000);
+  expect(s.published).toEqual(['one']);
+});
+
+test('a late review counts after another check found the account signed out', async () => {
+  const { s, id } = await account();
+  const answer = await inFlight(s, 'one');
+  s.folders.delete(s.login(id));
+  s.ask('summary', 'two');
+  await s.turn();
+  expect(s.connection(id)).toMatchObject({ reason: 'sign-in-required' });
+  await s.browse(await s.open(id), 'seat');
+  await answer('one');
+  expect(s.connection(id)).toMatchObject({ reason: 'review-required' });
+  await s.act(id, 'recheck');
+  await endReview(s, id);
+  await s.turn(5000);
+  expect(s.published.sort()).toEqual(['one', 'two']);
+});
+
+test('a late review of an account that was replaced or disconnected holds nothing', async () => {
+  const { s, id } = await account();
+  const answer = await inFlight(s, 'one', 'two');
+  await s.browse(await s.open(id), 'other');
+  await s.decide(id, 'confirm-account');
+  await answer('one');
+  expect(s.connection(id)).toMatchObject({ reason: null, review: null });
+  expect(s.ledger()[0]).toMatchObject({ status: 'settled' });
+  await s.turn(5000);
+  expect(s.published).toEqual(['one']);
+  await s.act(id, 'disconnect');
+  await answer('two');
+  expect(held(s)).toBe(0);
+});
+
+test('one review covers two calls that come back before it is ended', async () => {
+  const { s, id } = await account();
+  const answer = await inFlight(s, 'one', 'two');
+  await answer('one');
+  await answer('two');
+  expect(held(s)).toBe(2);
+  await s.act(id, 'recheck');
+  await endReview(s, id);
+  await s.turn(5000);
+  expect(s.published.sort()).toEqual(['one', 'two']);
+});
+
+test('a call that comes back after a review was ended needs its own', async () => {
+  const { s, id } = await account();
+  const answer = await inFlight(s, 'one', 'two');
+  await answer('one');
+  const first = s.connection(id).review!.call;
+  await s.act(id, 'recheck');
+  await endReview(s, id);
+  await answer('two');
+  expect(s.connection(id)).toMatchObject({ reason: 'review-required' });
+  expect(s.connection(id).review!.call).not.toBe(first);
+  await s.act(id, 'recheck');
+  await endReview(s, id);
+  await s.turn(5000);
+  expect(s.published.sort()).toEqual(['one', 'two']);
+});
+
+test('a start frees a send that is held without a review', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'accomplice-held-'));
+  onTestFinished(() => rmSync(folder, { recursive: true }));
+  const path = join(folder, 'test.db');
+  const { s, id } = await account(path);
+  const answer = await inFlight(s, 'one');
+  await answer('one');
+  s.db.transaction((tx) =>
+    tx.db.run(sql`UPDATE ai_connections SET pause = NULL WHERE id = ${id}`),
+  );
+  await s.turn(60_000);
+  expect(held(s)).toBe(1);
+  expect(s.published).toEqual([]);
+  const login = s.login(id);
+  await s.close();
+  const next = (service = aiService({ path }));
+  next.folders.add(login);
+  next.matches(id, 'seat');
+  next.jobs.start();
+  await next.turn(60_000);
+  expect(held(next)).toBe(0);
+  expect(next.published).toEqual(['one']);
 });
 
 test('models that resolve to one name are saved once', async () => {

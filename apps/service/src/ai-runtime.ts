@@ -7,6 +7,7 @@ import {
   connectionsInUse,
   languageSettingsRow,
   recipes,
+  releaseHeld,
   resolveCheck,
   selectModel,
   type BasisReference,
@@ -554,6 +555,8 @@ export class AiRuntime {
       guards: DomainGuards,
     ) => Promise<void | Disposition>,
   ) {
+    // First, so that the retries below find these questions free again.
+    this.jobs.registerRecovery((tx) => releaseHeld(tx.db));
     this.retries.register();
     this.endpoints.register(run);
     this.jobs.registerRecovery((tx) => {

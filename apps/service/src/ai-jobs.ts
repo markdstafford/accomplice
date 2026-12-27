@@ -357,21 +357,16 @@ export class AiDispatchWriter {
   ) {
     const { revision, connection } = admission.target;
     const failed = result.status === 'failure' ? result : undefined;
-    const review = !!failed?.review;
-    // Close the send first, so that its question is free again.
-    closeSend(
-      tx,
-      request.id,
-      result.delivery,
-      review && result.delivery.handoff !== 'not-sent',
-    );
+    // Close the send first, so that its question is free again. A review that
+    // the owner can see holds it.
+    closeSend(tx, request.id, result.delivery);
     const settled = this.runtime.settle(
       tx,
       admission,
       request,
       revision,
       this.workNow(),
-      { ...outcome, failure: failed?.diagnostics, review },
+      { ...outcome, failure: failed?.diagnostics, review: failed?.review },
     );
     const usage = usageOf(request, admission.target);
     if (result.status === 'response') {

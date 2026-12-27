@@ -1,10 +1,11 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { AiReader, AiWriter } from './configuration.js';
 import { ConfigError } from './config.js';
 import {
   activeBinding,
   connectionById,
   connectionModels,
+  onSameAccount,
   saveCatalog,
   saveUnlisted,
   type Connection,
@@ -202,6 +203,7 @@ export function beginSession(db: AiWriter, id: string, call: string) {
 export type SessionCall = {
   id: string;
   connectionId: string;
+  binding: number;
   generation: number;
   /** Separate work, so repeats of one check are not taken for an outage. */
   owner: string;
@@ -225,14 +227,18 @@ export function settleSession(
   now: number,
 ) {
   const connection = current(db, call.connectionId);
+  if (!connection) return;
+  if (outcome === 'review') {
+    // Signing in again does not answer a review, however late it arrives.
+    if (onSameAccount(db, connection, call.binding))
+      startReview(db, connection, call.id, now);
+    return;
+  }
   // A call from before a pause or a new sign-in says nothing about this one.
-  if (!connection || connection.generation !== call.generation) return;
+  if (connection.generation !== call.generation) return;
   const { availability } = connection;
   const trial = connection.trialCall === call.id;
   switch (outcome) {
-    case 'review':
-      pause(db, connection, 'review-required', now, call.id);
-      break;
     case 'quota':
       if (availability?.stage !== 'inspect' || availability.reason !== 'quota')
         park(db, connection, 'quota', now);
@@ -298,6 +304,24 @@ export function recoverSession(db: AiWriter, id: string, now: number) {
   save(db, connection, { nextCheckAtMs: now });
 }
 
+/** Hold a send that may have left until the owner has read its review. */
+function startReview(
+  db: AiWriter,
+  connection: Connection,
+  call: string,
+  now: number,
+) {
+  pause(db, connection, 'review-required', now, call);
+  db.update(aiSubscriptionCalls)
+    .set({ status: 'held' })
+    .where(
+      and(
+        eq(aiSubscriptionCalls.id, call),
+        sql`${aiSubscriptionCalls.handoff} IS NOT 'not-sent'`,
+      ),
+    )
+    .run();
+}
 /** End a review the owner has read, once the account checks out again. */
 export function endReview(db: AiWriter, id: string, call: string) {
   const connection = current(db, id);
@@ -309,12 +333,19 @@ export function endReview(db: AiWriter, id: string, call: string) {
   )
     throw new ConfigError('ai_edit_conflict');
   save(db, connection!, { pause: null });
+  releaseHeld(db);
+}
+/** Without a review nothing can end the wait, so what became of it is unknown. */
+export function releaseHeld(db: AiWriter) {
   db.update(aiSubscriptionCalls)
     .set({ status: 'settled', handoff: 'indeterminate' })
     .where(
       and(
-        eq(aiSubscriptionCalls.connectionId, id),
         eq(aiSubscriptionCalls.status, 'held'),
+        sql`NOT EXISTS (SELECT 1 FROM ${aiConnections}
+          WHERE ${aiConnections.id} = ${aiSubscriptionCalls.connectionId}
+            AND ${aiConnections.state} = 'active'
+            AND json_extract(${aiConnections.pause}, '$.reason') = 'review-required')`,
       ),
     )
     .run();

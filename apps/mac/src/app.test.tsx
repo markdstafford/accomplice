@@ -2795,21 +2795,21 @@ test.each([true, false])(
     await send(service, caught(1));
     expect(sourceReads(service)).toHaveLength(1);
     expect(count()?.textContent).toBe('3 total');
-    act(() => toolbarButton('Source warning').click());
+    act(() => toolbarButton('Problems').click());
     expect(host.textContent).toContain('Slack updates are behind');
     expect(host.textContent).not.toContain('Not safe copy for the shell');
     await tick(1);
     await press('Escape', button('Open Sources'));
     await tick(1);
-    expect(document.activeElement).toBe(toolbarButton('Source warning'));
+    expect(document.activeElement).toBe(toolbarButton('Problems'));
 
-    act(() => toolbarButton('Source warning').click());
+    act(() => toolbarButton('Problems').click());
     await click('Open Sources');
     await tick(1);
     const title = document.activeElement!;
     expect(title.textContent).toBe('Settings › Sources');
     expect(title.closest('.ac-ui-settings')).toBe(settingsPage());
-    expect(toolbarButton('Source warning')).toBeNull();
+    expect(toolbarButton('Problems')).toBeNull();
     expect(toolbarButton('More')).toBeNull();
     expect(button('Open Sources')).toBeUndefined();
     if (!keepWarning) source.health.live = { status: 'current', since: 1 };
@@ -2821,12 +2821,12 @@ test.each([true, false])(
     await tick(1);
     expect(sourceReads(service)).toHaveLength(before + 7);
     expect(document.activeElement).toBe(
-      toolbarButton(keepWarning ? 'Source warning' : 'More'),
+      toolbarButton(keepWarning ? 'Problems' : 'More'),
     );
   },
 );
 
-test('source read timeout, visibility, and an old credential response cannot drive Retry or restore an obsolete warning', async () => {
+test('source read timeout, visibility, and an old credential response cannot drive Retry or change the last warning', async () => {
   const service = new Fixture();
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
   try {
@@ -2859,25 +2859,28 @@ test('source read timeout, visibility, and an old credential response cannot dri
     await tick();
     expect(first.init.signal?.aborted).toBe(true);
     await send(service, caught(2));
-    expect(toolbarButton('Source warning')).not.toBeNull();
+    expect(toolbarButton('Problems')).not.toBeNull();
 
-    act(() => toolbarButton('Source warning').focus());
+    act(() => toolbarButton('Problems').focus());
     await tick(30_000);
     expect(sourceReads(service)).toHaveLength(3);
     await tick(5_000);
     expect(sourceReads(service)[2]?.init.signal?.aborted).toBe(true);
-    expect(toolbarButton('Source warning')).toBeNull();
-    expect(document.activeElement).toBe(toolbarButton('More'));
+    // One failed read proves nothing, and neither do replies that come late.
     await act(async () => {
-      late.resolve(json({ sources: [source] }));
-      slow.resolve(json({ sources: [source] }));
+      late.resolve(json({ sources: [] }));
+      slow.resolve(json({ sources: [] }));
     });
-    expect(toolbarButton('Source warning')).toBeNull();
+    expect(toolbarButton('Problems')).not.toBeNull();
     expect(button('Retry')).toBeUndefined();
     expect(count()?.textContent).toBe('3 total');
     expect(
       service.calls.filter(({ url }) => url.pathname === '/health'),
     ).toHaveLength(2);
+    // The next good one does.
+    await tick(25_000);
+    expect(toolbarButton('Problems')).toBeNull();
+    expect(document.activeElement).toBe(toolbarButton('More'));
   } finally {
     hidden.mockRestore();
   }
@@ -2890,7 +2893,7 @@ test('service down supersedes warning and never carries rows, preview or count',
   service.sources = () => json({ sources: [source] });
   await mount(service);
   await send(service, caught(1));
-  act(() => toolbarButton('Source warning').click());
+  act(() => toolbarButton('Problems').click());
   await tick(1);
   expect(document.activeElement).toBe(button('Open Sources'));
   service.readHealth = () => failure(403, 'forbidden');
@@ -2899,7 +2902,7 @@ test('service down supersedes warning and never carries rows, preview or count',
   expect(host.querySelector('[aria-label="Service down"]')).not.toBeNull();
   expect(button('Retry')).toBeDefined();
   expect(button('Open Sources')).toBeUndefined();
-  expect(toolbarButton('Source warning')).toBeNull();
+  expect(toolbarButton('Problems')).toBeNull();
   expect(preview()).toBeNull();
   expect(count()).toBeNull();
   expect(options()).toHaveLength(0);
@@ -2964,10 +2967,10 @@ test('a rate-only warning expires without another poll or moving unrelated focus
   service.sources = () => json({ sources: [source] });
   await mount(service);
   await send(service, caught(1));
-  expect(toolbarButton('Source warning')).not.toBeNull();
+  expect(toolbarButton('Problems')).not.toBeNull();
   act(() => list().focus());
   await tick(4500);
-  expect(toolbarButton('Source warning')).toBeNull();
+  expect(toolbarButton('Problems')).toBeNull();
   expect(sourceReads(service)).toHaveLength(1);
   expect(document.activeElement).toBe(list());
 });
@@ -3028,7 +3031,7 @@ test('Escape dismisses the source popover before the peek under it', async () =>
   resize(900);
   await mount(service);
   await send(service, caught(1));
-  const warning = toolbarButton('Source warning');
+  const warning = toolbarButton('Problems');
   act(() => warning.click());
   await tick(1);
   act(() =>
@@ -3040,9 +3043,10 @@ test('Escape dismisses the source popover before the peek under it', async () =>
     ),
   );
   expect(column()?.dataset.mode).toBe('peek');
-  await press('Escape', button('Open Sources'));
+  const panel = () => host.querySelector('.ac-ui-popover');
+  await press('Escape', panel()!.querySelector('button')!);
   await tick(1);
-  expect(button('Open Sources')).toBeUndefined();
+  expect(panel()).toBeNull();
   expect(document.activeElement).toBe(warning);
   expect(column()?.dataset.mode).toBe('peek');
   // The focus tooltip is only a hint; it does not block dismissing the peek.
@@ -4207,7 +4211,7 @@ test('Topics keeps explanations during Slack reconnect and handles Escape inside
   source.health.live = { status: 'behind', reason: 'Mac woke' };
   source.health.accessCheckPending = true;
   await tick(30_000);
-  expect(toolbarButton('Source warning')).toBeDefined();
+  expect(toolbarButton('Problems')).toBeDefined();
   expect(settingsPage().textContent).toContain(explanation);
   expect(settingsPage().textContent).toContain(mapping);
 
@@ -4361,7 +4365,7 @@ test('sources_sync_now_shows_coverage_separately', async () => {
       : json({ sources: [source] });
   await mount(service);
   await send(service, caught(1));
-  act(() => toolbarButton('Source warning').click());
+  act(() => toolbarButton('Problems').click());
   await click('Open Sources');
   await tick();
   expect(settingsPage().textContent).toContain('Last accepted event:');

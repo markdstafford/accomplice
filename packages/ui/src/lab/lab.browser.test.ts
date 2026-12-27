@@ -1861,9 +1861,7 @@ test.each(matrix)(
               await overlay.waitFor();
               await page.keyboard.press('Tab');
               await overlay.waitFor({ state: 'hidden' });
-              await expectFocus(buttonIn(preview, 'tooltip'));
-              await page.keyboard.press('Escape');
-              await closedTooltip(page);
+              await expectFocus(buttonIn(preview, 'hover-popover'));
             }
           }
         }

@@ -230,6 +230,9 @@
   min-inline-size: 0;
   min-block-size: 0;
 }
+.ac-ui-shell-content > .ac-ui-banner {
+  margin: 0 var(--spacing-ui-2) var(--spacing-ui-2);
+}
 .ac-ui-shell-loading {
   margin: 0;
   padding: var(--spacing-ui-2) var(--spacing-ui-4) 0;

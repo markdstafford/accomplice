@@ -416,8 +416,12 @@ by private workspace manifests. This is inferred package metadata, not a configu
   separately. `actions.ts` names the shipped local actions; `focus.ts` handles valid targets and
   captures focus before removing a surface. `content-state.tsx` maps safe status copy and owns the
   cancellable 200ms skeleton timer, mounted beside the session-keyed list so credentials do not
-  restart a continuous wait. `source-health.ts` owns the bounded session- and view-generation
-  scoped source read, warning classification and the `importing` answer, not connection recovery.
+  restart a continuous wait. `source-health.ts` owns the bounded session-scoped
+  source read, warning classification and the `importing` answer, not connection recovery. A failed read
+  keeps the last good answer. `problems.ts` puts it together with the connections' `health` (its own
+  30-second read, or Settings' newer one) into the toolbar's list, the banner, and the dismissed keys in
+  `localStorage`. A key names a provider, a held request or a source, and goes only when a good read
+  shows that it works again or is gone. Such a stop is one problem however its reason changes.
   `content-state.tsx` `emptyState` picks an empty view's message from `importing`, `ai/readiness.ts`
   (from `GET /v1/ai/readiness`, read only while To do is empty) and whether the view had items this session.
   Unknown stays blank; a failed read keeps the last answer, or the ordinary message if there was none.
@@ -503,8 +507,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   read `getConversationPreferences()`; it requires no Settings mount and excludes unsaved intents.
   `sources/sources.tsx` owns the session-scoped five-second refresh, coverage and setup forms.
   The shell suspends its own source read while Sources is open and takes only the warning
-  classification from that screen's accepted read before refreshing on exit. Changing the shell
-  observer epoch does not replace the screen's client lifetime or cancel its actions.
+  classification from that screen's accepted read before refreshing on exit. Changing the shell's
+  session does not replace the screen's client lifetime or cancel its actions.
   Password drafts stay in the masked inputs; only a retry key survives an uncertain result.
   The SDK does not retry token submissions automatically. The browser command accepts no URL
   from the WebView. See [test and real-workspace checks](slack-setup.md).

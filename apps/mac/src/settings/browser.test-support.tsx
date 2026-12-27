@@ -30,6 +30,7 @@ const {
 );
 Object.assign(window, {
   finishSignIn: ai.finishSignIn,
+  stopProvider: ai.stop,
   openNativeSettings,
   openNativeShortcuts,
   fixtureReads,

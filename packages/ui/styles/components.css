@@ -434,6 +434,17 @@
   max-block-size: var(--radix-popover-content-available-height);
   overflow: auto;
 }
+.ac-ui-popover-section {
+  display: grid;
+  justify-items: start;
+  gap: var(--spacing-ui-2);
+}
+.ac-ui-popover-section + .ac-ui-popover-section {
+  margin-block-start: var(--spacing-ui-4);
+}
+.ac-ui-popover-section > :is(h3, p) {
+  margin: 0;
+}
 .ac-ui-popover[data-width='view-settings'] {
   inline-size: min(360px, var(--radix-popover-content-available-width));
   max-inline-size: var(--radix-popover-content-available-width);

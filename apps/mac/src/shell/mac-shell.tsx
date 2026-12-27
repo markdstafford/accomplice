@@ -8,14 +8,16 @@ import {
 } from 'react';
 import {
   ActionFailure,
+  Banner,
   Button,
   Menu,
   clampWidth,
   Icon,
   IconButton,
   OverlayScope,
+  HoverPopover,
   PaneFrame,
-  Popover,
+  PopoverSection,
   PreviewPane,
   SearchPlaceholder,
   ShellContent,
@@ -31,6 +33,7 @@ import {
   viewIcons,
   useShellWidth,
   ViewSwitcher,
+  type HoverPopoverMode,
   type Notice,
   type RowMotionPlayback,
 } from '@accomplice/ui';
@@ -53,6 +56,7 @@ import {
   type ViewDirectory,
 } from '@accomplice/contract';
 import { useQuery } from '@tanstack/react-query';
+import type { ProblemPage, Problems } from './problems.js';
 import type { ImportState } from './source-health.js';
 import { aiReadiness } from '../ai/readiness.js';
 import type { Commands } from '../keyboard/dispatch.js';
@@ -63,6 +67,36 @@ import { ContentFallback, contentState } from './content-state.js';
 import { useViewsColumn } from './views-column.js';
 
 const geometry = shellGeometry;
+
+const pageLabel: Record<ProblemPage, string> = {
+  Sources: 'Open Sources',
+  AI: 'Open AI settings',
+};
+const mostListed = 3;
+function ProblemList({
+  problems,
+  openPage,
+}: {
+  problems: Problems['problems'];
+  openPage: (page: ProblemPage) => void;
+}) {
+  return (['Sources', 'AI'] as const).map((page) => {
+    const listed = problems.filter((problem) => problem.page === page);
+    return (
+      listed.length > 0 && (
+        <PopoverSection key={page} title={page}>
+          {listed.slice(0, mostListed).map(({ key, text }) => (
+            <p key={key}>{text}</p>
+          ))}
+          {listed.length > mostListed && (
+            <p>+{listed.length - mostListed} more</p>
+          )}
+          <Button onClick={() => openPage(page)}>{pageLabel[page]}</Button>
+        </PopoverSection>
+      )
+    );
+  });
+}
 
 export function MacShell({
   connection,
@@ -80,7 +114,7 @@ export function MacShell({
   reduced,
   previewShare,
   onPreviewShare,
-  warning,
+  problems: { problems, banner, dismiss },
   importing,
   settingsActive,
   heading,
@@ -89,7 +123,7 @@ export function MacShell({
   warningButton,
   warningPanel,
   openSettings,
-  openSources,
+  openPage,
   openBackground,
   openLoginItems,
   retry,
@@ -113,7 +147,7 @@ export function MacShell({
   reduced: boolean;
   previewShare: number;
   onPreviewShare: (share: number) => void;
-  warning: string | undefined;
+  problems: Problems;
   importing: ImportState | null | undefined;
   settingsActive: boolean;
   heading: RefObject<HTMLHeadingElement | null>;
@@ -122,7 +156,7 @@ export function MacShell({
   warningButton: RefObject<HTMLButtonElement | null>;
   warningPanel: RefObject<HTMLDivElement | null>;
   openSettings: () => void;
-  openSources: () => void;
+  openPage: (page: ProblemPage) => void;
   openBackground?: () => void;
   openLoginItems?: () => void;
   retry: () => void;
@@ -303,14 +337,16 @@ export function MacShell({
   const laterId = useRef(0);
   const serviceDown =
     state.kind === 'notice' || (state.kind === 'error' && state.serviceDown);
-  const showWarning = !triage && !settingsActive && !serviceDown && !!warning;
+  const showWarning = !settingsActive && !serviceDown && problems.length > 0;
+  const showBanner = showWarning && !!banner;
   const notice: Notice | undefined = later && {
     id: `later-${later.id}`,
     message: later.message,
     duration: 5000,
     onDismiss: () => setLater(undefined),
   };
-  const [warningOpen, setWarningOpen] = useState(false);
+  const [warningMode, setWarningMode] = useState<HoverPopoverMode>('closed');
+  const warningOpen = warningMode === 'pinned';
   const shellAvailable = !settingsActive && !(showWarning && warningOpen);
   useLayoutEffect(() => {
     if (!shellAvailable) setLater(undefined);
@@ -331,6 +367,7 @@ export function MacShell({
   const previewHandleHadFocus = useRef(false);
   const attachWarning = useRemovalFocus(warningHadFocus, warningButton);
   const attachWarningPanel = useRemovalFocus(warningHadFocus, warningPanel);
+  const attachBanner = useRemovalFocus<HTMLDivElement>(warningHadFocus);
   const attachHandle = useRemovalFocus<HTMLDivElement>(previewHandleHadFocus);
   const focusedRetry = useRef<HTMLButtonElement | null>(null);
 
@@ -536,17 +573,25 @@ export function MacShell({
   useLayoutEffect(() => {
     const returnFocus = warningHadFocus.current;
     warningHadFocus.current = false;
-    if (showWarning) return;
-    setWarningOpen(false);
+    if (!showWarning) setWarningMode('closed');
     if (
       returnFocus &&
       !settingsActive &&
       !activeModal() &&
       document.activeElement === document.body &&
+      !focusAvailable(warningButton.current) &&
       !focusAvailable(settingsButton.current)
     )
       focusAvailable(heading.current);
-  }, [showWarning, warningOpen, settingsActive, heading, settingsButton]);
+  }, [
+    showWarning,
+    showBanner,
+    warningOpen,
+    settingsActive,
+    heading,
+    settingsButton,
+    warningButton,
+  ]);
 
   useLayoutEffect(() => {
     if (showHandle) return;
@@ -658,11 +703,10 @@ export function MacShell({
               )}
               {showWarning && (
                 <ShellIndicator tone="warn">
-                  <Popover
-                    title="Slack source warning"
-                    description={warning}
-                    open={warningOpen}
-                    onOpenChange={setWarningOpen}
+                  <HoverPopover
+                    title="Needs attention"
+                    mode={warningMode}
+                    onModeChange={setWarningMode}
                     contentRef={attachWarningPanel}
                     onCloseAutoFocus={(event) => {
                       if (!warningButton.current?.isConnected || activeModal())
@@ -670,16 +714,14 @@ export function MacShell({
                     }}
                     trigger={
                       <IconButton
-                        {...shellActions.warning}
+                        {...shellActions.problems}
                         ref={attachWarning}
                         variant="ghost"
                       />
                     }
                   >
-                    <Button onClick={openSources}>
-                      {shellActions.sources.label}
-                    </Button>
-                  </Popover>
+                    <ProblemList problems={problems} openPage={openPage} />
+                  </HoverPopover>
                 </ShellIndicator>
               )}
               {(preset || triage) && !(triage && triageDone) && (
@@ -775,6 +817,26 @@ export function MacShell({
         />
         {!triage && views.column}
         <ShellContent>
+          {showBanner && (
+            <Banner
+              ref={attachBanner}
+              tone="warn"
+              action={
+                <Button
+                  onClick={() =>
+                    banner.page
+                      ? openPage(banner.page)
+                      : setWarningMode('pinned')
+                  }
+                >
+                  {banner.page ? pageLabel[banner.page] : 'See problems'}
+                </Button>
+              }
+              onDismiss={() => dismiss(banner.keys)}
+            >
+              {banner.text}
+            </Banner>
+          )}
           {triage && connection.session && (
             <TriageMode
               entry={triage}

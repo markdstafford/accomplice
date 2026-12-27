@@ -76,7 +76,10 @@ export {
   Dialog,
   OverlayScope,
   restoreFocusWithoutTooltip,
+  HoverPopover,
   Popover,
+  PopoverSection,
+  type HoverPopoverMode,
   Tooltip,
 } from './components/overlays.tsx';
 export type { OverlayProps } from './components/overlays.tsx';

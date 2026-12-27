@@ -41,6 +41,39 @@ export const sampleSlackReconciliation = {
   recovered: { count: 2, since: 1 },
 } satisfies NonNullable<Source['health']['reconciliation']>;
 
+const sampleSlack = (): Source => ({
+  id: 'example-slack',
+  kind: 'slack',
+  displayName: 'Example workspace',
+  status: 'connected',
+  workspaceId: 'TEXAMPLE',
+  workspaceName: 'Example workspace',
+  workspaceDomain: 'example',
+  slackUserId: 'UPRIYA',
+  slackUserDisplayName: 'Priya Example',
+  appId: 'AEXAMPLE',
+  grantedScopes: [],
+  createdAt: 1,
+  lastValidatedAt: 1,
+  canReplaceCredentials: false,
+  canForgetSetup: false,
+  health: {
+    accessIssue: null,
+    validationNotice: null,
+    rateLimitDelay: null,
+    updatedAt: 1,
+    reconciliation: sampleSlackReconciliation,
+    live: { status: 'current', since: 1 },
+    history: {
+      status: 'loading',
+      completed: 1,
+      unit: 'channels',
+      total: 4,
+      oldestCoveredAt: null,
+    },
+  },
+});
+
 export function createSettingsFixture(
   query = new URLSearchParams(),
   waitForSave: (key: string) => Promise<boolean> = async () => true,
@@ -48,7 +81,10 @@ export function createSettingsFixture(
   const onboarding = fakeFirstRun(!query.has('firstRun'));
   const checklist = fakeChecklist();
   const firstRun = query.has('firstRun');
-  let fixtureSlack: Source | undefined;
+  let fixtureSlack: Source | undefined =
+    query.get('ai') === 'mixed-stop'
+      ? { ...sampleSlack(), status: 'disconnected' }
+      : undefined;
   let syncRequests = 0;
   const profile = emptyProfile();
   const person = {
@@ -216,38 +252,7 @@ export function createSettingsFixture(
         ],
       });
     if (path === '/v1/sources/slack/tokens' && firstRun) {
-      fixtureSlack = {
-        id: 'example-slack',
-        kind: 'slack',
-        displayName: 'Example workspace',
-        status: 'connected',
-        workspaceId: 'TEXAMPLE',
-        workspaceName: 'Example workspace',
-        workspaceDomain: 'example',
-        slackUserId: 'UPRIYA',
-        slackUserDisplayName: 'Priya Example',
-        appId: 'AEXAMPLE',
-        grantedScopes: [],
-        createdAt: 1,
-        lastValidatedAt: 1,
-        canReplaceCredentials: false,
-        canForgetSetup: false,
-        health: {
-          accessIssue: null,
-          validationNotice: null,
-          rateLimitDelay: null,
-          updatedAt: 1,
-          reconciliation: sampleSlackReconciliation,
-          live: { status: 'current', since: 1 },
-          history: {
-            status: 'loading',
-            completed: 1,
-            unit: 'channels',
-            total: 4,
-            oldestCoveredAt: null,
-          },
-        },
-      };
+      fixtureSlack = sampleSlack();
       return json({ outcome: 'connected', source: fixtureSlack });
     }
     const aiReply = await ai.fetch(url, init);

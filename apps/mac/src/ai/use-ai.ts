@@ -7,6 +7,7 @@ import {
 } from '@accomplice/sdk';
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { retryContentRead } from '../connection/async.js';
+import { connectionHealthKey } from '../shell/problems.js';
 import type { Session } from '../live/use-live-view.js';
 import type { Connection } from './labels.js';
 import type { Catalog } from './providers.js';
@@ -74,8 +75,16 @@ export function useAi({
     {
       queryKey: ['ai', session?.id, 'page'],
       enabled,
-      queryFn: ({ signal }) =>
-        retryContentRead(signal, (signal) => readSettings(client!, signal), 2),
+      queryFn: async ({ signal }) => {
+        const data = await retryContentRead(
+          signal,
+          (signal) => readSettings(client!, signal),
+          2,
+        );
+        // The toolbar and the banner know at once what changed here.
+        cache.setQueryData(connectionHealthKey(session?.id), data.connections);
+        return data;
+      },
       refetchInterval: ({ state }) =>
         state.data?.connections.some(outstanding) ? 1000 : 5000,
       refetchOnWindowFocus: 'always',

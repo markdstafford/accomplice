@@ -18,7 +18,10 @@ import {
   Menu,
   NavItem,
   Panel,
+  HoverPopover,
   Popover,
+  PopoverSection,
+  type HoverPopoverMode,
   RadioGroup,
   Row,
   SectionLabel,
@@ -446,6 +449,12 @@ function OverlayDemos() {
           <p>Fictional project.</p>
         </Popover>
       </Specimen>
+      <Specimen
+        id="hover-popover"
+        label="Hover popover · point to look, click to keep it"
+      >
+        <HoverPopoverExample />
+      </Specimen>
       <Specimen id="tooltip" label="Tooltip · hover or use Tab">
         <Tooltip
           trigger={<Button>Tooltip example</Button>}
@@ -508,6 +517,15 @@ function Displays() {
       </Specimen>
       <Specimen id="banner-danger" label="Danger banner">
         <Banner tone="danger">Could not load sample results.</Banner>
+      </Specimen>
+      <Specimen id="banner-dismiss" label="Banner that can be dismissed">
+        <Banner
+          tone="warn"
+          action={<Button>Open sample</Button>}
+          onDismiss={() => {}}
+        >
+          Samples have stopped arriving.
+        </Banner>
       </Specimen>
     </>
   );
@@ -839,5 +857,25 @@ export function ComponentGallery({
         </Specimen>
       ))}
     </div>
+  );
+}
+
+function HoverPopoverExample() {
+  const [mode, setMode] = useState<HoverPopoverMode>('closed');
+  return (
+    <HoverPopover
+      mode={mode}
+      onModeChange={setMode}
+      trigger={<Button>Point at this example</Button>}
+      title="Sample problems"
+    >
+      <PopoverSection title="Garden">
+        <p>The hose is leaking.</p>
+        <Button>Open garden</Button>
+      </PopoverSection>
+      <PopoverSection title="Shed">
+        <p>The door is stuck.</p>
+      </PopoverSection>
+    </HoverPopover>
   );
 }

@@ -121,6 +121,8 @@ export type Repair =
 export type Stop = {
   status: string;
   text: string;
+  /** All that the banner outside Settings says about it. */
+  headline: string;
   repair: Repair;
 };
 
@@ -152,6 +154,7 @@ export function providerStop(
       : {
           status: 'Key missing',
           text: 'Add an API key for this provider.',
+          headline: 'Add an API key for this provider.',
           repair: 'replace-key',
         };
   if (!reason) return undefined;
@@ -160,21 +163,28 @@ export function providerStop(
   const attention = (status: string, why: string, repair: Repair): Stop => ({
     status,
     text: `${who} needs attention. ${why}`,
+    headline: `${who} needs attention.`,
+    repair,
+  });
+  const says = (status: string, text: string, repair: Repair): Stop => ({
+    status,
+    text,
+    headline: text,
     repair,
   });
   switch (reason) {
     case 'sign-in-required':
-      return {
-        status: 'Signed out',
-        text: `${short} signed ${login ? 'out ' + login : 'you out'}.`,
-        repair: 'sign-in',
-      };
+      return says(
+        'Signed out',
+        `${short} signed ${login ? 'out ' + login : 'you out'}.`,
+        'sign-in',
+      );
     case 'account-changed':
-      return {
-        status: 'Needs you to sign in again',
-        text: `${who} needs you to sign in again.`,
-        repair: 'sign-in',
-      };
+      return says(
+        'Needs you to sign in again',
+        `${who} needs you to sign in again.`,
+        'sign-in',
+      );
     case 'account-unverified':
       return attention(
         'Account not verified',
@@ -218,41 +228,41 @@ export function providerStop(
         review?.ready ? 'review' : 'check',
       );
     case 'allowance-reached':
-      return {
-        status: 'Usage limit reached',
-        text: `${who} reached its usage or spending limit. ${wait(nextCheckAtMs, now)}`,
-        repair: 'retry',
-      };
+      return says(
+        'Usage limit reached',
+        `${who} reached its usage or spending limit. ${wait(nextCheckAtMs, now)}`,
+        'retry',
+      );
     case 'rate-limited':
-      return {
-        status: 'Limiting requests',
-        text: `${who} is limiting requests. ${wait(nextCheckAtMs, now)}`,
-        repair: 'retry',
-      };
+      return says(
+        'Limiting requests',
+        `${who} is limiting requests. ${wait(nextCheckAtMs, now)}`,
+        'retry',
+      );
     case 'not-responding':
-      return {
-        status: 'Not answering',
-        text: `${who} isn't answering. Accomplice will keep trying.`,
-        repair: 'retry',
-      };
+      return says(
+        'Not answering',
+        `${who} isn't answering. Accomplice will keep trying.`,
+        'retry',
+      );
     case 'server-error':
-      return {
-        status: 'Reported an error',
-        text: `${who} reported an error. Accomplice will keep trying.`,
-        repair: 'retry',
-      };
+      return says(
+        'Reported an error',
+        `${who} reported an error. Accomplice will keep trying.`,
+        'retry',
+      );
     case 'provider-rejected':
-      return {
-        status: 'Rejected requests',
-        text: `${who} rejected requests. Accomplice will check again automatically.`,
-        repair: 'retry',
-      };
+      return says(
+        'Rejected requests',
+        `${who} rejected requests. Accomplice will check again automatically.`,
+        'retry',
+      );
     case 'storage-unavailable':
-      return {
-        status: "Can't save answers",
-        text: `Accomplice can't save answers from ${who} right now. Checks will resume when it can.`,
-        repair: undefined,
-      };
+      return says(
+        "Can't save answers",
+        `Accomplice can't save answers from ${who} right now. Checks will resume when it can.`,
+        undefined,
+      );
   }
 }
 

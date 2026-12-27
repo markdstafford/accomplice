@@ -1,6 +1,6 @@
-import { CircleAlert, CircleCheck, Info } from 'lucide-react';
-import type { ComponentPropsWithRef, ReactNode } from 'react';
-import { Button } from './buttons.tsx';
+import { CircleAlert, CircleCheck, Info, X } from 'lucide-react';
+import type { ComponentPropsWithRef, ReactNode, Ref } from 'react';
+import { Button, IconButton } from './buttons.tsx';
 import { Icon } from './keys.tsx';
 
 export function SectionLabel({
@@ -73,17 +73,29 @@ export function Banner({
   children,
   tone,
   action,
+  onDismiss,
+  ref,
 }: {
   children: ReactNode;
   tone: 'warn' | 'danger';
   /** Sits at the end of the banner, level with its text. */
   action?: ReactNode;
+  onDismiss?: () => void;
+  ref?: Ref<HTMLDivElement>;
 }) {
   return (
-    <div className="ac-ui-banner" data-tone={tone}>
+    <div ref={ref} className="ac-ui-banner" data-tone={tone}>
       <Icon icon={CircleAlert} />
       <span className="ac-ui-banner-text">{children}</span>
       {action}
+      {onDismiss && (
+        <IconButton
+          label="Dismiss warning"
+          icon={X}
+          variant="ghost"
+          onClick={onDismiss}
+        />
+      )}
     </div>
   );
 }

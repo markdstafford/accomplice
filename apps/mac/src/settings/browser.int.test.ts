@@ -1755,6 +1755,134 @@ test.each([
   },
 );
 
+const problems = (page: Page) => button(page, 'Problems');
+// Only a pointer that moves is pointing at something.
+const point = async (page: Page) => {
+  await problems(page).hover({ position: { x: 5, y: 5 } });
+  await problems(page).hover();
+};
+const banner = (page: Page) =>
+  page.locator('.ac-ui-shell-content > .ac-ui-banner');
+const stopProvider = async (page: Page, reason: string | null) => {
+  await page.evaluate(
+    (next) =>
+      (
+        window as unknown as {
+          stopProvider(label: string, reason: string | null): void;
+        }
+      ).stopProvider('Claude', next),
+    reason,
+  );
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event('visibilitychange')),
+  );
+};
+
+test('provider trouble shows in the toolbar and in a banner that stays dismissed until it recurs', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 860 },
+    reducedMotion: 'reduce',
+  });
+  page.setDefaultTimeout(5_000);
+  const panel = page.getByRole('dialog', { name: 'Needs attention' });
+  const list = page.getByRole('listbox', { name: 'Conversations' });
+  try {
+    await open(page, 'dark', 'compact', 'inter', { ai: 'mixed-stop' });
+    await page.addScriptTag({ path: axe });
+    await banner(page)
+      .getByText('Slack and 2 AI providers have stopped.')
+      .waitFor();
+    await audit(page);
+
+    // Pointing opens the list without taking the keyboard from the view.
+    await focused(list);
+    const selected = await list.getAttribute('aria-activedescendant');
+    await point(page);
+    await panel.waitFor();
+    await focused(list);
+    await page.keyboard.press('j');
+    await expect
+      .poll(() => list.getAttribute('aria-activedescendant'))
+      .not.toBe(selected);
+    await panel.getByText('Slack is disconnected.').hover();
+    await page.mouse.move(400, 600);
+    await panel.waitFor({ state: 'detached' });
+    await focused(list);
+
+    // A click keeps it open and moves into it. Escape gives the icon focus.
+    await point(page);
+    await panel.waitFor();
+    await problems(page).click();
+    await focused(panel.getByRole('button', { name: 'Open Sources' }));
+    await page.mouse.move(400, 600);
+    await audit(page, panel);
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'detached' });
+    await focused(problems(page));
+
+    // Both pages need the owner, so the banner opens the same list.
+    await keyboardClick(button(page, 'See problems'));
+    await focused(panel.getByRole('button', { name: 'Open Sources' }));
+    await panel.getByRole('button', { name: 'Open AI settings' }).click();
+    await focused(page.getByRole('heading', { name: 'Settings › AI' }));
+    await keyboardClick(button(page, 'Back to app'));
+
+    await button(page, 'Triage').click();
+    await page.getByRole('heading', { name: 'Triage' }).waitFor();
+    await banner(page).waitFor();
+    await button(page, 'See problems').click();
+    await panel.getByRole('button', { name: 'Open AI settings' }).click();
+    await focused(page.getByRole('heading', { name: 'Settings › AI' }));
+    await keyboardClick(button(page, 'Back to app'));
+    await page.getByRole('heading', { name: 'Triage' }).waitFor();
+    await focused(problems(page));
+    await button(page, 'Exit triage').click();
+
+    await keyboardClick(button(page, 'Dismiss warning'));
+    await banner(page).waitFor({ state: 'detached' });
+    await focused(problems(page));
+    await page.reload();
+    await problems(page).waitFor();
+    expect(await banner(page).count()).toBe(0);
+
+    // It works again, and then stops again.
+    await stopProvider(page, null);
+    await problems(page).click();
+    await expect.poll(() => panel.innerText()).not.toContain('Claude');
+    await page.keyboard.press('Escape');
+    await stopProvider(page, 'sign-in-required');
+    await banner(page)
+      .getByText('Claude signed you out. Some things may be missing')
+      .waitFor();
+    await banner(page)
+      .getByRole('button', { name: 'Open AI settings' })
+      .waitFor();
+  } finally {
+    await page.close();
+  }
+});
+
+test.each([
+  ['retrying', 'OpenRouter isn'],
+  ['off-with-stop', 'OpenRouter isn'],
+  ['unused-provider-stop', 'OpenRouter isn'],
+])('%s shows the icon without a banner', async (ai, text) => {
+  const page = await browser.newPage({
+    viewport: { width: 390, height: 860 },
+    reducedMotion: 'reduce',
+  });
+  page.setDefaultTimeout(5_000);
+  try {
+    await open(page, 'light', 'compact', 'inter', { ai });
+    await problems(page).click();
+    const panel = page.getByRole('dialog', { name: 'Needs attention' });
+    await panel.getByText(text).waitFor();
+    expect(await banner(page).count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+});
+
 test('discovers shortcuts from the list, edits without an optimistic change, and manages conflicts and reset', async () => {
   const page = await browser.newPage({
     viewport: { width: 660, height: 850 },

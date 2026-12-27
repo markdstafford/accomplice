@@ -281,18 +281,18 @@ Each story ends in a reviewable state. Keep the existing first-run screen until 
       - [x] Similar text always shows the approved read-only status or progress, including verification, retry, failure, unavailable and preparation. A verified file alone isn't Ready, and no old space/profile wording reaches the row or its accessible names.
       - [x] The seven sections follow the specified order. Usage opens and closes in place, starts closed, and requests nothing while closed. Settings browser and prototype comparisons cover the result.
     - **Dependencies**: Task: Build the reusable provider list.
-- [ ] **Story: Show provider trouble outside Settings**
-  - [ ] **Task: Extend shared warning components**
+- [x] **Story: Show provider trouble outside Settings**
+  - [x] **Task: Extend shared warning components**
     - **Description**: Add optional banner dismissal and non-autofocusing popover opening with lab specimens and design-system documentation.
     - **Acceptance criteria**:
-      - [ ] Existing callers keep their defaults. New variants have accessible names, visible focus, and working themed portal placement at minimum width.
+      - [x] Existing callers keep their defaults. New variants have accessible names, visible focus, and working themed portal placement at minimum width.
     - **Dependencies**: Task: Replace the AI tab strip and verify Settings.
-  - [ ] **Task: Wire the toolbar and conversation banner**
+  - [x] **Task: Wire the toolbar and conversation banner**
     - **Description**: Combine health reads, mount warnings above the content split, and persist opaque dismissal keys in Mac WebView storage.
     - **Acceptance criteria**:
-      - [ ] Single, multiple and mixed stops have the right actions and counts. A retry, Off, or unused provider doesn't produce an AI banner; its icon entry stays available, and source warnings are unaffected.
-      - [ ] The same unresolved incident stays dismissed through navigation, qualification changes, failed reads and relaunch. A confirmed recurrence or different subject/review appears independently.
-      - [ ] Browser tests cover list, narrow preview, triage, hover without focus theft, pinning, dismissal and Settings entry.
+      - [x] Single, multiple and mixed stops have the right actions and counts. A retry, Off, or unused provider doesn't produce an AI banner; its icon entry stays available, and source warnings are unaffected.
+      - [x] The same unresolved incident stays dismissed through navigation, qualification changes, failed reads and relaunch. A confirmed recurrence or different subject/review appears independently.
+      - [x] Browser tests cover list, narrow preview, triage, hover without focus theft, pinning, dismissal and Settings entry.
     - **Dependencies**: Task: Extend shared warning components.
 - [ ] **Story: Shorten the first-run AI step**
   - [ ] **Task: Reuse setup controls and distinguish To do states**

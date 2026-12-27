@@ -37,6 +37,7 @@ export const aiScenarios = [
   'storage-paused',
   'provider-rejected',
   'multiple-stops',
+  'mixed-stop',
   'unused-provider-stop',
   'off-with-stop',
   'embedding-download',
@@ -349,11 +350,16 @@ export function createAiFixture(
       );
       chooseArea(['topics'], choose('Topics', openrouter, 'kimi-k3.1'));
     }
-    if (scenario === 'multiple-stops') {
+    if (scenario === 'mixed-stop') first.reason = 'sign-in-required';
+    if (['multiple-stops', 'mixed-stop'].includes(scenario)) {
       openai.reason = 'key-rejected';
       waiting.checks.set(openai.id, 340);
     }
-    if (['multiple-stops', 'retrying', 'off-with-stop'].includes(scenario)) {
+    if (
+      ['multiple-stops', 'mixed-stop', 'retrying', 'off-with-stop'].includes(
+        scenario,
+      )
+    ) {
       openrouter.reason = 'not-responding';
       waiting.checks.set(openrouter.id, 93);
     }
@@ -813,6 +819,10 @@ export function createAiFixture(
         ({ signIn }) => signIn?.state === 'waiting',
       )!;
       signedIn(connection, account);
+    },
+    /** Stop a provider, or let it work again. */
+    stop(label: string, reason: Connection['reason']) {
+      connections.find((item) => item.label === label)!.reason = reason;
     },
     configure,
     connections,

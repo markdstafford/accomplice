@@ -7,6 +7,7 @@ import {
   type InvalidOutputReason,
   type OutputDiagnostics,
   finishCall,
+  omit,
   provenance,
   reconcileMissing,
   rejectModel,
@@ -16,7 +17,6 @@ import {
   connectionForEndpoint,
   type Charge,
   type ReadinessKey,
-  type Revision,
   type Task,
   type Tokens,
   type Reason,
@@ -300,7 +300,7 @@ export class AiDispatchWriter {
         });
         return result.status === 'withdrawn' ? { status: 'recheck' } : result;
       } catch (error) {
-        const { inference: _, ...identity } = request;
+        const identity = omit(request, 'inference');
         if (!request.probe && request.basis) {
           return this.#parkFailedSettlement(
             identity,

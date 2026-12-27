@@ -27,7 +27,7 @@ import {
   validateClaudeRejection,
   type AppendClaudeRejection,
 } from './claude-diagnostics.js';
-import { CLAUDE_TEAM_ANSWER_TIMEOUT_MS } from './claude-deadline.js';
+import { CLAUDE_ANSWER_TIMEOUT_MS } from './claude-deadline.js';
 import { openPrivateLog } from './settings.js';
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -533,7 +533,7 @@ test('an injected reply arriving after the answer cutoff cannot emit a diagnosti
     });
     const result = f.call({}, { append });
     await entered.promise;
-    await vi.advanceTimersByTimeAsync(CLAUDE_TEAM_ANSWER_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(CLAUDE_ANSWER_TIMEOUT_MS);
     reply.resolve(rejection);
     expect(await result).toMatchObject({ status: 'failure', review: true });
     await vi.runAllTimersAsync();

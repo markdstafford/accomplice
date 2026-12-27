@@ -12,6 +12,7 @@ import {
   type Connection,
 } from './connections.js';
 import { aiConnections, aiSubscriptionCalls } from './schema/connections.js';
+import { omit } from './omit.js';
 
 /** Why a signed-in connection stays stopped until its owner acts. */
 export type PauseReason =
@@ -277,8 +278,7 @@ export function settleSession(
           trialCall: null,
         });
       else if (availability?.stage === 'ready' && availability.suspect) {
-        const { suspect: _, ...rest } = availability;
-        save(db, connection, { availability: rest });
+        save(db, connection, { availability: omit(availability, 'suspect') });
       }
       break;
     case 'unanswered': {

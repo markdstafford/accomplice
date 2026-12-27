@@ -28,12 +28,7 @@ import {
   aiTargetChecks,
 } from './schema.js';
 import { aiCheckRoutes } from './schema/connections.js';
-import {
-  checkSteps,
-  recipesFor,
-  type LanguageTask,
-  type Recipe,
-} from './tasks.js';
+import { checkSteps, type Recipe } from './tasks.js';
 
 /** The wait key for work a step cannot start yet. */
 export const blockedCheck = (recipe: Recipe) => 'needs-setup:check:' + recipe;
@@ -110,8 +105,6 @@ export const checkConfigured = (db: AiReader, recipe: Recipe) => {
   const { selected, status, reason } = resolveCheck(db, recipe);
   return !!selected && (status !== 'needs-setup' || reason === 'unchecked');
 };
-export const taskConfigured = (db: AiReader, task: LanguageTask) =>
-  recipesFor(task).some((recipe) => checkConfigured(db, recipe));
 
 function currentRevision(db: AiReader, profileId: string) {
   const row = db

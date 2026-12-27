@@ -744,7 +744,7 @@ export async function restoreBrowseRoutingBackup(
       check,
       async (copy) => {
         // Compare at the original's actual migration, not the bundled latest.
-        // This includes lifecycle gates and Team evidence written since
+        // This includes lifecycle gates and account evidence written since
         // preparation, while still allowing restore of a verified 0036 store.
         if (schema.index >= evidenceGateSchema) {
           const comparison = new ApplicationDatabase(copy, Date.now, {

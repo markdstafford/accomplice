@@ -25,7 +25,6 @@ import {
   type OnboardingStep,
 } from '@accomplice/contract';
 import { ApplicationDatabase } from '@accomplice/store';
-import { sql } from 'drizzle-orm';
 import { tasks, defaultLocal, identityKey, recipes } from '@accomplice/ai';
 
 const providerKey = 'accomplice-test-key-68ba2ed9';
@@ -1824,7 +1823,7 @@ test.each([
   async (mode, reason, attempts, condition) => {
     seedSource();
     const server = await launch(undefined, false, false, undefined, true);
-    const { connection } = await summaryAccount(server);
+    await summaryAccount(server);
     await server.state({ mode });
     const { address } = await postMessage(server);
     await turn(server, true);

@@ -70,12 +70,15 @@ export function aiService({
   /** What each sign-in shows, by connection. */
   const accounts = new Map<string, SessionObservation>();
   const looks: string[] = [];
-  const answers = {
-    claude: (
-      _to: string,
-      _check: string,
-    ): ClaudeCompletion | Promise<ClaudeCompletion> => complete,
-    api: (_check: string): Response | Promise<Response> =>
+  const answers: {
+    claude(
+      to: string,
+      check: string,
+    ): ClaudeCompletion | Promise<ClaudeCompletion>;
+    api(check: string): Response | Promise<Response>;
+  } = {
+    claude: () => complete,
+    api: () =>
       Response.json({
         choices: [
           { finish_reason: 'stop', message: { content: '{"ok":true}' } },
@@ -129,7 +132,6 @@ export function aiService({
     [claudeKind]: claudeAdapter(runtime),
   });
   const permits = new SendPermits();
-  let http!: AiHttp;
   const dispatch = new AiDispatchWriter(
     db,
     jobs,
@@ -146,7 +148,7 @@ export function aiService({
     undefined,
     dispatch.runtime,
   );
-  http = new AiHttp(
+  const http: AiHttp = new AiHttp(
     {
       aiRead: async (read) => writer.read(read),
       aiPrepare: async (request) => writer.prepare(request),

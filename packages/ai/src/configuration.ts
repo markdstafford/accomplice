@@ -24,7 +24,6 @@ import {
   connectionLimit,
   connectionsInUse,
   createConnection,
-  credentialOf,
   disconnect,
   languageSettingsRow,
   loginOf,
@@ -42,6 +41,7 @@ import {
   type SessionObservation,
 } from './sessions.js';
 import { validateSettings } from './models.js';
+import { omit } from './omit.js';
 import {
   localReadiness,
   localValidators,
@@ -139,15 +139,14 @@ export type CheckResult = {
 
 /** Health changes on its own and must not get in the way of an owner's edit. */
 function editable(connection: Connection) {
-  const {
-    generation: _generation,
-    pause: _pause,
-    availability: _availability,
-    nextCheckAtMs: _nextCheckAtMs,
-    trialCall: _trialCall,
-    ...rest
-  } = connection;
-  return rest;
+  return omit(
+    connection,
+    'generation',
+    'pause',
+    'availability',
+    'nextCheckAtMs',
+    'trialCall',
+  );
 }
 /** Everything an edit can depend on. An edit commits only if it is unchanged. */
 export function snapshot(db: AiReader) {
@@ -431,9 +430,7 @@ export function readConfiguration(
 ): unknown {
   const health = (connection: Connection | undefined) => {
     const found = connection && connectionHealth(db, connection, storageSince);
-    if (!found) return null;
-    const { reason: _, ...runtime } = found;
-    return runtime;
+    return found ? omit(found, 'reason') : null;
   };
   const recoveryNotice = (connection: Connection | undefined) =>
     connection && !health(connection) && recovering?.(connection.id)

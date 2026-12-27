@@ -1,4 +1,4 @@
-import type { SessionObservation } from '@accomplice/ai';
+import { omit, type SessionObservation } from '@accomplice/ai';
 import {
   tooLarge,
   type Adapters,
@@ -37,7 +37,7 @@ export function broker(
   permits: SendPermits,
 ): CallPort {
   return async (request, signal) => {
-    const { inference: _, ...identity } = request;
+    const identity = omit(request, 'inference');
     const inspected = await database.aiInspect(identity);
     if (inspected.status === 'dispatch')
       throw new Error('Unexpected inspection');

@@ -58,7 +58,6 @@ export type BindingEvidence =
   ApiEvidence | AccountEvidence | HistoricalEvidence;
 export type Connection = typeof aiConnections.$inferSelect;
 export type Binding = typeof aiSubscriptionBindings.$inferSelect;
-export type ConnectionModel = typeof aiConnectionModels.$inferSelect;
 
 /** Entries a provider reported, or names the owner typed. */
 export type ListedModel = {

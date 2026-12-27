@@ -2,6 +2,7 @@ import {
   applyEdit,
   connectionForEndpoint,
   languageSettingsRow,
+  observeSession,
   planEdit,
   type AiFetch,
   type Edit,
@@ -56,6 +57,18 @@ export function aiSetup(
     });
   const connection = (endpoint: string) =>
     db.read((reader) => connectionForEndpoint(reader, endpoint))!;
+  const profile = (id: string, connectionId: string, model: string) =>
+    edit({
+      kind: 'profile',
+      id,
+      value: {
+        name: 'Scripted',
+        kind: 'language',
+        model,
+        target: { kind: 'remote', connectionId },
+        settings: {},
+      },
+    });
   return {
     edit,
     connection,
@@ -69,18 +82,9 @@ export function aiSetup(
       value: Partial<EndpointInput> = {},
     ) {
       edit({ kind: 'endpoint', id, value: { ...address, ...value } });
-      edit({
-        kind: 'profile',
-        id,
-        value: {
-          name: 'Scripted',
-          kind: 'language',
-          model,
-          target: { kind: 'remote', connectionId: connection(id).id },
-          settings: {},
-        },
-      });
+      profile(id, connection(id).id, model);
     },
+    profile,
     configure: (
       value: {
         main?: string | null;
@@ -102,6 +106,30 @@ export function chooseModel(db: ApplicationDatabase, id = 'scripted') {
   ai.connect(id);
   ai.configure({ main: id, enabled: true });
   return ai;
+}
+
+/** The same, on a made-up Claude account that has just been looked at. */
+export function chooseClaude(db: ApplicationDatabase, id = 'claude') {
+  const ai = aiSetup(db);
+  const model = 'claude-haiku-5-5';
+  ai.edit({
+    kind: 'subscription',
+    id,
+    provider: 'claude-subscription',
+    label: 'Claude',
+  });
+  const account = { identity: 'made-up-seat', label: 'Made up' };
+  db.transaction((tx) =>
+    observeSession(
+      tx.db,
+      id,
+      { kind: 'matching', value: { ...account, models: [model] } },
+      1,
+    ),
+  );
+  ai.profile(id, id, model);
+  ai.configure({ main: id, enabled: true });
+  return { ...account, models: [model] };
 }
 
 /** Connect a provider through the API, with a profile for each named model. */

@@ -6,65 +6,62 @@ test('outcome walkthrough: finished rollout, interleaved confirmation, hiring, a
   const hold = Promise.withResolvers<void>();
   const fresh = Promise.withResolvers<void>();
   let proposals = 0;
-  const w = await outcomeWalkthrough(
-    async (turn) => {
-      if (turn.kind === 'pair') {
-        if (
-          [...turn.left, ...turn.right].some(
-            ({ text }) => text === 'Held pre-cut proposal',
-          )
+  const w = await outcomeWalkthrough(async (turn) => {
+    if (turn.kind === 'pair') {
+      if (
+        [...turn.left, ...turn.right].some(
+          ({ text }) => text === 'Held pre-cut proposal',
         )
-          await (++proposals === 1 ? hold.promise : fresh.promise);
-        return pairAnswer(turn);
-      }
-      const messages = turn.messages;
-      const bug = messages.find(({ text }) => text === 'Bug report');
-      if (bug)
-        return {
-          segments: [
-            {
-              messageIds: messages
-                .filter(({ id }) => id !== bug.id)
-                .map(({ id }) => id),
-              outcome: 'Rollout',
-            },
-            {
-              messageIds: [bug.id],
-              outcome: 'Fix bug',
-              relation: 'related',
-              supportingMessageIds: [bug.id],
-            },
-          ],
-        };
-      const hiring = messages.filter(({ text }) => text.startsWith('Hiring'));
-      if (hiring.length)
-        return {
-          segments: [
-            {
-              messageIds: messages
-                .filter((m) => !hiring.includes(m))
-                .map(({ id }) => id),
-              outcome: 'Rollout options',
-            },
-            {
-              messageIds: hiring.map(({ id }) => id),
-              outcome: 'Hire',
-              relation: 'unrelated',
-              supportingMessageIds: [],
-            },
-          ],
-        };
+      )
+        await (++proposals === 1 ? hold.promise : fresh.promise);
+      return pairAnswer(turn);
+    }
+    const messages = turn.messages;
+    const bug = messages.find(({ text }) => text === 'Bug report');
+    if (bug)
       return {
         segments: [
           {
-            messageIds: messages.map(({ id }) => id),
-            outcome: 'Still rolling out',
+            messageIds: messages
+              .filter(({ id }) => id !== bug.id)
+              .map(({ id }) => id),
+            outcome: 'Rollout',
+          },
+          {
+            messageIds: [bug.id],
+            outcome: 'Fix bug',
+            relation: 'related',
+            supportingMessageIds: [bug.id],
           },
         ],
       };
-    },
-    () => [1, 0, 0, 0],
-  );
+    const hiring = messages.filter(({ text }) => text.startsWith('Hiring'));
+    if (hiring.length)
+      return {
+        segments: [
+          {
+            messageIds: messages
+              .filter((m) => !hiring.includes(m))
+              .map(({ id }) => id),
+            outcome: 'Rollout options',
+          },
+          {
+            messageIds: hiring.map(({ id }) => id),
+            outcome: 'Hire',
+            relation: 'unrelated',
+            supportingMessageIds: [],
+          },
+        ],
+      };
+    return {
+      segments: [
+        {
+          messageIds: messages.map(({ id }) => id),
+          outcome: 'Still rolling out',
+        },
+      ],
+    };
+  }, []);
   try {
     await w.places([
       ['CROLLOUT', 'channel'],

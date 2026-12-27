@@ -1,4 +1,6 @@
+import type { VectorFixture } from '../vector-fixture.js';
 import type { ConversationReservation } from '../conversation-reservation.js';
+import type { ClaudeRuntime } from '../claude-runtime.js';
 import { createClient } from '@accomplice/sdk';
 import { randomUUID } from 'node:crypto';
 import { fork } from 'node:child_process';
@@ -74,7 +76,7 @@ const { AiHttp } = (await import(
 const { broker } = (await import(
   /* @vite-ignore */ dist('ai-broker.js')
 )) as typeof import('../ai-broker.js');
-const { apiAdapter } = (await import(
+const { apiAdapter, claudeAdapter } = (await import(
   /* @vite-ignore */ dist('ai-adapters.js')
 )) as typeof import('../ai-adapters.js');
 const { SendPermits } = (await import(
@@ -238,6 +240,8 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     afterCoveredOffer,
     groupingFetch,
     generatedProvider,
+    claudeRuntime,
+    vectors,
     reconciliationFixtureStart,
     logLevel,
   }: {
@@ -263,6 +267,8 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     ) => Promise<void>;
     groupingFetch?: AiFetch;
     generatedProvider?: typeof fetch;
+    claudeRuntime?: ClaudeRuntime;
+    vectors?: VectorFixture;
     reconciliationFixtureStart?: number;
     logLevel?: 'debug';
     afterRead?: (...args: Parameters<SlackReadTransport>) => Promise<void>;
@@ -300,6 +306,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
                 : true,
             }
           : {}),
+        ...(vectors && { vectorFixture: vectors }),
         ...(history ? { slackHistoryTestSpeed: 1000 } : {}),
         ...(live
           ? {
@@ -339,7 +346,12 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     );
     const provider = groupingFetch ?? generatedProvider;
     const permits = new SendPermits();
-    const adapters = { api: apiAdapter(secrets, provider) };
+    const adapters = {
+      api: apiAdapter(secrets, provider),
+      ...(claudeRuntime && {
+        'claude-subscription': claudeAdapter(claudeRuntime),
+      }),
+    };
     if (provider) database.attachBroker(broker(database, adapters, permits));
     const wire = fakeSocketMode();
     const coordinator = live

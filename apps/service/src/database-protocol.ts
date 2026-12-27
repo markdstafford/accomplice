@@ -1,3 +1,4 @@
+import type { VectorFixture } from './vector-fixture.js';
 import type { ViewPatch } from '@accomplice/contract';
 import type { AttentionCommand } from '@accomplice/attention';
 import type { TopicRequest } from './topics-writer.js';
@@ -168,6 +169,8 @@ export interface DatabaseStartup {
   composition: Composition;
   jobFixture?: JobFixture;
   aiFixtureCount?: number;
+  /** Development only: made-up vectors in place of the local model. */
+  vectorFixture?: VectorFixture;
   jobInventoryFixture?: true;
   scratch?: boolean;
   memorySecretBoot?: string;

@@ -119,6 +119,7 @@ async function start({
   composition,
   jobFixture,
   aiFixtureCount,
+  vectorFixture: phrases,
   jobInventoryFixture,
   publicationGate,
   scratch,
@@ -324,6 +325,10 @@ async function start({
     let conversations: Conversations | undefined;
     let attention: Attention | undefined;
     let personalTopics: Topics | undefined;
+    const madeUpVectors =
+      composition === 'development' && phrases
+        ? (await import('./vector-fixture.js')).vectorFixture(phrases)
+        : undefined;
     const vectorWork = composeEmbeddings(
       db,
       jobs,
@@ -341,6 +346,7 @@ async function start({
           conversations?.grouping?.vectorChanged(tx, ref.id);
         personalTopics?.vectorPublished(tx, ref);
       },
+      madeUpVectors,
     );
     const { embeddings } = vectorWork;
     const properties = new Properties(db, jobs, {

@@ -13,7 +13,7 @@ type Request = {
 export class LocalBatches {
   readonly #pending = new Map<string, Request[]>();
   constructor(
-    private readonly runtime: LocalModels,
+    private readonly runtime: Pick<LocalModels, 'embed'>,
     private readonly limit = 16,
   ) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 64)

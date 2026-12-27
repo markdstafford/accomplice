@@ -63,7 +63,6 @@ export type PolicyTurn = {
 
 export function groupingTransport(
   decide: (turn: ModelTurn) => unknown | Promise<unknown>,
-  vector?: (text: string) => number[],
   outcome?: (turn: OutcomeTurn) => unknown | Promise<unknown>,
   asks?: (turn: AskTurn) => unknown | Promise<unknown>,
   topics?: (turn: TopicTurn) => unknown | Promise<unknown>,
@@ -84,19 +83,8 @@ export function groupingTransport(
         has_more: false,
       });
     const body = JSON.parse(String(init?.body)) as {
-      input: string[];
       messages: { role: string; content: string }[];
     };
-    if (url.pathname.endsWith('/embeddings') && vector) {
-      return Response.json({
-        data: body.input.map((text, index) => ({
-          object: 'embedding',
-          index,
-          embedding: vector(text),
-        })),
-        usage: { prompt_tokens: 1, total_tokens: 1 },
-      });
-    }
     if (!url.pathname.endsWith('/chat/completions'))
       throw new Error('Unexpected grouping fixture endpoint');
     const prompt = body.messages.find(({ role }) => role === 'user')!.content;

@@ -42,7 +42,9 @@ import {
   type PolicyTurn,
   type GeneratedTurn,
 } from '../grouping.test-support.js';
-import { chooseModel } from '../ai-setup.test-support.js';
+import { chooseClaude, chooseModel } from '../ai-setup.test-support.js';
+import type { ClaudeRuntime } from '../claude-runtime.js';
+import type { VectorFixture } from '../vector-fixture.js';
 import type { ConversationFixture } from '../database-protocol.js';
 import { waitFor } from '../wait-for.test-support.js';
 
@@ -51,9 +53,10 @@ type FixtureMessage = NonNullable<GroupingInputs['messages']>[number];
 const groupingSource = 'synthetic-outcomes';
 const groupingViewer = 'UOWNER';
 
-async function outcomeWalkthrough(
+async function walkthrough(
+  withClaude: boolean,
   decide: (turn: ModelTurn) => unknown | Promise<unknown>,
-  vector?: (text: string) => number[],
+  vectors?: VectorFixture,
   lifecycleScript?: (turn: OutcomeTurn) => unknown | Promise<unknown>,
   viewer = groupingViewer,
   topicJudge?: (turn: TopicTurn) => unknown | Promise<unknown>,
@@ -68,6 +71,7 @@ async function outcomeWalkthrough(
 ) {
   const f = await fixture(true);
   const now = f.now();
+  let account: ReturnType<typeof chooseClaude> | undefined;
   const db = new ApplicationDatabase(f.filename);
   try {
     db.migrate();
@@ -117,7 +121,8 @@ async function outcomeWalkthrough(
         ).ok,
       ).toBe(true);
     });
-    chooseModel(db);
+    if (withClaude) account = chooseClaude(db);
+    else chooseModel(db);
   } finally {
     db.close();
   }
@@ -128,13 +133,42 @@ async function outcomeWalkthrough(
       calls.push(turn);
       return decide(turn);
     },
-    vector,
     lifecycleScript,
     askScript,
     topicJudge,
     policyScript,
     generatedScript,
   );
+  const claudeRuntime: ClaudeRuntime | undefined = account && {
+    inspect: async () => ({ kind: 'matching', value: account }),
+    prepare: async () => ({
+      kind: 'matching',
+      value: {
+        account,
+        async submit({ prompt }, signal) {
+          const schema = prompt.lastIndexOf('\nReturn one complete JSON value');
+          const response = await provider(
+            'http://127.0.0.1:9999/v1/chat/completions',
+            {
+              signal,
+              body: JSON.stringify({
+                messages: [{ role: 'user', content: prompt.slice(0, schema) }],
+              }),
+            },
+          );
+          const data = (await response.json()) as {
+            choices: [{ message: { content: string } }];
+          };
+          return {
+            kind: 'complete',
+            text: data.choices[0].message.content,
+            tokens: { input: 12, output: 4 },
+          };
+        },
+        close() {},
+      },
+    }),
+  };
   const startClient = () =>
     f.restart({
       start: false,
@@ -145,6 +179,8 @@ async function outcomeWalkthrough(
       ...(lifecycleScript || askScript || generatedScript
         ? { generatedProvider: provider }
         : { groupingFetch: provider }),
+      ...(claudeRuntime && { claudeRuntime }),
+      ...(vectors && { vectors }),
     });
   const client = await startClient();
   const { database, request } = client;
@@ -326,7 +362,7 @@ async function outcomeWalkthrough(
       `SELECT 1 FROM embedding_entries e
     JOIN conversation_grouping_parts p ON p.id = e.input_id
     JOIN conversation_grouping_unit_versions u ON u.id = p.id AND u.position = e.input_version
-    WHERE p.anchor_id = ? AND e.space_id = 'space:scripted' AND e.has_vector
+    WHERE p.anchor_id = ? AND e.has_vector
       AND u.position = (SELECT max(v.position) FROM conversation_grouping_unit_versions v WHERE v.id = p.id)`,
       id,
     ).length;
@@ -487,8 +523,18 @@ async function outcomeWalkthrough(
     identity,
   };
 }
+type WalkthroughArgs =
+  Parameters<typeof walkthrough> extends [boolean, ...infer Args]
+    ? Args
+    : never;
+const outcomeWalkthrough = (...args: WalkthroughArgs) =>
+  walkthrough(false, ...args);
+const claudeWalkthrough = (...args: WalkthroughArgs) =>
+  walkthrough(true, ...args);
+
 export {
   outcomeWalkthrough,
+  claudeWalkthrough,
   groupingSource,
   groupingViewer,
   type FixtureMessage,

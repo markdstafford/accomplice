@@ -28,6 +28,7 @@ import type {
 } from '@accomplice/store';
 import type { AiJobs } from './ai-jobs.js';
 import type { AiWriter } from './ai-writer.js';
+import type { LocalEmbedder } from './vector-fixture.js';
 
 export function composeEmbeddings(
   db: ApplicationDatabase,
@@ -37,16 +38,16 @@ export function composeEmbeddings(
   log: (event: string) => void,
   fetchModel?: typeof fetch,
   published?: (tx: DatabaseTransaction, ref?: InputRef) => void,
-) {
-  let vectorEnabled = false;
-  const local = new LocalModels(
+  local: LocalEmbedder = new LocalModels(
     join(directory, 'models'),
     undefined,
     managedArtifact,
     fetchModel,
     ({ state, reason }) =>
       log('local-model-' + (reason ? state + '-' + reason : state)),
-  );
+  ),
+) {
+  let vectorEnabled = false;
   registerLocalTargetValidator(local.validator);
   const batches = new LocalBatches(local);
   jobs.defineDestination('local-embedding', {

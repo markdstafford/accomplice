@@ -331,7 +331,7 @@ lab in every state listed.
 | Field note | Fixed inline slot for pending, confirmed, and failed saves; optional Retry. The Saved note fades with the base motion token and does not animate under Reduce Motion. |
 | Checklist step | Open or collapsed, locally done, current sunken panel, or muted future step. Status text stays visible when collapsed. |
 | Detail list | A semantic list with no bullets or inset. The name is a ghost button with its fill 8px before the text edge; the name and detail lines share the text edge. `DetailListItem` names open an editor. `DetailEntry` is for an item that is not opened: a plain name, actions opposite it, and `DetailLine`s below, each with an optional warning (`problem`) and one action. |
-| Data table | Real headers and subtle row dividers; read-only tables scroll in their own region. Field tables share the surrounding form edges. |
+| Data table | Real headers and subtle row dividers; read-only tables scroll in their own region. Columns are 16px apart. Field tables share the surrounding form edges. One whose rows have names lines them up with the field labels and uses the form's gap after them. |
 | Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
 | Card, panel | Sunken, 6 or 8px radius, no border. |
 | Dialog, popover | The overlay treatment for the theme; 8px radius. Dialogs have a scrim. `PopoverSection` puts a heading over a group, 16px after the last one. `HoverPopover` also opens on hover (see Trouble). |

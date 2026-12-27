@@ -1738,7 +1738,17 @@ test.each([
       await openAi(page, scheme, 'incomplete-checks');
       const table = page.getByRole('table', { name: 'Incomplete checks' });
       await table.waitFor();
-      const { gaps, lines } = await table.evaluate((node) => ({
+      const { gaps, lines, between } = await table.evaluate((node) => ({
+        // From what a cell holds to the start of the next column.
+        between: [...node.querySelectorAll('tbody td:not(:last-child)')].map(
+          (cell) =>
+            cell.nextElementSibling!.getBoundingClientRect().left -
+            Math.max(
+              ...[...cell.children].map(
+                (item) => item.getBoundingClientRect().right,
+              ),
+            ),
+        ),
         gaps: [...document.querySelectorAll('.ac-ui-settings-heading')].map(
           (heading) => getComputedStyle(heading).marginBlockStart,
         ),
@@ -1755,8 +1765,10 @@ test.each([
       expect(gaps.length).toBeGreaterThan(3);
       expect(new Set(gaps).size, 'space above each heading').toBe(1);
       // The columns stack in a narrow window.
-      if (width === 1000)
+      if (width === 1000) {
         expect(Math.max(...lines) - Math.min(...lines)).toBeLessThan(1);
+        expect(Math.min(...between)).toBeGreaterThanOrEqual(16);
+      }
 
       // The warning opens the editor in its entry.
       await openAi(page, scheme, 'multiple-stops');

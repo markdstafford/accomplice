@@ -40,12 +40,54 @@ export const aiScenarios = [
   'unused-provider-stop',
   'off-with-stop',
   'embedding-download',
+  'incomplete-checks',
 ] as const;
 export type AiScenario = (typeof aiScenarios)[number];
 export const accounts = {
   first: 'morgan@example.test · Example Team',
   second: 'morgan@personal.example.test · Personal',
   other: 'priya@example.test · Example Team',
+};
+const conversation = (row: number, label: string) => ({
+  id: 'r-' + String(row).padStart(43, 'a'),
+  label,
+});
+const incompleteChecks: RouteOutput<'listAiIncompleteChecks'> = {
+  items: [
+    {
+      id: 'check-1',
+      conversation: conversation(1, 'Plan the garden party'),
+      check: 'summary',
+      reason: 'input-too-long',
+      condition: 'stopped',
+      retryAtMs: null,
+    },
+    {
+      id: 'check-2',
+      conversation: conversation(2, 'Book the community hall'),
+      check: 'new-requests',
+      reason: 'key',
+      condition: 'provider',
+      retryAtMs: null,
+    },
+    {
+      id: 'check-3',
+      conversation: conversation(3, 'Choose a caterer'),
+      check: 'attention',
+      reason: 'rate-limited',
+      condition: 'soon',
+      retryAtMs: null,
+    },
+  ],
+  next: null,
+  other: [
+    {
+      check: 'topics',
+      reason: 'connection',
+      condition: 'provider',
+      retryAtMs: null,
+    },
+  ],
 };
 /** Invented names, for a list longer than one page. */
 const many = ['aster', 'birch', 'cobalt', 'delta', 'ember', 'flint'].flatMap(
@@ -658,7 +700,9 @@ export function createAiFixture(
           };
         }
         case 'incomplete-checks':
-          return { items: [], next: null, other: [] };
+          return scenario === 'incomplete-checks'
+            ? incompleteChecks
+            : { items: [], next: null, other: [] };
         case 'embeddings':
           return embedding.status;
         case 'usage':

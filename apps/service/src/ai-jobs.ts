@@ -880,9 +880,10 @@ export class AiJobs {
         retries.observeExecution(tx, identity, connection.id),
       );
       const parkProvider = (reason: string) =>
-        reason === connectionWait(connection.id)
+        reason === connectionWait(connection.id) ||
+        reason === inputWait(basis.logicalKey)
           ? (whileCurrent((tx) =>
-              this.dispatch.runtime.parkPaused(tx, identity, connection.id),
+              this.dispatch.runtime.park(tx, identity, connection.id, reason),
             ) ?? reason)
           : reason;
       const runtimeBlock = ctx.read((db) =>

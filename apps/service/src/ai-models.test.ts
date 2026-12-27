@@ -252,3 +252,50 @@ test('a refused check waits for a model that comes back while AI is off and its 
   await s.turn(60_000);
   expect(s.published.sort()).toEqual(['refused', 'slow']);
 });
+
+test('a refused question that comes back tries the next model', async () => {
+  const s = (service = aiService());
+  const key = await s.addKey();
+  await s.configure({ main: await s.profile(key, 'api-model'), enabled: true });
+  s.jobs.start();
+  const { api } = s.answers;
+  s.answers.api = () => Response.json({}, { status: 400 });
+  s.ask('summary', 'one');
+  await s.turn();
+  s.answers.api = api;
+  s.ask('summary', 'one', 1);
+  await s.turn();
+  expect(s.published).toEqual(['one']);
+  s.ask('summary', 'one');
+  await s.turn(24 * 3_600_000);
+  expect(s.sent).toHaveLength(2);
+  await s.configure({ main: await s.profile(key, 'other-model') });
+  await s.turn();
+  expect(s.sent).toHaveLength(3);
+  expect(s.published).toEqual(['one', 'one']);
+});
+
+test('a refused question that comes back during an outage holds up no other', async () => {
+  const s = (service = aiService());
+  const key = await s.addKey();
+  await s.configure({ main: await s.profile(key, 'api-model'), enabled: true });
+  s.jobs.start();
+  const { api } = s.answers;
+  s.answers.api = () => Response.json({}, { status: 400 });
+  s.ask('summary', 'one');
+  await s.turn();
+  s.answers.api = api;
+  s.ask('summary', 'one', 1);
+  await s.turn();
+  s.answers.api = () => new Response('{}', { status: 503 });
+  s.ask('summary', 'down');
+  await s.turn();
+  expect(s.connection(key)).toMatchObject({ reason: 'not-responding' });
+  s.ask('summary', 'one');
+  await s.turn(0);
+  const others = ['two', 'three', 'four', 'five'];
+  for (const check of others) s.ask('summary', check);
+  s.answers.api = api;
+  await s.turn(3_600_000);
+  expect(s.published.sort()).toEqual(['one', 'down', ...others].sort());
+});

@@ -374,6 +374,21 @@ export class AiCheckRetries {
     return modelInputWait(basis.logicalKey);
   }
 
+  /** It may not be asked again, so its place goes to the next check. */
+  spent(tx: DatabaseTransaction, basis: Basis) {
+    const row = this.basis(tx.db, basis);
+    if (row?.state !== 'released') return;
+    this.#save(tx, {
+      ...row,
+      state: 'inline',
+      reason: 'attempts-used-up',
+      batch: false,
+      dueAt: null,
+      changedAt: this.now(),
+    });
+    this.wake(tx, row.destination);
+  }
+
   /** Larger than this connection accepts. A different model may take it. */
   tooLong(
     tx: DatabaseTransaction,
@@ -555,7 +570,7 @@ export class AiCheckRetries {
   /** Nothing was sent. The question goes back to where it was. */
   unused(tx: DatabaseTransaction, request: CallRequest) {
     const row = this.#active(tx, request);
-    if (!row) return;
+    if (!row) return this.#late(tx, request);
     if (row.phase === 0 && row.mode === 'initial')
       this.#delete(tx, row.logicalKey);
     else
@@ -589,7 +604,7 @@ export class AiCheckRetries {
    * Keep saved waits with the connection their step uses now. A move keeps the
    * due time, the phase and what is known about an unanswered send. Work that
    * stopped under an earlier model may try the new one. Returns every input
-   * that still waits.
+   * that something else will wake.
    */
   follow(tx: DatabaseTransaction, destination?: string) {
     const waiting = new Set<string>();
@@ -617,7 +632,7 @@ export class AiCheckRetries {
         this.jobs.wakeChangedModelRoute(tx, modelInputWait(row.logicalKey));
         continue;
       }
-      waiting.add(row.logicalKey);
+      if (row.state !== 'inline') waiting.add(row.logicalKey);
       // A call in flight still belongs to the connection that took it.
       if (row.state === 'sending') continue;
       const next = selected?.connection.id ?? needsSetup;

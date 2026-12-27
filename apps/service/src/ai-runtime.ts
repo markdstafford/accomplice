@@ -143,18 +143,28 @@ export class AiRuntime {
     this.#unsettled.delete(connectionId);
   }
 
-  /** Save why this check waits for its connection. */
-  parkPaused(
+  /** Save why this check waits for its connection, or for a send of its own. */
+  park(
     tx: DatabaseTransaction,
     request: DispatchIdentity,
     connectionId: string,
+    blocked: string,
   ) {
     const connection = connectionById(tx.db, connectionId);
     if (!connection) return;
     if (this.#abandoned(tx.db, connection.id))
       this.retries.wake(tx, connection.id);
-    const reason = this.#waiting(tx.db, connection);
-    if (!reason) return;
+    const { basis } = request;
+    const spent = basis && blocked === inputWait(basis.logicalKey);
+    const reason = !spent
+      ? this.#waiting(tx.db, connection)
+      : basis.input && inputOpen(tx.db, basis.input)
+        ? 'send-unknown'
+        : undefined;
+    if (!reason) {
+      if (spent) this.retries.spent(tx, basis);
+      return;
+    }
     return this.retries.parkBeforeSend(
       tx,
       request,
@@ -337,7 +347,7 @@ export class AiRuntime {
         )
         AND NOT EXISTS (
           SELECT 1 FROM ai_check_retry r
-          WHERE ${inputWait('')} || r.logical_key = jobs.blocked_reason
+          WHERE r.state <> 'inline' AND ${inputWait('')} || r.logical_key = jobs.blocked_reason
         )
     `);
     for (const { reason } of held) this.jobs.wakeChangedModelRoute(tx, reason);
@@ -556,11 +566,13 @@ export class AiRuntime {
     ) => Promise<void | Disposition>,
   ) {
     // First, so that the retries below find these questions free again.
-    this.jobs.registerRecovery((tx) => releaseHeld(tx.db));
+    this.jobs.registerRecovery((tx) => {
+      releaseHeld(tx.db);
+      this.settleUnowned(tx);
+    });
     this.retries.register();
     this.endpoints.register(run);
     this.jobs.registerRecovery((tx) => {
-      this.settleUnowned(tx);
       this.endpoints.recover(tx);
       // The fail-closed set does not survive a restart, and a guard can park
       // work without a committed pause. Without a pause nothing will wake

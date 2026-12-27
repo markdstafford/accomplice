@@ -20,7 +20,8 @@ inside `ai-adapters.ts`.
   the owner can do both while AI is off.
 - One ledger (`ai_subscription_calls`) holds unsettled sends for every provider, by connection and
   by input. A question that may be with a provider is not asked again through another one.
-- An unowned send closes only its own connection. `AiRuntime.settleUnowned` closes it at startup
+- An unowned send closes only its own connection. `AiRuntime.settleUnowned` closes it at startup,
+  before any saved check is released,
   and when the connection's saved checks are next released.
 - API keys recover by a test request. Accounts recover by a look, which sends nothing, and then
   one real check. Both use the same saved waits.

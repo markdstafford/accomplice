@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, onTestFinished, test } from 'vitest';
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { connectionById, connectionModels, type Recipe } from '@accomplice/ai';
 import { sql } from 'drizzle-orm';
 import { openSend } from './ai-send-ledger.js';
@@ -10,6 +10,7 @@ import {
   everyStep,
   expectNothingOpen,
   haiku,
+  sendBarrier,
   type AiService,
 } from './ai-service.test-support.js';
 
@@ -376,6 +377,101 @@ test('a start frees a send that is held without a review', async () => {
   await next.turn(60_000);
   expect(held(next)).toBe(0);
   expect(next.published).toEqual(['one']);
+});
+
+test('a question that comes back while its send is under review is asked once that ends', async () => {
+  const { s, id } = await account();
+  const answer = await inFlight(s, 'one');
+  await answer('one');
+  // Another account takes the step. The question changes, then changes back.
+  const other = await moveTo(s, 'other');
+  s.ask('summary', 'one', 1);
+  await s.turn(5000);
+  expect(s.published).toEqual(['one']);
+  s.ask('summary', 'one');
+  await s.turn(60_000);
+  expect(s.sent.map(({ to }) => to)).toEqual([id, other]);
+  await s.act(id, 'recheck');
+  await endReview(s, id);
+  await s.turn(5000);
+  expect(s.sent.map(({ to }) => to)).toEqual([id, other, other]);
+  expect(s.published).toEqual(['one', 'one']);
+});
+
+/** A second account takes every step. */
+async function moveTo(s: AiService, name: string) {
+  const other = await s.signIn(name);
+  await s.configure({ main: await s.profile(other, haiku!) });
+  return other;
+}
+
+test('a start asks again after a send that its next account never saw', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'accomplice-moved-'));
+  onTestFinished(() => rmSync(folder, { recursive: true }));
+  const path = join(folder, 'test.db');
+  const { s, id } = await account(path);
+  s.answers.claude = () => lost;
+  s.ask('summary', 'one');
+  await s.turn(0);
+  const other = await moveTo(s, 'other');
+  await s.turn(5000);
+  // The process ends with an earlier request for this still at the provider.
+  const [row] = s.retries();
+  expect(row).toMatchObject({ destination: other, state: 'waiting' });
+  s.db.transaction((tx) => {
+    const connection = connectionById(tx.db, id)!;
+    openSend(tx, {
+      id: 'interrupted',
+      connectionId: id,
+      binding: connection.activeBinding!,
+      generation: connection.generation,
+      basis: row!.basis,
+      input: row!.input,
+      recipe: 'summary',
+    });
+  });
+  s.db.transaction((tx) => s.dispatch.runtime.retries.wake(tx, other));
+  await s.turn();
+  const login = s.login(other);
+  await s.close();
+  const next = (service = aiService({ path }));
+  next.folders.add(login);
+  next.matches(other, 'other');
+  next.jobs.start();
+  await next.turn(2 * 3_600_000);
+  expectNothingOpen(next);
+  expect(next.published).toEqual(['one']);
+});
+
+test('a permit that its lost attempt never used does not keep the question waiting', async () => {
+  const barrier = sendBarrier();
+  const s = (service = aiService({ adapters: barrier.hold }));
+  const id = await s.addKey();
+  await s.configure({ main: await s.profile(id, 'api-model'), enabled: true });
+  s.jobs.start();
+  await s.turn();
+  // Its producer asks again when its saved time comes.
+  s.dispatch.runtime.retries.rebindProducer = (tx, { jobKey }) =>
+    s.jobs.enqueue(tx, {
+      type: 'fixture.check',
+      key: jobKey,
+      payload: { recipe: 'summary', check: 'one', extra: 0 },
+    });
+  barrier.close();
+  s.ask('summary', 'one');
+  await s.turn();
+  await barrier.arrived();
+  // The process stalls past the lease of the last attempt this work has.
+  s.db.transaction((tx) =>
+    tx.db.run(sql`UPDATE jobs SET attempts = 3 WHERE state = 'running'`),
+  );
+  vi.setSystemTime(Date.now() + 600_000);
+  await s.turn(10_000);
+  expect(s.retries()).toMatchObject([{ state: 'waiting' }]);
+  barrier.open();
+  await s.turn(3_600_000);
+  expectNothingOpen(s);
+  expect(s.published).toEqual(['one']);
 });
 
 test('models that resolve to one name are saved once', async () => {

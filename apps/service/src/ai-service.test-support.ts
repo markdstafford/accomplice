@@ -463,6 +463,7 @@ export function aiService({
           type,
           key: type + ':' + check,
           payload: { recipe, check, extra },
+          wakeOnInputChange: true,
         }),
       ),
     usage: () =>

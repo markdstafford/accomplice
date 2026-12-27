@@ -33,7 +33,7 @@ const from = env('SEQUENCE_FROM', 1);
 // Each of these fails when a mistake that it found is put back.
 const seeds = count
   ? Array.from({ length: count }, (_, n) => from + n)
-  : [5, 45, 60, 61, 77, 271];
+  : [5, 42, 51, 95, 124, 150, 445];
 const longest = env('SEQUENCE_LENGTH', 70);
 
 const hour = 3_600_000;
@@ -75,14 +75,34 @@ const apiAnswers: Record<string, () => Response> = {
   unavailable: () => fail(503),
 };
 
-/** Do these answers explain why the question is not asked again? */
-function proves(reason: string, given: readonly string[]) {
-  if (reason === 'attempts-used-up')
+/** Answers from the model itself. Any other reply doesn't count as a try. */
+const tries = (given: readonly string[]) =>
+  given.filter((kind) =>
+    ['good', 'unreadable', 'refusal', 'truncated'].includes(kind),
+  );
+/** A refusal, or any two answers, leave only the try on the next day. */
+const nextDayIsLast = (given: readonly string[]) =>
+  given.includes('refusal') || tries(given).length >= 2;
+
+/**
+ * Do these answers explain why the question is not asked again? The others are
+ * what other models answered to the same question.
+ */
+function proves(
+  reason: string,
+  given: readonly string[],
+  others: readonly string[][],
+) {
+  if (reason === 'attempts-used-up') return tries(given).length >= 2;
+  if (reason === 'unreadable' || reason === 'refusal') {
+    const before = tries(given);
+    if (before.pop() !== reason) return false;
+    // A try on the next day keeps its place when the owner chooses another
+    // model. That model gets this one answer only.
     return (
-      given.filter((kind) =>
-        ['good', 'unreadable', 'refusal', 'truncated'].includes(kind),
-      ).length >= 2
+      nextDayIsLast(before) || (!before.length && others.some(nextDayIsLast))
     );
+  }
   const cause = { rejected: 'refused', 'input-too-long': 'too long' }[reason];
   return given.includes(cause ?? reason);
 }
@@ -127,6 +147,7 @@ async function sequence(seed: number) {
     if (!problems.includes(what)) problems.push(what);
   };
   let copies = 0;
+  let restarts = 0;
   const copy = (path: string) => {
     const next = join(folder, `${seed}-${++copies}.db`);
     copyFileSync(path, next);
@@ -145,7 +166,7 @@ async function sequence(seed: number) {
   /** What the owner last asked, by question. */
   const asked = new Map<string, number>();
   /** What each model answered, by question and length. */
-  const answers = new Map<string, string[]>();
+  const answers = new Map<string, Map<string | undefined, string[]>>();
   function answersTo(at: AiService, check: string, extra: number) {
     const model =
       check === 'probe'
@@ -153,10 +174,15 @@ async function sequence(seed: number) {
         : at.db.read(
             (r) => resolveCheck(r, stepOf(check)).selected?.revision.id,
           );
-    const id = [check, extra, model].join(' ');
-    const given = answers.get(id) ?? [];
-    answers.set(id, given);
-    return given;
+    const id = [check, extra].join(' ');
+    const all = answers.get(id) ?? new Map<string | undefined, string[]>();
+    answers.set(id, all);
+    const given = all.get(model) ?? [];
+    all.set(model, given);
+    return {
+      given,
+      others: [...all.values()].filter((other) => other !== given),
+    };
   }
   /** Every new request gets a good answer at once. */
   let calm = false;
@@ -266,7 +292,7 @@ async function sequence(seed: number) {
       reply: (kind: string) => T,
     ) => {
       leaving(service, to, check, extra);
-      const given = answersTo(service, check, extra);
+      const { given } = answersTo(service, check, extra);
       if (calm) {
         given.push('good');
         return reply('good');
@@ -308,16 +334,20 @@ async function sequence(seed: number) {
     await s.profile(b, sonnet!),
     await s.profile(key, 'other-model'),
   ];
+  // Only this connection is repaired first. A check that nothing else uses has
+  // its model from the start, as a new choice would wake other waiting checks.
+  const works = pick([0, 1, 2]);
   await s.configure({
     main: profiles[0]!,
     enabled: true,
-    // Half the sequences start with every check on one account.
-    checks: chance(0.5)
-      ? {}
-      : {
-          'outcome-evidence': profiles[1]!,
-          'topic-assignment': profiles[2]!,
-        },
+    checks: {
+      'unstructured-rules': profiles[works]!,
+      // Half the sequences start with every other check on one account.
+      ...(chance(0.5) && {
+        'outcome-evidence': profiles[1]!,
+        'topic-assignment': profiles[2]!,
+      }),
+    },
   });
   s.jobs.start();
   await s.turn();
@@ -364,10 +394,10 @@ async function sequence(seed: number) {
     return ' ' + kind;
   }
   // Each sequence sees only some answers and events, but sees those often.
-  const some = (kinds: object) => [
-    'good',
-    ...Object.keys(kinds).filter(() => chance(0.4)),
-  ];
+  const some = (kinds: object) => {
+    const picked = Object.keys(kinds).filter(() => chance(0.4));
+    return picked.length && chance(0.3) ? picked : ['good', ...picked];
+  };
   slow = chance(0.4);
   const few = pick([2, 3, 5, questions.length]);
   const used = Array.from({ length: few }, () => pick(questions));
@@ -475,7 +505,7 @@ async function sequence(seed: number) {
       async () => {
         const ms =
           pick([1000, 1000, 15_000, 15_000, 60_000, 300_000, hour]) *
-          (chance(0.03) ? 24 : 1);
+          (chance(0.1) ? 24 : 1);
         await s.turn(ms);
         return `wait ${ms / 1000} s`;
       },
@@ -488,6 +518,7 @@ async function sequence(seed: number) {
         await s.close();
         s = open({ ...outside, now }, s.answered);
         s.restart();
+        restarts++;
         s.jobs.start();
         return 'restart';
       },
@@ -502,6 +533,7 @@ async function sequence(seed: number) {
         path = next;
         s = open(outside, answered);
         s.restart();
+        restarts++;
         s.jobs.start();
         return 'crash';
       },
@@ -512,6 +544,27 @@ async function sequence(seed: number) {
       run,
     ),
   );
+
+  /**
+   * A question waits for the next day only after its other tries. The wait may
+   * be about an earlier length, so the answers to any length will do.
+   */
+  function checkNextDay() {
+    const waits = s.db.read((r) =>
+      r.all<{ key: string }>(
+        sql`SELECT r.job_key AS "key" FROM ai_check_retry r
+          WHERE r.state = 'waiting' AND r.mode = 'next-day'`,
+      ),
+    );
+    for (const { key } of waits) {
+      const question = key.replace(/^.*:/, '');
+      const given = [...answers]
+        .filter(([id]) => id.startsWith(question + ' '))
+        .flatMap(([, models]) => [...models.values()]);
+      if (!given.some(nextDayIsLast))
+        problem(`${question} waits a day too early`);
+    }
+  }
 
   /** What the owner can do about one connection. */
   async function repair(id: string) {
@@ -566,16 +619,14 @@ async function sequence(seed: number) {
       const event = await pick(tickets)();
       if (event) events.push(event);
       await settle();
+      checkNextDay();
     }
 
     // One connection works. The others stay as they are.
-    const works = pick([a, b, key]);
-    events.push(`only ${label(works)} is repaired`);
+    const working = [a, b, key][works]!;
+    events.push(`only ${label(working)} is repaired`);
     calm = true;
-    await repair(works);
-    const model = profiles[[a, b, key].indexOf(works)]!;
-    if (await choose({ checks: { 'unstructured-rules': model } }))
-      problem(`The model of ${label(works)} could not be chosen`);
+    await repair(working);
     if (await choose({ enabled: true })) {
       // Another model that cannot be used keeps AI off for every check.
       events.push('AI cannot be turned on yet');
@@ -583,7 +634,7 @@ async function sequence(seed: number) {
       s.ask('unstructured-rules', 'unstructured-rules-1');
       await s.turn(600_000);
       if (!s.answered.has('unstructured-rules-1'))
-        problem(`${label(works)} answered nothing while others had trouble`);
+        problem(`${label(working)} answered nothing while others had trouble`);
     }
 
     events.push('everything is repaired');
@@ -610,11 +661,16 @@ async function sequence(seed: number) {
     for (const [question, extra] of asked) {
       if (s.answered.get(question) === extra) continue;
       const reason = stops.get(question);
+      const { given, others } = answersTo(s, question, extra);
       if (!reason)
         problem(
           `${question} as ${extra} was not answered, and nothing says why`,
         );
-      else if (!proves(reason, answersTo(s, question, extra)))
+      // A job has three attempts, and each restart can use up one.
+      else if (
+        !(reason === 'interrupted' && restarts >= 3) &&
+        !proves(reason, given, others)
+      )
         problem(
           `${question} as ${extra} was stopped as ${reason} without cause`,
         );

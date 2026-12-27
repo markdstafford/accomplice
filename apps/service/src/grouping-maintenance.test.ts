@@ -1,15 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readUsage } from '@accomplice/ai';
+import { readUsage, resolveCheck } from '@accomplice/ai';
 import { ApplicationDatabase } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
 import { runGroupingMaintenance } from './grouping-maintenance.js';
-import {
-  installGroupingRoute,
-  scriptedGrouping,
-} from './grouping.test-support.js';
+import { chooseModel } from './ai-setup.test-support.js';
+import { scriptedGrouping } from './grouping.test-support.js';
 import { acquireLocks } from './lock.js';
 import { canonicalDirectory } from './settings.js';
 
@@ -55,6 +53,30 @@ test('maintenance refuses a live owner before opening the store or looking up cr
   }
 });
 
+test('maintenance sends nothing while AI is off', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'grouping-off-'));
+  const account = canonicalDirectory(home);
+  mkdirSync(account, { recursive: true, mode: 0o700 });
+  const db = new ApplicationDatabase(join(account, 'accomplice.sqlite'));
+  db.migrate();
+  chooseModel(db).configure({ enabled: false });
+  db.close();
+  const fetch = vi.fn();
+  try {
+    expect(
+      await runGroupingMaintenance([input], {
+        accountHome: home,
+        env: {},
+        fetch,
+        wait: async () => {},
+      }),
+    ).toEqual(['needs_setup']);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('one-shot dispatch records each validation attempt without creating jobs', async () => {
   const home = mkdtempSync(join(tmpdir(), 'grouping-maintenance-'));
   const account = canonicalDirectory(home);
@@ -62,7 +84,10 @@ test('one-shot dispatch records each validation attempt without creating jobs', 
   const filename = join(account, 'accomplice.sqlite');
   const db = new ApplicationDatabase(filename);
   db.migrate();
-  db.transaction(installGroupingRoute);
+  chooseModel(db);
+  const { id: revision } = db.read(
+    (read) => resolveCheck(read, 'grouping-pair').selected!.revision,
+  );
   db.close();
   let calls = 0;
   try {
@@ -89,13 +114,13 @@ test('one-shot dispatch records each validation attempt without creating jobs', 
           attempt_kind: 'maintenance',
           job_id: null,
           outcome: 'invalid-output',
-          profile_revision_id: 'fast:2',
+          profile_revision_id: revision,
         },
         {
           attempt_kind: 'maintenance',
           job_id: null,
           outcome: 'success',
-          profile_revision_id: 'fast:2',
+          profile_revision_id: revision,
         },
       ]);
       expect(

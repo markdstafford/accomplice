@@ -71,7 +71,9 @@ import {
   NamespaceRegistry,
   SecretMetadata,
 } from '@accomplice/store';
+import { resolveCheck } from '@accomplice/ai';
 import { AiWriter } from './ai-writer.js';
+import { aiSetup, chooseModel } from './ai-setup.test-support.js';
 import { actionIdentity, errorReply } from './actions.js';
 import { type AskTurn, type PolicyTurn } from './grouping.test-support.js';
 
@@ -190,6 +192,10 @@ function fixture(
     },
   });
   const retries = replyFailure && new AiCheckRetries(jobs, Date.now);
+  if (replyFailure) chooseModel(db);
+  const replyModel = replyFailure
+    ? db.read((read) => resolveCheck(read, 'ask-reply').selected)
+    : undefined;
   if (retries) retries.register();
   const calls: AskTurn[] = [];
   const sharedCalls: string[] = [];
@@ -290,7 +296,7 @@ function fixture(
         const basis = callBasis(
           job.job,
           'attention',
-          'fixture-revision',
+          replyModel!.revision.id,
           inference,
         );
         const existing = job.read((read) => retries.block(read, basis));
@@ -302,13 +308,19 @@ function fixture(
             id: job.job.attemptId,
             job: job.job,
             task: 'attention' as const,
-            revisionId: 'fixture-revision',
+            revisionId: replyModel!.revision.id,
             recipe: 'ask-reply' as const,
             inference,
             basis,
             owner: { address, source: sourceId, viewer },
           };
-          retries.start(tx, request, 'fixture-endpoint', 'fixture-binding', 1);
+          retries.start(
+            tx,
+            request,
+            replyModel!.connection.id,
+            String(replyModel!.connection.activeBinding),
+            1,
+          );
           retries.finish(tx, request, {
             kind: replyFailure,
             reason: replyFailure === 'stopped' ? 'rejected' : 'unreadable',
@@ -480,41 +492,19 @@ function fixture(
         properties.materialChanged(tx, 'actor:' + id, 1);
       }
     });
-  if (withJudgments === 'scripted' && !existingPeople)
-    db.transaction((tx) => {
-      tx.db
-        .run(sql`INSERT INTO ai_credentials (id, name, secret_ref, key_present, status)
-        VALUES ('fixture-key', 'Scripted key', 'ai:fixture-key', 1, 'valid')`);
-      const target = {
-        kind: 'remote',
-        endpointId: 'scripted-attention',
-        protocol: 'openai-compatible',
-        baseAddress: 'https://synthetic.invalid/v1',
-        credentialId: 'fixture-key',
-        allowInsecureLoopback: false,
-      };
-      tx.db
-        .run(sql`INSERT INTO ai_endpoints (id, name, protocol, base_address, credential_id, status)
-        VALUES (${target.endpointId}, 'Scripted attention', ${target.protocol}, ${target.baseAddress}, 'fixture-key', 'valid')`);
-      tx.db
-        .run(sql`INSERT INTO ai_profile_revisions (id, profile_id, revision_number, name, created_at_ms, model, settings, target, endpoint_id)
-        VALUES ('fast:2', 'fast', 2, 'Scripted attention', 1, 'scripted-model', '{}', ${JSON.stringify(target)}, ${target.endpointId})`);
-      tx.db.run(
-        sql`UPDATE ai_profiles SET current_revision_id = 'fast:2' WHERE id = 'fast'`,
-      );
-      tx.db
-        .run(sql`INSERT INTO ai_target_checks (revision_id, endpoint_version, credential_version, checked_at_ms, status)
-        VALUES ('fast:2', 1, 1, 1, 'valid')`);
+  if (withJudgments === 'scripted' && !existingPeople) {
+    const setup = aiSetup(db);
+    setup.key('fixture-key');
+    setup.connect('scripted-attention', 'scripted-model', {
+      baseAddress: 'https://synthetic.invalid/v1',
+      credentialId: 'fixture-key',
+      allowInsecureLoopback: false,
     });
+    setup.configure({ main: 'scripted-attention', enabled: true });
+  }
   const ai =
     withJudgments === 'scripted'
-      ? new AiWriter(
-          db,
-          new SecretMetadata(db),
-          jobs,
-          () => null,
-          (tx) => judgments?.routeChanged(tx),
-        )
+      ? new AiWriter(db, new SecretMetadata(db), jobs, () => null)
       : undefined;
   let releaseShared = Promise.withResolvers<void>();
   jobs.defineJobType({
@@ -728,6 +718,7 @@ function fixture(
     );
   return {
     db,
+    judgments,
     grouping: formation.grouping,
     viewWriter,
     calls,
@@ -2241,19 +2232,11 @@ test('a temporarily unavailable credential parks dispatch without invalidating t
   expect(w.policyJobs()).toEqual(jobs);
   expect(w.policyCalls).toHaveLength(1);
 
-  // Confirmed absence, even for the same credential version, is a real setup loss.
+  // Losing the key stops new checks. What was settled stays shown.
   w.credential('absent');
   await timers(11_000);
-  expect(w.detail(address)).toMatchObject({
-    state: 'set',
-    attention: 'none',
-    why: {
-      model: expect.arrayContaining([
-        { ruleId: 'question-back', state: 'waiting for AI setup' },
-      ]),
-    },
-  });
-  expect(w.todo()).toEqual({ items: [] });
+  expect(w.detail(address)).toEqual(before);
+  expect(w.policyJobs()).toEqual(jobs);
   expect(w.policyCalls).toHaveLength(1);
 });
 
@@ -3346,7 +3329,7 @@ test.each([
   },
 );
 
-test('Properties keep suppression and last open while a route sweep is pending', async () => {
+test('Properties keep suppression and last open while a sweep is pending', async () => {
   const w = fixture(':memory:', undefined, false, 'scripted');
   // This input is formal, so the old raw input remains readable after a
   // generation bump. The personal overlay must still win that race.
@@ -3378,7 +3361,13 @@ test('Properties keep suppression and last open while a route sweep is pending',
         )!.route_generation,
     );
   const prior = generation();
-  w.credential('absent');
+  // An older policy starts a sweep of every row.
+  w.db.transaction((tx) => {
+    tx.db.run(
+      sql`UPDATE attention_user_policies SET policy_version = 'earlier'`,
+    );
+    w.judgments!.seed(tx);
+  });
   expect(generation()).toBeGreaterThan(prior);
   // No timers and no attention detail read: neither the sweep nor a
   // writer-side repair can run before these Properties reads.

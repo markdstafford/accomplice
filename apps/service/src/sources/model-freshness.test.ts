@@ -38,7 +38,8 @@ import { sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
 import { broker } from '../ai-broker.js';
 import { AiDispatchWriter, AiJobs } from '../ai-jobs.js';
-import { installGroupingRoute } from '../grouping.test-support.js';
+import { chooseModel } from '../ai-setup.test-support.js';
+import { unblockCheck } from '../ai-writer.js';
 
 type Mode = 'gap' | 'endpoint';
 
@@ -288,6 +289,7 @@ test.for(['gap', 'endpoint'] as const)(
       const dispatch = new AiDispatchWriter(
         db,
         jobs,
+        unblockCheck(jobs),
         undefined,
         fixture.clock.now,
       );
@@ -357,7 +359,7 @@ test.for(['gap', 'endpoint'] as const)(
           async generate(job, task, prompt, schema, guards, payload) {
             const result = await ai.generateStructured(
               job,
-              task,
+              task === 'conversation-summary' ? 'summary' : 'properties',
               prompt,
               schema,
               guards,
@@ -372,6 +374,7 @@ test.for(['gap', 'endpoint'] as const)(
                 model: result.provenance.model,
                 profileId: result.provenance.profileId,
                 profileRevision: result.provenance.revisionNumber,
+                identity: result.provenance.identity,
               },
             };
           },
@@ -392,7 +395,7 @@ test.for(['gap', 'endpoint'] as const)(
           async generate(job, prompt, schema, guards, payload, validate) {
             const result = await ai.generateStructured(
               job,
-              outcomeEvidenceTask,
+              'outcome-evidence',
               prompt,
               schema,
               guards,
@@ -408,6 +411,7 @@ test.for(['gap', 'endpoint'] as const)(
                 model: result.provenance.model,
                 profileId: result.provenance.profileId,
                 profileRevision: result.provenance.revisionNumber,
+                identity: result.provenance.identity,
               },
             };
           },
@@ -416,11 +420,8 @@ test.for(['gap', 'endpoint'] as const)(
       }
       formation.initialize();
       properties.seal();
+      const provider = chooseModel(db).connection('scripted').id;
       db.transaction((tx) => {
-        installGroupingRoute(tx);
-        tx.db.run(
-          sql`UPDATE ai_routes SET profile_id = 'fast' WHERE task = 'conversation-summary'`,
-        );
         writeSlackConnection(tx, sourceId, identity, wall(), false);
         writeSourceHealth(tx, sourceId, initialHealth(wall()), wall());
         intake.changed(tx, readSlackSource(tx.db)!, 'connected');
@@ -519,7 +520,7 @@ test.for(['gap', 'endpoint'] as const)(
           r.all(sql`
         SELECT j.key, r.state, r.reason, r.due_at AS dueAt
         FROM ai_check_retry r JOIN jobs j ON j.id = r.job_id
-        WHERE r.destination = 'scripted-grouping' ORDER BY j.key
+        WHERE r.destination = ${provider} ORDER BY j.key
       `),
         );
 

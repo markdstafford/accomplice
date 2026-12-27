@@ -18,18 +18,23 @@ const address: EndpointInput = {
 };
 
 /** Set AI up with the owner's edits, answering each provider check locally. */
-export function aiSetup(db: ApplicationDatabase) {
+export function aiSetup(
+  db: ApplicationDatabase,
+  known = ['scripted-model', 'other-model'],
+) {
   let edits = 0;
-  const edit = (value: Edit, models = ['scripted-model', 'other-model']) =>
+  const edit = (value: Edit, models = known) =>
     db.transaction((tx) => {
       const id = 'setup-' + ++edits;
       const plan = planEdit(tx.db, value, id, 1);
-      const results = plan.checks.map(({ endpoint }) => ({
+      const results = plan.checks.map(({ endpoint, credential }) => ({
         endpointId: endpoint.id,
         checkedAt: 1,
         connection: {
           status: 'valid' as const,
-          auth: 'not-applicable' as const,
+          auth: credential
+            ? ('verified' as const)
+            : ('not-applicable' as const),
           reason: null,
           checkedAt: 1,
         },
@@ -48,6 +53,9 @@ export function aiSetup(db: ApplicationDatabase) {
   return {
     edit,
     connection,
+    /** Save a key as if its slot already holds a made-up value. */
+    key: (id: string) =>
+      edit({ kind: 'credential', id, name: 'Scripted key', stage: true }),
     /** Connect a provider and save a profile for one of its models. */
     connect(
       id: string,

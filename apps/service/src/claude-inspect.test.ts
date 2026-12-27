@@ -400,7 +400,6 @@ test('installed adapter attests without a prompt and submits on exactly the chec
         ...claudeRuntime,
         identity: check!.identity,
         label: check!.label,
-        plan: 'team',
         revision: 1,
         model: claudeCandidate,
       },
@@ -545,7 +544,6 @@ test('abort does not prove that activity behind a confirmed handoff stopped', as
       ...claudeRuntime,
       identity: check.identity,
       label: check.label,
-      plan: 'team',
       revision: 1,
       model: claudeCandidate,
     } as const;
@@ -593,7 +591,6 @@ async function submitFrames(f: ReturnType<typeof fixture>) {
         ...claudeRuntime,
         identity: check.identity,
         label: check.label,
-        plan: 'team',
         revision: 1,
         model: claudeCandidate,
       },

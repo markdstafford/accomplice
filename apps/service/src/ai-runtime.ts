@@ -29,7 +29,7 @@ import {
   type Jobs,
 } from '@accomplice/jobs';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
-import { AiCheckRetries } from './ai-check-retry.js';
+import { AiCheckRetries, type RetryReason } from './ai-check-retry.js';
 import {
   connectionWait,
   type Admission,
@@ -41,6 +41,7 @@ import {
   budgetFor,
   inputWait,
   writeBudget,
+  type Budget,
 } from './ai-input-budget.js';
 import type { CallRequest, DispatchIdentity, Inference } from './ai-jobs.js';
 import { legacyModelSpendUncertain } from './ai-recover-dead.js';
@@ -83,6 +84,16 @@ export function callBasis(
     ]),
   };
 }
+
+/** What the owner reads about a question that may not be asked again. */
+const stopReasons = {
+  'budget-held': 'attempts-used-up',
+  'request-rejected': 'rejected',
+  refusal: 'refusal',
+  truncated: 'truncated',
+  empty: 'unreadable',
+  'schema-mismatch': 'unreadable',
+} as const satisfies Record<NonNullable<Budget['stop']>, RetryReason>;
 
 /**
  * Decides whether work may use a connection, and records what each call
@@ -155,14 +166,20 @@ export class AiRuntime {
     if (this.#abandoned(tx.db, connection.id))
       this.retries.wake(tx, connection.id);
     const { basis } = request;
-    const spent = basis && blocked === inputWait(basis.logicalKey);
-    const reason = !spent
+    const own = basis && blocked === inputWait(basis.logicalKey);
+    const reason = !own
       ? this.#waiting(tx.db, connection)
       : basis.input && inputOpen(tx.db, basis.input)
         ? 'send-unknown'
         : undefined;
     if (!reason) {
-      if (spent) this.retries.spent(tx, basis);
+      const stop =
+        own &&
+        this.#spent(tx.db, basis, {
+          key: request.job.key,
+          revisionId: request.revisionId,
+        });
+      if (stop) this.retries.spent(tx, basis, stop);
       return;
     }
     return this.retries.parkBeforeSend(
@@ -374,17 +391,27 @@ export class AiRuntime {
     if (basis) {
       const waiting = this.retries.block(db, basis);
       if (waiting) return waiting;
-      const prior = budget(db, basis.id);
       if (
-        prior?.stop ||
-        ((prior?.reservations ?? 0) >= 2 && retry?.mode !== 'next-day') ||
         (basis.input && inputOpen(db, basis.input)) ||
-        (!prior &&
-          history &&
-          legacyModelSpendUncertain(db, history.key, history.revisionId))
+        this.#spent(db, basis, history)
       )
         return inputWait(basis.logicalKey);
     }
+  }
+  /** Why this model may not be asked the question again. */
+  #spent(
+    db: ReadDatabase,
+    basis: BasisReference & { input?: string },
+    history?: { key: string; revisionId: string },
+  ): RetryReason | undefined {
+    const prior = budget(db, basis.id);
+    if (prior?.stop) return stopReasons[prior.stop];
+    const spent = prior
+      ? prior.reservations >= 2 &&
+        this.retries.basis(db, basis)?.mode !== 'next-day'
+      : history &&
+        legacyModelSpendUncertain(db, history.key, history.revisionId);
+    if (spent) return 'attempts-used-up';
   }
   /** The provider keeps refusing questions, so only a few may be open. */
   full(db: ReadDatabase, { connection }: SelectedModel, inFlight: number) {
@@ -515,10 +542,7 @@ export class AiRuntime {
       });
       if (basis) reason = inputWait(basis.logicalKey);
     } else if (outcome.invalid) {
-      const reasonCode =
-        outcome.invalid === 'refusal' || outcome.invalid === 'truncated'
-          ? outcome.invalid
-          : 'unreadable';
+      const reasonCode = stopReasons[outcome.invalid];
       const kind =
         outcome.invalid === 'truncated' || admission.mode === 'next-day'
           ? 'stopped'

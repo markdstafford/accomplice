@@ -269,6 +269,8 @@ test('a refused question that comes back tries the next model', async () => {
   s.ask('summary', 'one');
   await s.turn(24 * 3_600_000);
   expect(s.sent).toHaveLength(2);
+  // The owner can see why nothing happens.
+  expect(s.retries()).toMatchObject([{ state: 'stopped', reason: 'rejected' }]);
   await s.configure({ main: await s.profile(key, 'other-model') });
   await s.turn();
   expect(s.sent).toHaveLength(3);

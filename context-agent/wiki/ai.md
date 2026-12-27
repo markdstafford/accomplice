@@ -80,7 +80,7 @@
   check holds such work, so it asks again once that check passes. Every other stop needs a new model
   or a new question.
   Another input replaces the saved row, so a question that comes back has only its budget or its open
-  send left. A spent budget leaves an `inline` row, which nothing times: a new model wakes it, and it
+  send left. A spent budget stops it again, so the list says why, a new model wakes it, and it
   never keeps a released place. An open send leaves a `waiting` row, which the drain releases once
   the send ends. A second try after an unreadable answer is `inline` too, but it is owed: if its account
   pauses first, it is saved as `waiting` and asked once the account is back.

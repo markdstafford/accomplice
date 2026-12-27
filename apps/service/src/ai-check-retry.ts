@@ -400,14 +400,14 @@ export class AiCheckRetries {
     );
   }
 
-  /** It may not be asked again, so its place goes to the next check. */
-  spent(tx: DatabaseTransaction, basis: Basis) {
+  /** It may not be asked again. Say why, and give its place to the next check. */
+  spent(tx: DatabaseTransaction, basis: Basis, reason: RetryReason) {
     const row = this.basis(tx.db, basis);
-    if (row?.state !== 'released') return;
+    if (row?.state !== 'released' && row?.state !== 'inline') return;
     this.#save(tx, {
       ...row,
-      state: 'inline',
-      reason: 'attempts-used-up',
+      state: 'stopped',
+      reason,
       batch: false,
       dueAt: null,
       changedAt: this.now(),

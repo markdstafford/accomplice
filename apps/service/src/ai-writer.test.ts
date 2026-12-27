@@ -313,3 +313,57 @@ test('turning AI off after a call is inspected stops it before it is sent', asyn
     db.close();
   }
 });
+
+test('testing a connection reports the models that use it', () => {
+  const db = new ApplicationDatabase(':memory:');
+  try {
+    db.migrate();
+    chooseModel(db);
+    const writer = new AiWriter(
+      db,
+      new SecretMetadata(db),
+      composeJobs(db, () => undefined),
+      () => null,
+    );
+    const request: AiEditRequest = {
+      action: actionIdentity(
+        'fixture-test',
+        'testAiEndpoint',
+        { id: 'scripted' },
+        undefined,
+      ),
+      edit: { kind: 'test', id: 'scripted' },
+      nonce: 'fixture-test',
+      at: 2,
+    };
+    const prepared = writer.prepare(request);
+    if ('reply' in prepared) throw new Error('Expected a prepared edit');
+    expect(
+      writer.commit({
+        request,
+        stamp: prepared.stamp,
+        slot: null,
+        results: [
+          {
+            endpointId: 'scripted',
+            checkedAt: 3,
+            connection: {
+              status: 'valid',
+              reason: null,
+              auth: 'not-applicable',
+              checkedAt: 3,
+            },
+            models: [
+              { id: 'scripted-model', type: 'language', capabilities: {} },
+            ],
+          },
+        ],
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { endpointId: 'scripted', profiles: [{ status: 'ready' }] },
+    });
+  } finally {
+    db.close();
+  }
+});

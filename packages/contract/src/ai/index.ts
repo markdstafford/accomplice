@@ -26,7 +26,6 @@ export const aiReason = z.enum([
   'model-file-missing',
 ]);
 const setupStatus = z.enum(['unchecked', 'valid', 'invalid', 'missing']);
-const modelStatus = z.enum([...setupStatus.options, 'pending-download']);
 const readinessStatus = z.enum([
   'ready',
   'needs-setup',
@@ -197,6 +196,10 @@ export const aiEndpointRead = aiEndpoint.extend({
   catchingUp: z.boolean().optional(),
   runtime: aiRuntime.nullable(),
 });
+const readiness = z.strictObject({
+  status: readinessStatus,
+  reason: z.enum([...aiReason.options, 'credential-unavailable']).nullable(),
+});
 export const aiEndpointTest = z.strictObject({
   endpointId: id,
   checkedAt: time,
@@ -204,9 +207,9 @@ export const aiEndpointTest = z.strictObject({
     auth: z.enum(['unverified', 'verified', 'not-applicable', 'rejected']),
   }),
   profiles: z.array(
-    endpointCheck.extend({
+    readiness.extend({
       revisionId: id,
-      status: modelStatus,
+      checkedAt: time.nullable(),
       modelVerified: z.boolean(),
     }),
   ),
@@ -278,10 +281,6 @@ export const aiHistoryQuery = z.strictObject({
 export const aiHistory = z.strictObject({
   items: z.array(aiRevision),
   nextBeforeRevision: version.nullable(),
-});
-const readiness = z.strictObject({
-  status: readinessStatus,
-  reason: z.enum([...aiReason.options, 'credential-unavailable']).nullable(),
 });
 const runtime = {
   catchingUp: z.boolean().optional(),

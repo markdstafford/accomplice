@@ -20261,10 +20261,10 @@
                 "status": {
                   "type": "string",
                   "enum": [
-                    "unchecked",
-                    "valid",
+                    "ready",
+                    "needs-setup",
+                    "off",
                     "invalid",
-                    "missing",
                     "pending-download"
                   ]
                 },
@@ -20282,13 +20282,18 @@
                         "operation-unsupported",
                         "invalid-settings",
                         "runtime-unavailable",
-                        "model-file-missing"
+                        "model-file-missing",
+                        "credential-unavailable"
                       ]
                     },
                     {
                       "type": "null"
                     }
                   ]
+                },
+                "revisionId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
                 },
                 "checkedAt": {
                   "anyOf": [
@@ -20302,10 +20307,6 @@
                     }
                   ]
                 },
-                "revisionId": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-                },
                 "modelVerified": {
                   "type": "boolean"
                 }
@@ -20313,8 +20314,8 @@
               "required": [
                 "status",
                 "reason",
-                "checkedAt",
                 "revisionId",
+                "checkedAt",
                 "modelVerified"
               ],
               "additionalProperties": false

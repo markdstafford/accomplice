@@ -441,7 +441,10 @@ is held back (service down), the centered error state takes the banner's place.
 - AI profiles and endpoints use detail lists. The name opens the editor; the lines below it are
   read-only and align with the name.
 - Routing and usage are true data tables and keep a quiet row divider. Routing's editable field
-  column aligns with fields in the AI editors and Usage filters; stack filters above the Usage table.
+  column aligns with the Main model field above it, the AI editors and Usage filters; stack filters
+  above the Usage table. In a `fields` table, row names sit level with the text in their controls.
+  Lines and buttons under a control go inside its `SettingsControl` or `SettingsField`, so they
+  share its start edge and spacing.
 - All controls in a section share the same outer edges at a given size and density, including the secret
   reveal button and the full segmented track. Reserve the note and Retry space beside the control on
   wide pages. The narrow shell wraps navigation above the page and stacks labels above full-width

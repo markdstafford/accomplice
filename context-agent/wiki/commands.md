@@ -719,13 +719,19 @@ Run the focused Mac unit and browser tests with:
 pnpm nx run @accomplice/mac:test -- src/app.test.tsx src/settings src/topics
 ```
 
-For a manual walkthrough, run Vite from `apps/mac` with `pnpm exec vite` and open
-`/src/settings/browser.test-support.html` on its dev URL. This page uses only invented data; it
-does not connect to a service. It opens on To do, with conversation previews and a live
+For a manual walkthrough or screenshots, run `pnpm nx run @accomplice/mac:settings-fixture` and open
+`http://127.0.0.1:43129/src/settings/browser.test-support.html`. This page uses only invented data;
+it does not connect to a service, the Keychain or a data folder. It opens on To do, with conversation previews and a live
 Done, Mute and Undo loop. Use Browse all conversations to see Catch up and All, or App
 settings to inspect the Settings fixture. It accepts `scheme`, `density`, and `font` query
 parameters.
 Without `holdSaves=1`, fixture saves settle automatically.
+
+`ai` picks an AI state and `show` opens Settings at a page and then a tab, for example
+`?ai=waiting&show=AI,Subscriptions`. The states are `connected` (two Claude accounts, one API key, a
+main model and exceptions), `empty`, `waiting`, `timed-out`, `failed`, `already-connected`, `confirm`,
+`signed-out`, `review`, `unchecked`, `stopped` and `off`. Add `firstRun=1&show=Set up AI` for setup.
+In the page's console, `finishSignIn('morgan@example.test · Example Team')` ends a waiting sign-in.
 
 ## First run and Profile
 

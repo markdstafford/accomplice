@@ -923,8 +923,14 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   without waiting on credentials. `apps/mac/src/ai/incomplete-checks.tsx`
   shows the Routing table and reopens the standard preview with a fresh
   admission read.
-- `apps/mac/src/ai/` owns the Settings task profile selectors, editors, usage
-  and scoped embedding confirmation dialog. Profiles and Endpoints use the shared
+- `apps/mac/src/ai/` owns AI Settings and the setup page. `settings.tsx` reads everything and saves
+  every change; `routing.tsx` draws the main model, the switch and one row per check;
+  `subscriptions.tsx` the accounts and every sign-in state, all from the service's `signIn`, so
+  reopening shows the same state; `connection-status.tsx` the health lines and the button that leads
+  to the fix; `editors.tsx` the profile and endpoint forms. A form keeps the version it was opened
+  on, so a stale save is refused and keeps what was typed. `readiness.ts` decides when setup is done.
+  `settings/ai.test-support.ts` is the stateful fixture behind both the tests and the screenshots.
+  Profiles and Endpoints use the shared
   `DetailList` / `DetailListItem` in `packages/ui/src/components/display.tsx` for markerless semantic
   lists with aligned name buttons and details. Routing and Usage reuse the shared data table and field
   layout. Queries share the app TanStack cache; password fields never feed React state or mutation
@@ -987,8 +993,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   on a background turn and composes local model work and authoritative
   property clocks.
 - `packages/contract/src/ai/index.ts` and `routes.ts` define the typed status
-  operation; `apps/mac/src/ai/embedding-status.tsx` renders it below the Routing
-  selector with session-scoped polling. See [operating notes](embeddings.md).
+  operation; `apps/mac/src/ai/embedding-status.tsx` renders it in Routing's
+  read-only Embedding row with session-scoped polling. See [operating notes](embeddings.md).
 
 ## Design system
 

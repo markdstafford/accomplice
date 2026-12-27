@@ -259,6 +259,8 @@
   inline-size: calc(var(--settings-label) + var(--settings-field-gap));
 }
 .ac-ui-data-table[data-fields='true'] tbody th {
+  /* Level the name with the text inside the control beside it. */
+  padding-block-start: calc(var(--spacing-ui-2) + var(--spacing-ui-1));
   padding-inline-end: var(--settings-field-gap);
 }
 .ac-ui-checklist {
@@ -495,10 +497,11 @@
 .ac-ui-settings-content details ul {
   padding-inline-start: var(--spacing-ui-4);
 }
-.ac-ui-settings-input > p {
+.ac-ui-settings-input > p,
+.ac-ui-settings-input > [role='status'] > p {
   margin-block: var(--spacing-ui-1);
 }
-.ac-ui-settings-field:has(input[role='combobox']) > span {
+.ac-ui-settings-field:has([role='combobox']) > span {
   padding-block-start: var(--spacing-ui-1);
 }
 .ac-ui-settings-input > p[role='status'] {

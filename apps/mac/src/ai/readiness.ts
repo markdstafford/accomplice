@@ -1,12 +1,14 @@
-import { aiTasks, type RouteOutput } from '@accomplice/contract';
+import type { RouteOutput } from '@accomplice/contract';
 
-type Route = RouteOutput<'listAiRoutes'>['items'][number];
+type Step = Pick<
+  RouteOutput<'listAiReadiness'>['items'][number],
+  'check' | 'status' | 'reason'
+>;
 
 /** `setup` waits for the user; `unavailable` was set up and is not working. */
 export type AiReadiness = 'ready' | 'setup' | 'unavailable';
 
-const languageTasks = aiTasks.filter((task) => task !== 'embedding');
-const brokenReasons: ReadonlySet<Route['reason']> = new Set([
+const brokenReasons: ReadonlySet<Step['reason']> = new Set([
   'unauthorized',
   'unreachable',
   'model-unavailable',
@@ -15,12 +17,14 @@ const brokenReasons: ReadonlySet<Route['reason']> = new Set([
 ]);
 
 /** Embeddings are optional, so they never hold language features back. */
-export function aiReadiness(routes: readonly Route[]): AiReadiness {
-  const waiting = languageTasks
-    .map((task) => routes.find((route) => route.task === task))
-    .filter((route) => route?.status !== 'ready');
+export function aiReadiness(steps: readonly Step[]): AiReadiness {
+  const waiting = steps.filter(
+    ({ check, status }) => check !== 'search' && status !== 'ready',
+  );
   if (!waiting.length) return 'ready';
-  return waiting.every((route) => route && brokenReasons.has(route.reason))
+  return waiting.every(
+    ({ status, reason }) => status === 'off' || brokenReasons.has(reason),
+  )
     ? 'unavailable'
     : 'setup';
 }

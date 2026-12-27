@@ -5,21 +5,16 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { QueryClient } from '@tanstack/react-query';
 import {
   marker,
+  type AiConfiguration,
   slackCreateAppUrl,
   type Source,
   type ViewRow,
 } from '@accomplice/contract';
-import {
-  endpoint,
-  language,
-  embedding,
-  anotherSpace,
-} from './settings/ai.test-support.js';
+import { accounts, createAiFixture } from './settings/ai.test-support.js';
 import { App } from './app.js';
 import {
   createSettingsFixture,
   sampleSlackReconciliation,
-  unconnectedTeam,
 } from './settings/fixture.test-support.js';
 import { ScratchList } from './live/scratch-list.js';
 import type { ViewPresentation } from './live/use-live-view.js';
@@ -1749,10 +1744,8 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   const service = new Fixture();
   const cache = createClientCache();
   const baseFetch = service.fetch;
-  const credentials: unknown[] = [];
+  const ai = createAiFixture('connected');
   const newProfiles: unknown[] = [];
-  let ready = false;
-  let embeddingWrites = 0;
   let statusRequests = 0;
   let statusUnavailable = false;
   const identities: string[] = [];
@@ -1765,65 +1758,55 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
     nextCheckAtMs: 16_000,
   } as const;
   service.fetch = async (input, init = {}) => {
-    const path = new URL(String(input)).pathname;
-    if (!path.startsWith('/v1/ai/')) return baseFetch(input, init);
-    if (path === '/v1/ai/routes')
+    const url = new URL(String(input));
+    const path = url.pathname;
+    const saved = await ai.fetch(url, init);
+    if (!saved) return baseFetch(input, init);
+    if (path === '/v1/ai/configuration') {
+      const configuration = (await saved.json()) as AiConfiguration;
+      return json({
+        ...configuration,
+        checks: configuration.checks.map((step) => ({
+          ...step,
+          outputWarning:
+            paused && step.step === 'pair'
+              ? {
+                  limit: 1000,
+                  needed: 4096,
+                  reasoningCounts: true,
+                  truncatedCalls: 3,
+                }
+              : null,
+        })),
+      });
+    }
+    if (path === '/v1/ai/readiness') {
+      const { items } = (await saved.json()) as { items: object[] };
       return json({
         items: [
-          ...[
-            'grouping-judge',
-            'conversation-properties',
-            'conversation-summary',
-            'outcome-evidence',
-            'topic-assignment',
-            'attention',
-          ].map((task) => ({
-            task,
-            profileId: 'fast',
-            revisionId: 'fast:1',
-            version: 1,
-            runtime: paused && task === 'grouping-judge' ? runtime : null,
-            outputWarning:
-              paused && task === 'grouping-judge'
-                ? {
-                    limit: 1000,
-                    needed: 4096,
-                    reasoningCounts: true,
-                    truncatedCalls: 3,
-                  }
-                : null,
-            status: ready ? 'ready' : 'needs-setup',
-            reason: ready ? null : 'missing-credential',
-          })),
+          ...items.slice(0, -1),
           {
-            task: 'embedding',
-            profileId: 'local',
-            revisionId: 'local:1',
-            version: 1,
-            runtime: null,
-            outputWarning: null,
+            ...items.at(-1),
             status: 'invalid',
             reason: 'runtime-unavailable',
           },
         ],
       });
-    if (path === '/v1/ai/profiles' && init.method === 'POST') {
-      newProfiles.push(JSON.parse(String(init.body)));
-      return json(language, 201);
     }
-    if (path === '/v1/ai/subscription') return json(unconnectedTeam);
-    if (path === '/v1/ai/profiles' || path === '/v1/ai/catalog/profiles')
-      return json({ items: [language, embedding, anotherSpace] });
-    if (path === '/v1/ai/endpoints')
+    if (path === '/v1/ai/profiles' && init.method === 'POST')
+      newProfiles.push(JSON.parse(String(init.body)));
+    if (path === '/v1/ai/endpoints') {
+      const { items } = (await saved.json()) as { items: object[] };
       return json({
-        items: [{ ...endpoint, runtime: paused ? runtime : null }],
+        items: items.map((item) => ({
+          ...item,
+          runtime: paused ? runtime : null,
+        })),
       });
-    if (
-      path === '/v1/ai/endpoints/anthropic-default/test' &&
-      init.method === 'POST'
-    ) {
+    }
+    if (path === '/v1/ai/endpoints/anthropic-default/test')
       return json({
-        endpointId: endpoint.id,
+        endpointId: 'anthropic-default',
         checkedAt: 1000,
         connection: {
           status: 'invalid',
@@ -1841,8 +1824,6 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
           },
         ],
       });
-    }
-
     if (path === '/v1/ai/embeddings/status') {
       statusRequests++;
       if (statusUnavailable) return failure(503, 'storage_unavailable');
@@ -1866,45 +1847,11 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
         },
       });
     }
-    if (path === '/v1/ai/credentials' && init.method === 'GET')
-      return json({ items: credentials });
     if (path === '/v1/ai/credentials' && init.method === 'POST') {
-      const body = JSON.parse(String(init.body));
+      const body = JSON.parse(String(init.body)) as { secret: string };
       if (body.secret !== key) return failure(400, 'invalid_config');
       identities.push(new Headers(init.headers).get('idempotency-key')!);
-      const record = {
-        id: 'credential',
-        name: body.name,
-        version: 1,
-        keyPresent: true,
-        check: { status: 'unchecked', checkedAt: null },
-      };
-      credentials.splice(0, credentials.length, record);
       if (identities.length === 1) throw new Error('reply lost');
-      ready = true;
-      return json(record, 201);
-    }
-    if (path === '/v1/ai/routes/embedding' && init.method === 'PUT') {
-      embeddingWrites++;
-      const body = JSON.parse(String(init.body));
-      if (body.embeddingConfirmation) return failure(409, 'ai_edit_conflict');
-      return json(
-        {
-          error: {
-            code: 'ai_embedding_confirmation_required',
-            message: 'Review the embedding space change',
-            impact: {
-              kind: 'start-build',
-              servingSpaceId: null,
-              buildingSpaceId: 'space:default',
-              profileId: 'alternate',
-              model: 'Qwen',
-            },
-            embeddingConfirmation: 'a'.repeat(64),
-          },
-        },
-        409,
-      );
     }
     if (path === '/v1/ai/usage')
       return json({
@@ -1921,7 +1868,7 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
           },
         ],
       });
-    return failure(404, 'not_found');
+    return saved;
   };
   await mount(service, true, cache);
   await send(service, caught(1));
@@ -1931,7 +1878,6 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   expect(
     document.querySelector('[aria-label="Task routes"] tbody')?.children,
   ).toHaveLength(7);
-  expect(document.body.textContent).toContain('6 AI routes need setup.');
   expect(document.body.textContent).toContain(
     'local embedding runtime is not available',
   );
@@ -1971,11 +1917,17 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   const profileForm = document.querySelector<HTMLFormElement>(
     'form[aria-label="Profile editor"]',
   )!;
-  profileForm.querySelector<HTMLInputElement>('input[name="name"]')!.value =
-    'Invented draft';
-  profileForm.querySelector<HTMLInputElement>('input[name="model"]')!.value =
-    'invented-model';
-  await chooseOption('Endpoint', 'Anthropic');
+  const profileName = profileForm.querySelector('input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(profileName, 'Invented draft');
+    profileName.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await chooseOption('Provider', 'Anthropic');
+  await tick(25);
+  await chooseOption('Model', 'claude-haiku-5-5');
   await chooseOption('Effort', 'high');
   await click('Adaptive thinking');
   expect(newProfiles).toHaveLength(0);
@@ -1984,8 +1936,12 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
     {
       name: 'Invented draft',
       kind: 'language',
-      model: 'invented-model',
-      target: { kind: 'remote', endpointId: endpoint.id },
+      model: 'claude-haiku-5-5',
+      target: {
+        kind: 'remote',
+        connectionId: ai.connections.find(({ label }) => label === 'Anthropic')!
+          .id,
+      },
       settings: { effort: 'high', thinking: 'adaptive' },
     },
   ]);
@@ -2039,25 +1995,9 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   await act(() => button('Routing').click());
   expect(password.isConnected).toBe(false);
   expect(password.value).toBe('');
-  expect(document.body.textContent).not.toContain('AI routes need setup');
   expect(document.body.textContent).toContain(
     'local embedding runtime is not available',
   );
-  const embeddingSelect = () => combo('Embedding profile');
-  const requestChange = () => chooseOption('Embedding profile', 'Alternate');
-  await requestChange();
-  expect(document.body.textContent).toContain('Start a new embedding space?');
-  await act(async () => {
-    button('Confirm').click();
-    await vi.advanceTimersByTimeAsync(25);
-  });
-  expect(document.body.textContent).toContain('Review the current values');
-  expect(embeddingSelect().textContent).toContain('Local');
-  expect(embeddingWrites).toBe(2);
-  await requestChange();
-  expect(embeddingWrites).toBe(3);
-  expect(document.body.textContent).toContain('Start a new embedding space?');
-  await act(() => button('Cancel').click());
   await act(() => button('Usage').click());
   await tick(25);
   const table = document.querySelector('table[aria-label="AI usage"]');
@@ -2229,7 +2169,7 @@ test.each(['first run', 'Settings'])(
       .mockReturnValueOnce(failed.promise)
       .mockReturnValueOnce(succeeded.promise);
     const { native, fetch, openNativeSettings } = createSettingsFixture(
-      new URLSearchParams(firstRun ? 'firstRun=1' : ''),
+      new URLSearchParams(firstRun ? 'firstRun=1&ai=unchecked' : ''),
       waitForSave,
     );
     root = createRoot(host);
@@ -3680,7 +3620,7 @@ test('an empty To do says what it is waiting for and leads to All', async () => 
     const reply = await fixture.fetch(input, init);
     if (pathname === '/v1/views/local-todo/snapshot')
       return json({ ...(await reply.json()), items: [], count: 0 });
-    if (pathname === '/v1/ai/routes') {
+    if (pathname === '/v1/ai/readiness') {
       const { items } = (await reply.json()) as { items: object[] };
       return json({
         items: items.map((item) => ({
@@ -4151,15 +4091,16 @@ test('the Settings browser fixture connects through the real client and loads ea
 
   await click('AI');
   await tick(25);
-  expect(combo('Embedding profile').textContent).toBe('Local');
-  await chooseOption('Embedding profile', 'Alternate');
-  expect(combo('Embedding profile').textContent).toBe('Local');
+  const careful = 'Careful · ' + accounts.second;
+  expect(combo('Summary').textContent).toBe('Use main model');
+  await chooseOption('Summary', careful);
+  expect(combo('Summary').textContent).toBe('Use main model');
   expect(settingsPage().textContent).toContain('Could not save');
-  await chooseOption('Embedding profile', 'Alternate');
-  expect(combo('Embedding profile').textContent).toBe('Alternate');
+  await chooseOption('Summary', careful);
+  expect(combo('Summary').textContent).toBe(careful);
   await click('Profiles');
   await click('Add profile');
-  expect(combo('Kind').textContent).toBe('Language');
+  expect(combo('Provider').textContent).toBe('Select provider');
   await click('Endpoints and credentials');
   await click('Add endpoint');
   expect(combo('Protocol').disabled).toBe(false);

@@ -32,7 +32,7 @@ const ownerlessLabel = {
 type Status = Omit<AiIncompleteCheck, 'id' | 'conversation' | 'check'>;
 const reasonText: Record<Status['reason'], string> = {
   connection: "The AI provider didn't answer.",
-  session: "Accomplice couldn't connect to the Claude Team session.",
+  session: "Accomplice couldn't connect to this account.",
   timeout: 'The AI provider took too long to answer.',
   'rate-limited': 'The AI provider is limiting requests.',
   quota: 'Your AI account reached its usage or spending limit.',
@@ -45,13 +45,31 @@ const reasonText: Record<Status['reason'], string> = {
   truncated: 'The answer is longer than this AI profile allows.',
   interrupted: 'This check stopped before the answer arrived.',
   'service-stopped': 'Accomplice stopped before the answer arrived.',
-  'team-permission': "Claude Team isn't turned on for this check.",
+  'needs-setup': 'This check was waiting for AI setup.',
+  'send-unknown': 'The request may have been sent.',
   storage: "Accomplice couldn't save the answer.",
   'attempts-used-up': "Accomplice couldn't finish this check.",
-  'team-review':
-    "Claude Team didn't match the session or billing Accomplice expected.",
 };
-function nextStep(row: Status, ownerless: boolean) {
+const reasonFor = ({ reason, condition }: Status) =>
+  condition === 'review'
+    ? 'The account or billing settings need review.'
+    : reason === 'send-unknown'
+      ? reasonText[reason]
+      : condition === 'off'
+        ? 'AI is off.'
+        : condition === 'setup'
+          ? 'This check is waiting for AI setup.'
+          : reasonText[reason];
+function nextStep(row: Status, ownerless: boolean, fixedLimit: boolean) {
+  switch (row.condition) {
+    case 'off':
+      // The reason says it already, unless there is more to say.
+      return row.reason === 'send-unknown' ? 'AI is off.' : undefined;
+    case 'setup':
+      return 'Connect a provider, choose a model, and turn on AI in AI Settings.';
+    case 'review':
+      return 'Review the connection in AI Settings to continue this check.';
+  }
   if (row.reason === 'key')
     return 'Check the key in Endpoints and credentials.';
   if (row.reason === 'settings')
@@ -63,8 +81,6 @@ function nextStep(row: Status, ownerless: boolean) {
       return 'Accomplice will try again after it tests the connection.';
     case 'storage':
       return 'Accomplice will continue when it can save again.';
-    case 'team-review':
-      return 'Review Claude Team settings to continue this check.';
     case 'soon':
       return 'Accomplice will try again soon.';
     case 'dated': {
@@ -80,12 +96,12 @@ function nextStep(row: Status, ownerless: boolean) {
       return 'Accomplice will try again on ' + date + ' at ' + time + '.';
     }
     case 'stopped':
-      if (row.reason === 'input-too-long' && !row.team)
+      if (row.reason === 'input-too-long')
         return ownerless
           ? 'To check it, choose a profile that accepts longer content.'
           : 'To check it, choose a profile that accepts longer conversations.';
       if (row.reason === 'truncated')
-        return row.team
+        return fixedLimit
           ? 'To check it, choose a profile that allows longer answers.'
           : 'To check it, raise the output limit in Profiles.';
       return ownerless
@@ -97,11 +113,14 @@ function nextStep(row: Status, ownerless: boolean) {
 function CheckStatus({
   row,
   ownerless = false,
+  fixedLimit,
 }: {
   row: Status;
   ownerless?: boolean;
+  fixedLimit: boolean;
 }) {
-  const reason = reasonText[row.reason];
+  const reason = reasonFor(row);
+  const next = nextStep(row, ownerless, fixedLimit);
   return (
     <>
       <p>
@@ -109,7 +128,7 @@ function CheckStatus({
           ? reason.replace('This conversation', 'This content')
           : reason}
       </p>
-      <p>{nextStep(row, ownerless)}</p>
+      {next && <p>{next}</p>}
     </>
   );
 }
@@ -128,11 +147,14 @@ export function IncompleteChecks({
   accessEpoch,
   timeline,
   refreshVersion,
+  fixedLimit,
 }: {
   session: Session;
   accessEpoch: number;
   timeline?: TimelineEnvironment | undefined;
   refreshVersion: number;
+  /** The model this check uses has no output limit the owner can raise. */
+  fixedLimit: (check: AiCheckKind) => boolean;
 }) {
   const [pages, setPages] = useState<string[]>([]);
   const after = pages.at(-1);
@@ -229,7 +251,10 @@ export function IncompleteChecks({
                       </td>
                       <td>{checkLabel[item.check]}</td>
                       <td>
-                        <CheckStatus row={item} />
+                        <CheckStatus
+                          row={item}
+                          fixedLimit={fixedLimit(item.check)}
+                        />
                       </td>
                     </tr>
                   );
@@ -259,7 +284,11 @@ export function IncompleteChecks({
               {data.other.map((item) => (
                 <div key={JSON.stringify(item)}>
                   <p>{ownerlessLabel[item.check]}</p>
-                  <CheckStatus row={item} ownerless />
+                  <CheckStatus
+                    row={item}
+                    ownerless
+                    fixedLimit={fixedLimit(item.check)}
+                  />
                 </div>
               ))}
             </>

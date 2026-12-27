@@ -413,9 +413,7 @@ test('a provider without a model list uses the names the owner typed', async () 
 
   provider = { models: ['small'] };
   await edit({ kind: 'test', id: 'gateway' });
-  await expect(typed(['typed'])).rejects.toThrow(
-    'ai_action_unsupported',
-  );
+  await expect(typed(['typed'])).rejects.toThrow('ai_action_unsupported');
 });
 
 test('renaming a key changes nothing, and replacing it needs a fresh check', async () => {

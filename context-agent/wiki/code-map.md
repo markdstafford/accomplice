@@ -929,7 +929,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `subscriptions.tsx` the accounts and every sign-in state, all from the service's `signIn`, so
   reopening shows the same state; `connection-status.tsx` the health lines and the button that leads
   to the fix; `editors.tsx` the profile and endpoint forms. A form keeps the version it was opened
-  on, so a stale save is refused and keeps what was typed. `readiness.ts` decides when setup is done.
+  on, so a stale save is refused and keeps what was typed. `readiness.ts` decides when setup is done
+  and when a signed-out account or a rejected key needs the owner.
   `settings/ai.test-support.ts` is the stateful fixture behind both the tests and the screenshots.
   Profiles and Endpoints use the shared
   `DetailList` / `DetailListItem` in `packages/ui/src/components/display.tsx` for markerless semantic

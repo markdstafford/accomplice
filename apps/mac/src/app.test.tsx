@@ -3652,6 +3652,51 @@ test('an empty To do says what it is waiting for and leads to All', async () => 
   expect(options().length).toBeGreaterThan(0);
 });
 
+test.each([
+  ['unauthorized', null, true],
+  ['rate-limited', 16_000, false],
+  ['server-error', 16_000, false],
+] as const)(
+  'an empty To do asks for a paused provider only when the owner must act: %s',
+  async (failureClass, nextCheckAtMs, owner) => {
+    const fixture = createSettingsFixture();
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const { pathname } = new URL(String(input));
+      const reply = await fixture.fetch(input, init);
+      if (pathname === '/v1/views/local-todo/snapshot')
+        return json({ ...(await reply.json()), items: [], count: 0 });
+      if (pathname === '/v1/ai/readiness') {
+        const { items } = (await reply.json()) as { items: object[] };
+        return json({
+          items: items.map((item) => ({
+            ...item,
+            status: 'ready',
+            reason: null,
+            runtime: {
+              state: 'paused',
+              failureClass,
+              sinceMs: 1000,
+              nextCheckAtMs,
+            },
+          })),
+        });
+      }
+      return reply;
+    };
+    root = createRoot(host);
+    await act(async () =>
+      root!.render(<App native={fixture.native} fetch={fetch} />),
+    );
+    await tick(100);
+    expect(host.textContent).toContain(
+      owner ? 'AI isn’t working right now' : 'No items yet',
+    );
+    expect(host.textContent).not.toContain(
+      owner ? 'No items yet' : 'To do needs AI',
+    );
+  },
+);
+
 test('a view the user emptied says it is clear', async () => {
   const { native, fetch } = createSettingsFixture();
   root = createRoot(host);

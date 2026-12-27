@@ -188,8 +188,9 @@ test.each([
     s.answers.models = (key) =>
       key === 'Bearer another-key-with-an-ending-9b1c' ? answer() : models(key);
     const edit = replace(s, id);
+    const request = randomUUID();
     const again = () =>
-      s.edit(edit, 'another-key-with-an-ending-9b1c', 'one-request');
+      s.edit(edit, 'another-key-with-an-ending-9b1c', request);
     // Nothing was saved, so asking again checks the key again.
     for (const reply of [await again(), await again()])
       expect(reply).toMatchObject({ status: 422, body: { error: { code } } });

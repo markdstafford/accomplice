@@ -881,7 +881,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   Browse until a safe snapshot exists. Refresh can promote a short ordered prefix
   during import; the legacy whole-prefix eligibility rebuild is still in `visibility/replay.ts`.
 - `packages/ai/src/tasks.ts` owns the language steps (`checkSteps`) and `routing.ts` the one
-  answer to which model a step uses (`resolveCheck`). `connections.ts` owns connections, bindings and
+  answer to which model a step uses (`resolveCheck`; tests in `apps/service/src/ai-routing.test.ts`). `connections.ts` owns connections, bindings and
   saved model lists; `claude.ts` the checked Claude account shape; `defaults.ts` the embedding
   seed. Tables are in `schema.ts` and `schema/connections.ts` (migration 0049).
   `configuration.ts` plans an edit against a snapshot, applies it, and records readiness

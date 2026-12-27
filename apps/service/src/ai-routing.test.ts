@@ -9,8 +9,6 @@ import {
   rejectModel,
   type Edit,
   type ReadinessKey,
-} from './configuration.js';
-import {
   activateBinding,
   connectionById,
   connectionForEndpoint,
@@ -18,17 +16,17 @@ import {
   createConnection,
   saveCatalog,
   type AccountEvidence,
-} from './connections.js';
-import { ConfigError, type ProfileInput } from './config.js';
-import { checkProvider } from './provider.js';
-import {
+  ConfigError,
+  type ProfileInput,
+  checkProvider,
   checkConfigured,
   historicalIdentity,
   resolveCheck,
   resultIdentity,
-} from './routing.js';
-import { aiSubscriptionBindings } from './schema/connections.js';
-import { recipes, type Recipe } from './tasks.js';
+  aiSubscriptionBindings,
+  recipes,
+  type Recipe,
+} from '@accomplice/ai';
 
 let db: ApplicationDatabase;
 let nonce: number;

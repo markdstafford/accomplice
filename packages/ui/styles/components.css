@@ -591,6 +591,7 @@
 }
 .ac-ui-banner {
   display: flex;
+  gap: var(--spacing-ui-2);
   padding: var(--spacing-ui-2);
   font-size: inherit;
 }

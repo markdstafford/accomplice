@@ -339,7 +339,7 @@ lab in every state listed.
 | Toast | Overlay treatment; bottom center of the content area; one at a time. |
 | Badge (pill) | ok, warn, danger, accent, plain; with or without a dot. Plain uses a control outline and muted text without a fill. |
 | Tag, select value | See Rows. |
-| Banner | Warn and danger tints. The text wraps; an optional `action` stays at the end. |
+| Banner | Warn and danger tints. One 8px step around and between the icon, text and action. The text wraps; an optional `action` stays at the end. |
 | Key cap | See Keyboard. |
 | Undo marker | See Feedback. |
 | State pane | Empty, error. See States. |

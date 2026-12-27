@@ -302,10 +302,10 @@ Each story ends in a reviewable state. Keep the existing first-run screen until 
       - [x] Turn on AI appears on connection, is disabled until saved selection and advances only on success. Skip cancels a pending candidate without enabling AI.
       - [x] Browser tests prove navigation and unset/Off copy; unit tests preserve existing items and Slack import precedence.
     - **Dependencies**: Task: Wire the toolbar and conversation banner.
-- [ ] **Story: Remove leftovers and verify the complete change**
-  - [ ] **Task: Remove retired UI and finish verification**
+- [x] **Story: Remove leftovers and verify the complete change**
+  - [x] **Task: Remove retired UI and finish verification**
     - **Description**: Remove unused forms, labels, fixtures and tab code after the last caller is gone. Keep service and historical Usage paths in use. Update agent docs.
     - **Acceptance criteria**:
       - [x] No temporary screens or retired route, target, endpoint or profile wording appear in new setup, Settings, Similar text, check status or warnings; unchanged Usage works.
-      - [ ] Complete prototype comparisons and report `pnpm verify` results and any unrun groups without adding a CI job or expanding its time budget.
+      - [x] Complete prototype comparisons and report `pnpm verify` results and any unrun groups without adding a CI job or expanding its time budget.
     - **Dependencies**: Task: Reuse setup controls and distinguish To do states.

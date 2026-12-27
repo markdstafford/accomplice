@@ -70,16 +70,16 @@ Keep unchanged endpoint, credential, generic status, retry and usage copy. The p
 | `Connected — dispatch off`; `Ready to enable`; `Enabled` | `Connected`; show the global switch in Routing. |
 | `Accomplice couldn't connect to the Claude Team session.` | `Accomplice couldn't connect to this account.` |
 | `Sign in again if needed, and check the same account, model, and runtime before resuming.` | `Check this connection or sign in again.` |
-| `No request was sent. Check the same connection, then resume.` | `No request was sent. Check this connection and try again.` |
+| `No request was sent. Check the same connection, then resume.` | Remove. |
 | `A prior request may have been sent. Accomplice is keeping this check for your review, even if you change its route.` | `A request may have been sent. Accomplice is keeping this check for review.` (connected identity/billing hold only) |
-| `Dispatch waits for a new check of the same account, model, and runtime.` | `Accomplice will check the connection before sending again.` |
+| `Dispatch waits for a new check of the same account, model, and runtime.` | Remove. |
 | `Review the account or billing path independently. Signing in again cannot clear this pause.` | `Review the account and billing settings before continuing. Signing in again does not clear this hold.` |
 | `I reviewed the account and billing settings.`; `Resume`; `Resume Claude Team tasks` | Keep checkbox copy; `Acknowledge and resume`; `Review held request`. |
-| — | `The request may have been sent. A retry may use your allowance again.`; `The request stays in history. Accomplice could not safely retry the original check.` |
+| — | `The request may have been sent. A retry may use your allowance again.` |
 | `This profile does not match the checked seat, model, and runtime.` | Remove. |
 | `The runtime does not yet verify isolation and the checked account through submission.` | `This connection cannot safely send this check.` |
-| `Required input and completion controls are not verified for this recipe and limit.` | `This model cannot use the selected limits for this check.` |
-| `The runtime cannot preserve the explicit effort or thinking settings.` | `This model cannot use the selected effort or thinking settings.` |
+| `Required input and completion controls are not verified for this recipe and limit.` | Remove. |
+| `The runtime cannot preserve the explicit effort or thinking settings.` | Remove. |
 | `Partially compatible.`; `Waiting: {recipe labels}.`; `Tasks to enable or resume`; `{task} — {profile}` in grant chooser/confirmation; `No compatible tasks selected in Routing.`; `Enabled tasks: {tasks}.`; `This task is not enabled.` | Remove. |
 | `Enable`; `Disable`; `Enable Claude Team tasks` | `Turn AI on`; `Turn AI off`; `Turn AI on`. |
 | `Claude Team · {account} · {model}` in enable/review; `Claude Team · {account} · {model}. Dispatch stays off.` in seat selection | Remove. |
@@ -98,7 +98,7 @@ Keep unchanged endpoint, credential, generic status, retry and usage copy. The p
 | `Claude Team didn't match the session or billing Accomplice expected.`; `Review Claude Team settings to continue this check.` | `The account or billing settings need review.`; `Review the connection in AI Settings to continue this check.` |
 | Existing longer-conversation/content and longer-answer/raise-output-limit hints | Keep; choose by size evidence and whether the cap can be raised, not provider kind. |
 | `Claude Team submissions` | `Subscription submissions` |
-| — | `Provider type`; `API provider`; `Loading models…`; `Models are unavailable`; `Clear main model`; column headings `Check` and `Model`; row names `Grouping`, `Details`, `Summary`, `Outcome`, `Topics`, `Attention`. |
+| — | `Loading models…`; `Models are unavailable`; `Clear main model`; column headings `Check` and `Model`; row names `Grouping`, `Details`, `Summary`, `Outcome`, `Topics`, `Attention`. |
 
 ## Technical changes
 
@@ -263,9 +263,9 @@ Use authenticated typed REST under `/v1/ai`, with version fences and mutation re
 
 | Route | Contract |
 |---|---|
-| `GET /connections`, `GET /connections/:id` | ID, kind, name, safe login label/state, neutral status/reason, next action/deadline, version, billing, capabilities, current candidate/review summary. No archived reviews, paths or secrets. |
+| `GET /connections` | ID, kind, name, safe login label/state, neutral status/reason, next action/deadline, version, billing, capabilities, current candidate/review summary. No archived reviews, paths or secrets. |
 | `POST /connections` | Create subscription setup or a validated API address/protocol with private key input or credential reference. Creation alone permits no send. |
-| `POST /connections/:id/actions` | `start-sign-in`, `sign-in-again`, `confirm-account`, `cancel-sign-in`, `recheck`, `review-hold`, `replace-key`, `edit-connection`, `edit-typed-models`, `refresh-models`, `disconnect`. Use attempt/incident IDs where applicable. Async actions return accepted and pollable state. |
+| `POST /connections/:id/actions` | `start-sign-in`, `sign-in-again`, `confirm-account`, `cancel-sign-in`, `recheck`, `review-hold`, `replace-key`, `edit-typed-models`, `disconnect`. `recheck` also reads the model list. Use attempt/incident IDs where applicable. Async actions return accepted and pollable state. |
 | `GET /models` | One or all active connections; paged IDs/types, source, capabilities and freshness. |
 | `GET /configuration`, `PATCH /configuration` | Main, Enable, effective choice and follow/override per registered step. Atomic edits; clear-main forces Off; no embedding writes. |
 | `GET`, `POST /credentials`; `PUT /credentials/:id`; `GET`, `POST /endpoints`; `PUT /endpoints/:id`; `POST /endpoints/:id/test` | Keep existing forms and contracts; share writer operations and project endpoint state from its connection. |
@@ -297,16 +297,16 @@ CI checks emitted writer/SDK IPC, restart and schema-48 upgrade including strict
 
 The app and its tests may be broken between stages. No stage keeps an old setting, route or sending branch alive for a later one. Each stage ends with its listed result, checked by tests that set AI up the way the owner does, through the API.
 
-- [ ] **Stage 1: Connections and model settings**
+- [x] **Stage 1: Connections and model settings**
   - Migration 0049, connections, bindings, saved model lists, the main model, a choice for each check, the switch and result identity. Remove the per-task language routes, the per-task grant and the singleton subscription settings, along with the code that reads them.
   - **Result**: A schema-48 database with usage, vectors, waiting checks, bindings and a held call opens with AI off and no language setup, and keeps its history, retry floors and links. Every read of "which model runs this check" goes through one function with no fallback. The `packages/ai` and store tests pass.
-- [ ] **Stage 2: One sending path**
+- [x] **Stage 2: One sending path**
   - One prepare, permit, send and settle path for the queue, API keys, Claude subscriptions and grouping maintenance. Address retries, health, timers, holds and recovery by connection. Fix both pause bugs. Move `attention:evaluate` to the adapters, with live scoring kept. The configuration API is live, and first-run setup and the service tests use it.
   - **Result**: The service works again from end to end with fake providers. With two connections of one kind and one API key, stopping any one leaves the other two sending. Nothing is sent while AI is off, including after first-run setup. Turning AI off, or changing the model or connection, stops a check that has a permit but has not been released. Confirming the same account again leaves every choice working. A 300,000-character API request reaches fake transport, and a smaller comparable limit stops it. All service integration tests pass.
-- [ ] **Stage 3: Separate Claude sign-ins**
+- [x] **Stage 3: Separate Claude sign-ins**
   - An isolated folder for each connection; sign in, cancel, time limit, sign in again, confirm a different account, refuse a duplicate, disconnect and restart; the wider paid plans.
   - **Result**: First sign-in connects without a second question. Only signing in again with a different account asks. Cancel, refusal, timeout and restart keep the old sign-in and stop the helper. Two fake accounts use different folders. An unpaid account, or missing or unexpected plugin evidence, cannot send.
-- [ ] **Stage 4: Settings**
+- [x] **Stage 4: Settings**
   - The connection, model and configuration APIs in full; the existing Settings pages on them; typed model names; the approved wording.
   - **Result**: Every visible string matches the wording table or existing copy. Grouping is one row that sets all its steps, and Attention is one row. A failed refresh keeps the earlier list. Mac and browser tests cover the new controls.
 - [ ] **Stage 5: Finish**

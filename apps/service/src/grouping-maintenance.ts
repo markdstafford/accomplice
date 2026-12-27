@@ -122,7 +122,8 @@ export async function runGroupingMaintenance(
     }
     const db = database;
     const metadata = new SecretMetadata(db);
-    const slots =
+    // Made only when a key is read. Only macOS has a Keychain.
+    const keySlots = () =>
       options.slots ??
       (settings.secretStore === 'keychain'
         ? KeychainSecretStore.privateSlots(join(account, 'keychain-slots.lock'))
@@ -136,8 +137,9 @@ export async function runGroupingMaintenance(
       api: apiAdapter(
         {
           async readAi(name) {
-            if (!slots) throw new StorageUnavailable();
             try {
+              const slots = keySlots();
+              if (!slots) throw new StorageUnavailable();
               return await readManagedAi(
                 { locateSecret: async (key) => metadata.locate(key) },
                 slots,

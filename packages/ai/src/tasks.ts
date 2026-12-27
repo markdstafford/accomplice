@@ -59,11 +59,13 @@ export const recipesFor = (task: LanguageTask) =>
 export const asksRecipe = {
   task: 'asks',
   routingKey: 'attention',
+  steps: { generate: 'ask-generation', check: 'ask-reply' },
   promptVersion: { generate: 2, check: 3 },
 } as const;
 
 export const attentionRulesRecipe = {
   task: 'attention-rules',
+  step: 'unstructured-rules',
   routingKey: 'attention',
   promptVersion: 2,
 } as const;

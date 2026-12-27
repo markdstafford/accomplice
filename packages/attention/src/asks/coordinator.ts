@@ -145,7 +145,10 @@ type Guards = DomainGuards & {
 export interface AttentionOptions extends InputsPort {
   now?: () => number;
   modelConfigured?(tx: DatabaseTransaction): boolean;
-  selectRoute?(db: ReadDatabase): ModelRecipeRoute | undefined;
+  selectRoute?(
+    db: ReadDatabase,
+    mode: 'generate' | 'check',
+  ): ModelRecipeRoute | undefined;
   exhaustReplyRetry?(
     tx: DatabaseTransaction,
     key: string,
@@ -278,7 +281,7 @@ export class Attention {
             const same =
               value.state !== 'pending' &&
               value.stale &&
-              this.#routeMatches(value, this.options.selectRoute?.(tx.db)) &&
+              this.#routeMatches(tx.db, value) &&
               owner.generationFingerprint &&
               this.#captureInput(tx, binding, address).fingerprint ===
                 owner.generationFingerprint;
@@ -294,16 +297,13 @@ export class Attention {
     jobs.registerRecovery((tx) => this.seed(tx));
   }
 
-  #routeMatches(value: PropertyValue, route: ModelRecipeRoute | undefined) {
+  /** Is the model that made these asks still the one its own step would use? */
+  #routeMatches(db: ReadDatabase, value: PropertyValue) {
     if (!this.options.selectRoute) return true;
     const details = value.provenance?.details;
-    return (
-      !!route &&
-      !!details &&
-      'profileId' in details &&
-      details.profileId === route.profileId &&
-      details.profileRevision === route.profileRevision
-    );
+    if (!details || !('profileId' in details)) return false;
+    const mode = ('mode' in details && details.mode) || 'generate';
+    return !!this.options.selectRoute(db, mode)?.made(details);
   }
 
   #ensureRow(
@@ -1333,11 +1333,11 @@ export class Attention {
       }
       if (mode === 'generate' && currentConversationHistoryImport(tx.db))
         return { hold: heldImport };
-      const route = this.options.selectRoute?.(tx.db);
+      const route = this.options.selectRoute?.(tx.db, mode);
       if (
         mode === 'generate' &&
         prior.state !== 'pending' &&
-        this.#routeMatches(prior, route) &&
+        this.#routeMatches(tx.db, prior) &&
         owner.generationFingerprint === input.fingerprint
       ) {
         this.#model.setStale(tx, item.itemId, false);
@@ -1360,7 +1360,7 @@ export class Attention {
         mode === 'generate' &&
         prior.state !== 'pending' &&
         !prior.stale &&
-        this.#routeMatches(prior, route) &&
+        this.#routeMatches(tx.db, prior) &&
         owner.acceptedRevision > 0 &&
         owner.generationFingerprint &&
         prior.provenance?.origin === 'model' &&
@@ -1457,7 +1457,7 @@ export class Attention {
       },
       notSuperseded: (db) => {
         const current = rowState(db, binding.viewer, address);
-        const selected = this.options.selectRoute?.(db);
+        const selected = this.options.selectRoute?.(db, mode);
         if (
           selected?.profileId !== route?.profileId ||
           selected?.profileRevision !== route?.profileRevision ||
@@ -1582,10 +1582,12 @@ export class Attention {
           {
             task: asksRecipe.task,
             routingKey: asksRecipe.routingKey,
+            mode,
             provider: result.provenance.provider,
             model: result.provenance.model,
             profileId: result.provenance.profileId,
             profileRevision: result.provenance.profileRevision,
+            identity: result.provenance.identity,
             promptVersion: asksRecipe.promptVersion[mode],
             inputFingerprint: capturedFingerprint,
             messagesRead: input.model.messagesRead,

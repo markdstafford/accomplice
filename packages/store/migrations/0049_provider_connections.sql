@@ -239,6 +239,8 @@ DELETE FROM ai_job_resolutions WHERE task <> 'embedding' AND EXISTS (
     AND j.state IN ('pending', 'running', 'blocked')
 );
 --> statement-breakpoint
+ALTER TABLE `attention_refresh` DROP COLUMN `route_identity`;
+--> statement-breakpoint
 ALTER TABLE `ai_check_retry` ADD `recipe` text;
 --> statement-breakpoint
 UPDATE ai_check_retry SET recipe = CASE task

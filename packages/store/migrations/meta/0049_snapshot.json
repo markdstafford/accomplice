@@ -3421,13 +3421,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "route_identity": {
-          "name": "route_identity",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
         "route_generation": {
           "name": "route_generation",
           "type": "integer",

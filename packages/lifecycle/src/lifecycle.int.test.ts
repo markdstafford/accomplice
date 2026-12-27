@@ -34,9 +34,19 @@ import type { OutcomeEvidence } from './status.js';
 const sourceId = 'test-source';
 const viewer = 'Priya';
 const epoch = 1_800_000_000_000;
-const route = { profileId: 'fast', profileRevision: 1 };
+const route = {
+  profileId: 'fast',
+  profileRevision: 1,
+  identity: 'fixture-model',
+  // A result from before identities were saved is matched by its own revision.
+  made: (saved: { profileId: string; identity?: string | undefined }) =>
+    (saved.identity ?? (saved.profileId === 'fast' && 'fixture-model')) ===
+    'fixture-model',
+};
 const fakeProvenance = {
-  ...route,
+  profileId: route.profileId,
+  profileRevision: route.profileRevision,
+  identity: route.identity,
   provider: 'scripted',
   model: 'lifecycle-test',
 };
@@ -208,6 +218,7 @@ function fixture(
           model: 'lifecycle-test',
           profileId: 'fast',
           profileRevision: 1,
+          identity: route.identity,
           provider: 'scripted',
           task: 'outcome-evidence',
         },
@@ -1526,8 +1537,8 @@ test('legacy model slots make no boot or unchanged obligation calls and learn on
       tx.db.run(sql`UPDATE property_provenance
       SET details=CASE
         WHEN json_extract(details, '$.task') IN ('conversation-summary', 'conversation-properties')
-        THEN json_set(json_remove(details, '$.inputFingerprint', '$.coverage'), '$.promptVersion', 1)
-        ELSE json_remove(details, '$.inputFingerprint', '$.witnessSelector')
+        THEN json_set(json_remove(details, '$.identity', '$.inputFingerprint', '$.coverage'), '$.promptVersion', 1)
+        ELSE json_remove(details, '$.identity', '$.inputFingerprint', '$.witnessSelector')
       END
       WHERE origin='model'`),
     );

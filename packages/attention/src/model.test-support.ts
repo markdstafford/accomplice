@@ -1,5 +1,13 @@
 import { referenceAddress, type ReferenceTarget } from '@accomplice/markdown';
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
+import {
+  applyEdit,
+  connectionForEndpoint,
+  languageSettingsRow,
+  planEdit,
+  readinessChange,
+  type Edit,
+} from '@accomplice/ai';
 import {
   Conversations,
   registerConversationTuning,
@@ -21,6 +29,7 @@ import {
   ApplicationDatabase,
   ConfigurationStore,
   NamespaceRegistry,
+  type DatabaseTransaction,
 } from '@accomplice/store';
 import { vi } from 'vitest';
 import { Attention, type AttentionOptions } from './asks/coordinator.js';
@@ -48,11 +57,85 @@ const provenance = {
 type RulesInput = ReturnType<typeof recipeInput>;
 type Occurrences = { kind: string; target: ReferenceTarget }[];
 
+/** Settings as an owner changes them, with a made-up provider that always answers. */
+function settings(
+  db: ApplicationDatabase,
+  changed: (tx: DatabaseTransaction) => void,
+) {
+  db.changeLog.registerKind('ai.readiness.changed', readinessChange);
+  let edits = 0;
+  const edit = (value: Edit) =>
+    db.transaction((tx) => {
+      const id = 'edit-' + ++edits;
+      const plan = planEdit(tx.db, value, id, Date.now());
+      const checked = plan.checks.map(({ endpoint }) => ({
+        endpointId: endpoint.id,
+        checkedAt: Date.now(),
+        connection: {
+          status: 'valid' as const,
+          auth: 'not-applicable' as const,
+          reason: null,
+          checkedAt: Date.now(),
+        },
+        models: ['fake', 'other'].map((id) => ({
+          id,
+          type: 'language' as const,
+          capabilities: {},
+        })),
+      }));
+      applyEdit(tx, plan, checked, id, Date.now(), () => {});
+      changed(tx);
+    });
+  const connection = (id: string) =>
+    db.read((r) => connectionForEndpoint(r, id))!;
+  return {
+    /** Connect a provider and use one of its models for every check. */
+    choose(id: string, model: string) {
+      edit({
+        kind: 'endpoint',
+        id,
+        value: {
+          name: 'Fixture',
+          protocol: 'openai-compatible',
+          baseAddress: 'http://127.0.0.1:8000',
+          credentialId: null,
+          allowInsecureLoopback: true,
+        },
+      });
+      edit({
+        kind: 'profile',
+        id,
+        value: {
+          name: 'Fixture',
+          kind: 'language',
+          model,
+          target: { kind: 'remote', connectionId: connection(id).id },
+          settings: {},
+        },
+      });
+      edit({
+        kind: 'configuration',
+        expectedVersion: db.read(languageSettingsRow).version,
+        main: id,
+        enabled: true,
+      });
+    },
+    disconnect: (id: string) =>
+      edit({
+        kind: 'disconnect',
+        id: connection(id).id,
+        expectedVersion: connection(id).version,
+      }),
+  };
+}
+
 export function modelFixture(
   options: {
     ask?: (input: RecipeInput) => unknown | Promise<unknown>;
     rule?: (input: RulesInput) => unknown | Promise<unknown>;
     rules?: boolean;
+    /** Null starts without a provider. */
+    model?: null;
     referencePermission?: ReferenceLookup;
     replyWait?: (
       job: JobContext,
@@ -65,6 +148,7 @@ export function modelFixture(
   vi.setSystemTime(100_000);
   const db = new ApplicationDatabase(':memory:');
   db.migrate();
+  const ai = settings(db, (tx) => judgments?.configured(tx));
   registerSourceChanges(db);
   const jobs = new Jobs(db, {
     clock: {
@@ -203,7 +287,7 @@ export function modelFixture(
       };
     },
   });
-  const judgments = options.rules
+  const judgments: AttentionJudgments | undefined = options.rules
     ? new AttentionJudgments(db, properties, jobs, attention, {
         author,
         profile,
@@ -233,33 +317,8 @@ export function modelFixture(
   if (judgments) formation.observeProjection(judgments);
   formation.initialize();
   properties.seal();
+  if (options.rules && options.model !== null) ai.choose('fixture', 'fake');
   db.transaction((tx) => {
-    if (options.rules) {
-      const target = JSON.stringify({
-        kind: 'remote',
-        endpointId: 'fixture',
-        protocol: 'anthropic-messages',
-        baseAddress: 'http://127.0.0.1:8000',
-        allowInsecureLoopback: true,
-        credentialId: null,
-      });
-      tx.db.run(sql`PRAGMA defer_foreign_keys = ON`);
-      tx.db
-        .run(sql`INSERT INTO ai_endpoints (id, name, protocol, base_address, allow_insecure_loopback, status)
-        VALUES ('fixture', 'Fixture', 'anthropic-messages', 'http://127.0.0.1:8000', 1, 'valid')`);
-      tx.db.run(
-        sql`INSERT INTO ai_profiles (id, kind, current_revision_id) VALUES ('fixture', 'language', 'revision')`,
-      );
-      tx.db.run(sql`INSERT INTO ai_profile_revisions
-        (id, profile_id, revision_number, name, created_at_ms, model, settings, target, endpoint_id)
-        VALUES ('revision', 'fixture', 1, 'Fixture', 100000, 'fake', '{}', ${target}, 'fixture')`);
-      tx.db
-        .run(sql`INSERT INTO ai_target_checks (revision_id, endpoint_version, status)
-        VALUES ('revision', 1, 'valid')`);
-      tx.db.run(
-        sql`UPDATE ai_routes SET profile_id = 'fixture' WHERE task = 'attention'`,
-      );
-    }
     writeSlackConnection(
       tx,
       sourceId,
@@ -441,6 +500,7 @@ export function modelFixture(
   return {
     db,
     jobs,
+    ai,
     body,
     post,
     reference,

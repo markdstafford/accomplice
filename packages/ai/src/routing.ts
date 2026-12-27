@@ -86,6 +86,25 @@ export function resolveCheck(db: AiReader, recipe: Recipe): ResolvedCheck {
       : { status: 'needs-setup' as const, reason: 'choose-model' as const }),
   };
 }
+/** What a recipe needs to know about its model to decide on reusing results. */
+export function recipeRoute(db: AiReader, recipe: Recipe) {
+  const { selected } = resolveCheck(db, recipe);
+  if (!selected) return;
+  const { identity, revision } = selected;
+  return {
+    profileId: revision.profileId,
+    profileRevision: revision.revisionNumber,
+    identity,
+    made: (saved: {
+      profileId: string;
+      profileRevision: number;
+      identity?: string | undefined;
+    }) =>
+      identity ===
+      (saved.identity ??
+        historicalIdentity(db, saved.profileId, saved.profileRevision)),
+  };
+}
 /** Setup is complete enough to schedule work, whether or not AI is on. */
 export const checkConfigured = (db: AiReader, recipe: Recipe) => {
   const { selected, status, reason } = resolveCheck(db, recipe);

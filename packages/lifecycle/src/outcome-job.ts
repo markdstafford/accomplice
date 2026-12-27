@@ -13,6 +13,7 @@ import {
 } from '@accomplice/jobs';
 import {
   modelRecipeFingerprint,
+  recipeUnchanged,
   type MaterialEvidence,
   type ModelDetails,
   type ModelRecipeRoute,
@@ -152,26 +153,28 @@ export function registerOutcomeJob(
       const outcomeText = outcomeValue(outcome?.value);
       const text = outcomeExcerpt(outcomeText);
       const route = options.selectRoute?.(tx.db, job.job);
-      const fingerprintFor = (recipe: ReturnType<typeof captureRecipe>) =>
-        route &&
-        modelRecipeFingerprint(
-          outcomeEvidenceTask,
-          recipeVersion,
-          route,
-          recipe.prompt,
-          outcomeInputBasis(missing, recipe.support),
-        );
+      const fingerprintFor =
+        (recipe: ReturnType<typeof captureRecipe>) =>
+        (producer: Parameters<typeof modelRecipeFingerprint>[2]) =>
+          modelRecipeFingerprint(
+            outcomeEvidenceTask,
+            recipeVersion,
+            producer,
+            recipe.prompt,
+            outcomeInputBasis(missing, recipe.support),
+          );
       const details = prior.provenance?.details;
       const accepted =
         prior.state === 'set' && details && 'inputsRead' in details
           ? details
           : undefined;
+      const unchanged = (recipe: ReturnType<typeof captureRecipe>) =>
+        !!route &&
+        !!accepted &&
+        recipeUnchanged(route, accepted, fingerprintFor(recipe));
       const saved = accepted?.witnessSelector;
       const savedRecipe = saved && captureRecipe(entries, saved, outcomeText);
-      const savedHit =
-        !!accepted?.inputFingerprint &&
-        !!savedRecipe &&
-        fingerprintFor(savedRecipe) === accepted.inputFingerprint;
+      const savedHit = !!savedRecipe && unchanged(savedRecipe);
       const selector = savedHit
         ? saved!
         : prior.state === 'set'
@@ -180,9 +183,10 @@ export function registerOutcomeJob(
       const recipe = savedHit
         ? savedRecipe!
         : captureRecipe(entries, selector, outcomeText);
-      const fingerprint = fingerprintFor(recipe);
-      const hit =
-        fingerprint !== undefined && accepted?.inputFingerprint === fingerprint;
+      const hit = unchanged(recipe);
+      const fingerprint = hit
+        ? accepted!.inputFingerprint
+        : route && fingerprintFor(recipe)(route);
       const outcomeVersion =
         text === undefined
           ? undefined
@@ -191,6 +195,7 @@ export function registerOutcomeJob(
         !!accepted &&
         !prior.stale &&
         !accepted.inputFingerprint &&
+        (!route || route.made(accepted)) &&
         accepted.promptVersion === recipeVersion &&
         accepted.outcomeVersion === outcomeVersion &&
         JSON.stringify(accepted.inputsRead) === JSON.stringify(recipe.inputs);

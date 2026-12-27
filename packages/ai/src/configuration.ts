@@ -675,7 +675,7 @@ export function readinessState(db: AiReader): ReadinessState {
 }
 /** The change-log entry for a step or Search that started or stopped working. */
 export const readinessChange = {
-  check: [...recipes, 'embedding'],
+  check: ['embedding', ...recipes],
   status: readinessStatuses,
   reason: ['none', ...readinessReasons],
 } as const;

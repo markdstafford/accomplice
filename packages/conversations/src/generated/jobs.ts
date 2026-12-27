@@ -24,6 +24,7 @@ import {
 } from '@accomplice/sources';
 import {
   modelRecipeFingerprint,
+  recipeUnchanged,
   PropertyAccessError,
   type ModelDetails,
   type ModelRecipeRoute,
@@ -476,30 +477,32 @@ export class GeneratedJobs {
         }
         const item = { itemKind: 'conversation', itemId };
         const route = this.options.selectRoute?.(tx.db, job.job, task);
-        const fingerprint =
-          route &&
+        const fingerprintBy = (
+          producer: Parameters<typeof modelRecipeFingerprint>[2],
+        ) =>
           modelRecipeFingerprint(
             task,
             recipe.version,
-            route,
+            producer,
             recipe.prompt,
             recipe.referenceTargets,
           );
         const accepted = generatedNames[task].map((name) =>
           this.properties.readValue(tx, item, name),
         );
-        const hit =
-          fingerprint !== undefined &&
-          accepted.every((value) => {
-            const details = value.provenance?.details;
-            return (
-              value.state !== 'pending' &&
-              details &&
-              'coverage' in details &&
-              details.coverage !== undefined &&
-              details.inputFingerprint === fingerprint
-            );
-          });
+        const saved = accepted.map(({ state, provenance }) => {
+          const details = provenance?.details;
+          return route &&
+            state !== 'pending' &&
+            details &&
+            'coverage' in details &&
+            details.coverage !== undefined &&
+            recipeUnchanged(route, details, fingerprintBy)
+            ? details.inputFingerprint
+            : undefined;
+        });
+        const hit = saved.every((value) => value && value === saved[0]);
+        const fingerprint = hit ? saved[0] : route && fingerprintBy(route);
         // A current v1 batch without a digest can still skip an unchanged
         // obligation. This is a no-op, not proof that it was computed from v2.
         const legacyHit =
@@ -517,9 +520,7 @@ export class GeneratedJobs {
               details.task === task &&
               !('coverage' in details && details.coverage) &&
               !('inputFingerprint' in details && details.inputFingerprint) &&
-              (!route ||
-                (details.profileId === route.profileId &&
-                  details.profileRevision === route.profileRevision)) &&
+              (!route || route.made(details)) &&
               JSON.stringify(details.messagesRead) ===
                 JSON.stringify(recipe.messagesRead)
             );

@@ -24,20 +24,28 @@ const modelRoute = z.strictObject({
   model: id,
   profileId: id,
   profileRevision: versionSchema,
+  /** The provider and model. Absent on results saved before it was recorded. */
+  identity: id.optional(),
 });
 const inputFingerprint = z
   .string()
   .regex(/^[a-f0-9]{64}$/)
   .optional();
-export type ModelRecipeRoute = Pick<
+type Producer = Pick<
   z.infer<typeof modelRoute>,
-  'profileId' | 'profileRevision'
+  'profileId' | 'profileRevision' | 'identity'
 >;
+/** The model a step would use now. */
+export type ModelRecipeRoute = Producer & {
+  identity: string;
+  /** Whether the same provider and model made this saved result. */
+  made(saved: Producer): boolean;
+};
 
 export function modelRecipeFingerprint(
   task: string,
   version: number,
-  route: ModelRecipeRoute,
+  producer: Producer,
   prompt: string,
   referenceTargets?: readonly string[],
 ): string {
@@ -46,14 +54,27 @@ export function modelRecipeFingerprint(
       JSON.stringify([
         task,
         version,
-        route.profileId,
-        route.profileRevision,
+        ...(producer.identity === undefined
+          ? [producer.profileId, producer.profileRevision]
+          : [producer.identity]),
         prompt,
         ...(referenceTargets === undefined ? [] : [referenceTargets]),
       ]),
     )
     .digest('hex');
 }
+
+/** Would running the recipe again with this model repeat a saved result? */
+export const recipeUnchanged = <
+  T extends Producer & { inputFingerprint?: string | undefined },
+>(
+  route: ModelRecipeRoute,
+  saved: T,
+  fingerprint: (producer: Producer) => string,
+): saved is T & { inputFingerprint: string } =>
+  saved.inputFingerprint !== undefined &&
+  route.made(saved) &&
+  fingerprint(saved) === saved.inputFingerprint;
 
 const coverage = z.strictObject({
   excerpts: z.array(
@@ -140,6 +161,8 @@ export type AttentionCoverage = z.infer<typeof attentionCoverage>;
 export const asksModelDetails = modelRoute.extend({
   task: z.literal('asks'),
   routingKey: z.literal('attention'),
+  /** Which asks recipe made it. Absent on results saved before it was recorded. */
+  mode: z.enum(['generate', 'check']).optional(),
   promptVersion: z.int().positive(),
   inputFingerprint,
   coverage: attentionCoverage.optional(),

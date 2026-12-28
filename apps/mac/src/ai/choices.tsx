@@ -18,20 +18,28 @@ import {
   type Area,
   type Catalog,
 } from './providers.js';
-import { couldNotSave, failureText, type AiData } from './use-ai.js';
+import {
+  couldNotSave,
+  failureText,
+  type AiData,
+  type Refresh,
+} from './use-ai.js';
 
 type ConfigurationBody = Omit<
   RouteInput<'updateAiConfiguration', 'body'>,
   'expectedVersion'
 >;
 export const power = 'power';
+export const limitField = 'daily-limit';
 const main = 'main';
+const limitNotSaved =
+  "AI wasn't turned on because the daily limit wasn't saved. Try again.";
 
 /** Saves choices one at a time, and says beside each how it went. */
 export function useChoices(
   client: RestClient,
   { configuration, profiles }: AiData,
-  refresh: () => Promise<unknown>,
+  refresh: Refresh,
 ) {
   const [notes, setNotes] = useState<Partial<Record<string, FieldFeedback>>>(
     {},
@@ -40,6 +48,12 @@ export function useChoices(
   const [saving, setSaving] = useState(false);
   /** Made for a choice that could not be saved, so a retry uses it again. */
   const made = useRef<Profile[]>([]);
+  /** The version that the next save changes. Its own save comes before a read. */
+  const version = useRef(0);
+  version.current = Math.max(version.current, configuration.version);
+  const running = useRef<Promise<boolean>>(undefined);
+  /** The limit could not be saved, and other saves still wait behind it. */
+  const limitLost = useRef(false);
   async function profileFor({ connectionId, model }: ModelChoice) {
     const suitable = (profile: Profile) =>
       profile.kind === 'language' &&
@@ -60,19 +74,66 @@ export function useChoices(
     made.current.push(created);
     return created.id;
   }
+  /**
+   * Leaving the limit's field saves it, often by pressing what saves next. The
+   * second save waits, and runs whatever became of the first. Only AI is not
+   * turned on then, since it would start under a limit nobody chose.
+   */
   async function save(
     field: string,
     body: () => ConfigurationBody | Promise<ConfigurationBody>,
+    {
+      turnsOn = false,
+      fallback,
+    }: { turnsOn?: boolean; fallback?: string } = {},
   ) {
-    const expectedVersion = configuration.version;
-    setSaving(true);
+    const before = running.current;
     setNotes((last) => ({ ...last, [field]: { kind: 'pending' } }));
     setMessages((last) => ({ ...last, [field]: undefined }));
+    const others = field !== limitField;
+    // The limit's field looks after itself, so nothing else waits for it.
+    if (others) setSaving(true);
+    const saved = (async () => {
+      await before;
+      if (turnsOn && limitLost.current) {
+        setMessages((last) => ({ ...last, [field]: limitNotSaved }));
+        setNotes((last) => ({ ...last, [field]: { kind: 'failed' } }));
+        return false;
+      }
+      const done = await saveNow(field, body, fallback);
+      if (field === limitField) limitLost.current = !done;
+      if (field === limitField && done)
+        setMessages((last) =>
+          last[power] === limitNotSaved
+            ? { ...last, [power]: undefined }
+            : last,
+        );
+      return done;
+    })();
+    running.current = saved;
+    try {
+      return await saved;
+    } finally {
+      if (running.current === saved) {
+        running.current = undefined;
+        limitLost.current = false;
+      }
+      if (others) setSaving(false);
+    }
+  }
+  async function saveNow(
+    field: string,
+    body: () => ConfigurationBody | Promise<ConfigurationBody>,
+    /** For a failure without its own words. A model field says it beside itself. */
+    fallback?: string,
+  ) {
+    const expectedVersion = version.current;
     try {
       const saved = await client.updateAiConfiguration({
         body: { ...(await body()), expectedVersion },
       });
       if (saved.version <= expectedVersion) throw new InvalidReplyError();
+      version.current = saved.version;
       await refresh();
       setNotes((last) => ({
         ...last,
@@ -83,19 +144,16 @@ export function useChoices(
       const text = failureText(error);
       setMessages((last) => ({
         ...last,
-        [field]:
-          text !== couldNotSave
-            ? text
-            : // A model field says this in the space beside it.
-              field === power
-              ? 'Could not turn on AI. Check the model and its provider.'
-              : undefined,
+        [field]: text === couldNotSave ? fallback : text,
       }));
       setNotes((last) => ({ ...last, [field]: { kind: 'failed' } }));
-      await refresh();
+      // The next save may start before React has shown what this read.
+      const now = await refresh();
+      version.current = Math.max(
+        version.current,
+        now?.configuration.version ?? 0,
+      );
       return false;
-    } finally {
-      setSaving(false);
     }
   }
   return {
@@ -103,7 +161,15 @@ export function useChoices(
     messages,
     saving,
     failed: (field: string) => notes[field]?.kind === 'failed',
-    setEnabled: (enabled: boolean) => save(power, () => ({ enabled })),
+    setDailyLimit: (dailyCheckLimit: number) =>
+      save(limitField, () => ({ dailyCheckLimit })),
+    setEnabled: (enabled: boolean) =>
+      save(power, () => ({ enabled }), {
+        turnsOn: enabled,
+        fallback: enabled
+          ? 'Could not turn on AI. Check the model and its provider.'
+          : 'Could not turn off AI. Try again.',
+      }),
     chooseMain: (choice: ModelChoice) =>
       save(main, async () => ({ mainProfileId: await profileFor(choice) })),
     /** A whole area, so its checks never differ. */
@@ -115,7 +181,7 @@ export function useChoices(
   };
 }
 
-type Choices = ReturnType<typeof useChoices>;
+export type Choices = ReturnType<typeof useChoices>;
 
 /** What every model field needs to know about the providers. */
 export function modelFields(

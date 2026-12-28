@@ -1444,7 +1444,7 @@ test('a Claude summary waits until AI is turned on and publishes through the nor
   const usage = await client.getAiUsage({
     query: {
       from: new Date(0).toISOString(),
-      to: new Date(Date.now() + 60_000).toISOString(),
+      to: '2099-01-01T00:00:00Z',
       groupBy: 'task',
     },
   });
@@ -1466,6 +1466,49 @@ test('a Claude summary waits until AI is turned on and publishes through the nor
       reported: [],
     },
   ]);
+  await server.stop();
+}, 30_000);
+
+test('a new time zone gives held work a new day, saved the way Settings saves it', async () => {
+  seedSource();
+  const server = await launch(undefined, false, false, undefined, true);
+  const { client } = server;
+  await summaryAccount(server);
+  const hour = 3_600_000;
+  // An hour in UTC, 30 to 90 minutes from now. In `zone(0)` that is midnight.
+  const next = new Date(Math.round(Date.now() / hour + 1) * hour).getUTCHours();
+  const zone = (hours: number) => {
+    const offset = ((hours - next + 36) % 24) - 12;
+    return client.putConfig({
+      params: { namespace: 'ui', key: 'timeZone' },
+      body: { value: `Etc/GMT${offset > 0 ? '-' : '+'}${Math.abs(offset)}` },
+      identity: randomBytes(16).toString('hex'),
+    });
+  };
+  const summaries = async (ms: number) =>
+    (await server.state({ advance: ms })).claudeCalls.length;
+  const settings = { timeout: 6_000, interval: 50 };
+
+  // Morning there, so the day goes on for hours.
+  await zone(6);
+  await configureAi(client, { dailyCheckLimit: 1, enabled: true });
+  await postMessage(server);
+  await vi.waitFor(async () => expect(await summaries(5000)).toBe(1), settings);
+  await server.state({ advance: 2 * hour });
+  await postMessage(server, 1, 'CPLAN', 'Another synthetic decision.');
+  await vi.waitFor(async () => {
+    await server.state({ advance: 5000 });
+    expect(summaryAttempts()).toContainEqual({
+      state: 'blocked',
+      blocked_reason: 'ai-daily-limit',
+      outcome: expect.anything(),
+    });
+  }, settings);
+  expect(await summaries(60_000)).toBe(1);
+
+  // Here midnight has passed since the first one.
+  await zone(0);
+  await vi.waitFor(async () => expect(await summaries(1000)).toBe(2), settings);
   await server.stop();
 }, 30_000);
 

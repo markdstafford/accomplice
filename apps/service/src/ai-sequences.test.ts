@@ -10,6 +10,7 @@ import {
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import type { Adapter, Adapters } from './ai-adapters.js';
+import { dailyCheckStatus } from './ai-daily-limit.js';
 import type { ClaudeCompletion } from './claude-runtime.js';
 import { retryExecutionExhausted, retryStopCurrent } from './ai-check-retry.js';
 import {
@@ -25,6 +26,9 @@ import {
  * or says why not. A failure prints its seed and events. To repeat or extend:
  *
  *   SEQUENCES=2000 SEQUENCE_FROM=1 SEQUENCE_LENGTH=80 vitest run src/ai-sequences.test.ts
+ *
+ * Each seed also runs with a daily limit that the owner keeps changing. Those
+ * have events of their own, so that the others stay what they were.
  */
 const env = (name: string, otherwise: number) =>
   Number(process.env[name] ?? otherwise);
@@ -34,6 +38,7 @@ const from = env('SEQUENCE_FROM', 1);
 const seeds = count
   ? Array.from({ length: count }, (_, n) => from + n)
   : [5, 42, 51, 95, 124, 150, 445];
+const daySeeds = count ? seeds : [2, 5, 7];
 const longest = env('SEQUENCE_LENGTH', 70);
 
 const hour = 3_600_000;
@@ -138,7 +143,7 @@ type Request = {
   answer(kind: string): void;
 };
 
-async function sequence(seed: number) {
+async function sequence(seed: number, daily = false) {
   const { chance, pick } = random(seed);
   const { next: jitter } = random(~seed);
   const events: string[] = [];
@@ -275,6 +280,16 @@ async function sequence(seed: number) {
       random: jitter,
       ...(outside && { outside }),
     });
+    const { begin } = service.dispatch;
+    service.dispatch.begin = (call) => {
+      const result = begin.call(service.dispatch, call);
+      const { used, limit } = service.db.read((r) =>
+        dailyCheckStatus(r, Date.now()),
+      );
+      if (result.status === 'dispatch' && used > limit)
+        problem(`${used} checks went out on a day that takes ${limit}`);
+      return result;
+    };
     for (const [check, extra] of answered) service.answered.set(check, extra);
     // A producer asks its question again when its job used up its attempts.
     service.dispatch.runtime.retries.rebindProducer = (tx, { jobKey }) => {
@@ -539,6 +554,16 @@ async function sequence(seed: number) {
       },
     ],
   ];
+  if (daily)
+    choices.push([
+      12,
+      async () => {
+        const { used } = s.db.read((r) => dailyCheckStatus(r, Date.now()));
+        const dailyCheckLimit = Math.max(1, used + pick([-3, 0, 0, 1, 1, 4]));
+        const done = await choose({ dailyCheckLimit });
+        return `${used} used, limit ${dailyCheckLimit}${done}`;
+      },
+    ]);
   const tickets = choices.flatMap(([weight, run]) =>
     Array<typeof run>(weight < 10 ? weight * pick([0, 1, 1, 2]) : weight).fill(
       run,
@@ -626,6 +651,7 @@ async function sequence(seed: number) {
     const working = [a, b, key][works]!;
     events.push(`only ${label(working)} is repaired`);
     calm = true;
+    if (daily) await s.configure({ dailyCheckLimit: 1_000_000 });
     await repair(working);
     if (await choose({ enabled: true })) {
       // Another model that cannot be used keeps AI off for every check.
@@ -698,5 +724,10 @@ async function sequence(seed: number) {
 
 test.each(seeds)(
   'every question is answered or explained after random events (seed %i)',
-  sequence,
+  (seed) => sequence(seed),
+);
+
+test.each(daySeeds)(
+  'a daily limit that keeps changing loses no question (seed %i)',
+  (seed) => sequence(seed, true),
 );

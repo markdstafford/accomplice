@@ -48,10 +48,11 @@ import {
 import { z } from 'zod';
 import { sendTarget, type SendTarget } from './ai-send-target.js';
 import { connectionWait, type Admission } from './ai-connection-health.js';
+import { dailyLimitWait, type Timer } from './ai-daily-limit.js';
 import { aiOff, rejectionCapacityWait } from './ai-endpoint-health.js';
 import { inputWait } from './ai-input-budget.js';
 import { AiRuntime, callBasis } from './ai-runtime.js';
-import { closeSend, openSend, type Delivery } from './ai-send-ledger.js';
+import { openSend, type Delivery } from './ai-send-ledger.js';
 
 type Job = JobContext['job'];
 type StatusEvidence = ReadonlyArray<{
@@ -189,12 +190,15 @@ export class AiDispatchWriter {
     private readonly readinessChanged?: (tx: DatabaseTransaction) => void,
     readonly workNow = Date.now,
     connectionsChanged?: (tx: DatabaseTransaction) => void,
+    timer?: Timer,
   ) {
     this.runtime = new AiRuntime(
       jobs,
+      database,
       workNow,
       (id) => this.#requests.has(id),
       connectionsChanged,
+      timer,
     );
   }
 
@@ -361,7 +365,7 @@ export class AiDispatchWriter {
     const failed = result.status === 'failure' ? result : undefined;
     // Close the send first, so that its question is free again. A review that
     // the owner can see holds it.
-    closeSend(tx, request.id, result.delivery);
+    this.runtime.closeSend(tx, request.id, result.delivery);
     const settled = this.runtime.settle(
       tx,
       admission,
@@ -447,6 +451,13 @@ export class AiDispatchWriter {
           revisionId: request.revisionId,
         });
       if (reason) return { status: 'blocked', reason };
+      // Preparing is slow and may start a program. `begin` decides again.
+      if (
+        (!request.probe ||
+          this.runtime.endpoints.dueProbe(db, request.probe, this.workNow())) &&
+        !this.runtime.daily.hasRoom(db)
+      )
+        return { status: 'blocked', reason: dailyLimitWait };
       return { status: 'inspect', value: sendTarget(db, target) };
     });
   }
@@ -508,7 +519,7 @@ export class AiDispatchWriter {
         const full = this.runtime.full(tx.db, target, inFlight);
         if (full) return { status: 'blocked', reason: full };
       }
-      const now = Date.now();
+      const now = this.workNow();
       if (!observed.keyPresent) {
         if (credential) {
           reconcileMissing(
@@ -532,14 +543,14 @@ export class AiDispatchWriter {
           reason: inputWait(basis?.logicalKey ?? request.id),
         };
       }
-      if (request.probe) {
-        const probe = this.runtime.endpoints.probeTarget(tx.db, request.probe);
-        if (
-          !probe ||
-          !this.runtime.endpoints.beginProbe(tx, probe, this.workNow(), request)
-        )
-          return { status: 'recheck' };
-      }
+      const { endpoints, daily } = this.runtime;
+      const probe =
+        request.probe && endpoints.dueProbe(tx.db, request.probe, now);
+      if (request.probe && !probe) return { status: 'recheck' };
+      // The last question: everything below spends the place it finds.
+      if (!daily.hasRoom(tx.db, now))
+        return { status: 'blocked', reason: dailyLimitWait };
+      if (probe) endpoints.beginProbe(tx, probe, now, request);
       const admission = this.runtime.reserve(tx, state.request, target);
       const { basis } = state.request;
       openSend(tx, {
@@ -572,8 +583,9 @@ export class AiJobs {
     private readonly dispatch: AiDispatchWriter,
     private readonly log?: (event: JobEvent) => void,
   ) {
-    dispatch.runtime.register((ctx, request, guards) =>
-      this.#runProbe(ctx, request, guards),
+    dispatch.runtime.register(
+      (ctx, request, guards) => this.#runProbe(ctx, request, guards),
+      log,
     );
   }
 
@@ -670,7 +682,11 @@ export class AiJobs {
                       }
                     : result.diagnostics,
                 );
-                closeSend(tx, request.id, result.delivery);
+                this.dispatch.runtime.closeSend(
+                  tx,
+                  request.id,
+                  result.delivery,
+                );
                 if (!signal.aborted && this.jobs.ownsAttempt(tx, request.job))
                   this.dispatch.runtime.endpoints.finishProbe(
                     tx,
@@ -697,8 +713,9 @@ export class AiJobs {
         timing,
       )
       .then((result) =>
-        result.status === 'blocked' && result.reason === aiOff
-          ? blocked(aiOff)
+        result.status === 'blocked' &&
+        [aiOff, dailyLimitWait].includes(result.reason)
+          ? blocked(result.reason)
           : undefined,
       )
       .catch((error) => {
@@ -877,6 +894,10 @@ export class AiJobs {
               this.dispatch.runtime.park(tx, identity, connection.id, reason),
             ) ?? reason)
           : reason;
+      const parkDay = () => {
+        whileCurrent((tx) => retries.waitForDay(tx, basis));
+        return dailyLimitWait;
+      };
       const runtimeBlock = ctx.read((db) =>
         this.dispatch.runtime.block(db, selected, basis, {
           key: ctx.job.key,
@@ -885,6 +906,9 @@ export class AiJobs {
       );
       if (runtimeBlock)
         return { kind: 'blocked', reason: parkProvider(runtimeBlock) } as const;
+      // Don't take a place in the provider's queue only to wait for the day.
+      if (!ctx.read((db) => this.dispatch.runtime.daily.hasRoom(db)))
+        return { kind: 'blocked', reason: parkDay() } as const;
       const destination = this.#destination(connection.id);
       const repairing =
         invalid > 0 ||
@@ -1009,7 +1033,10 @@ export class AiJobs {
       if (response.status === 'blocked')
         return {
           kind: 'blocked',
-          reason: parkProvider(response.reason),
+          reason:
+            response.reason === dailyLimitWait
+              ? parkDay()
+              : parkProvider(response.reason),
         } as const;
       if (response.status === 'stopped') throw new Error('AI claim stopped');
       if (response.status === 'restricted') {

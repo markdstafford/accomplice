@@ -316,6 +316,7 @@ async function start({
       readiness,
       fixtureClock?.clock.now,
       (tx) => db.afterCommit(tx, () => send({ type: 'ai_connections' })),
+      fixtureClock?.clock.timer,
     );
     const calls = new AiJobs(db, jobs, aiPort.call, dispatch, (event) =>
       send({ type: 'job_event', event }),
@@ -1381,6 +1382,7 @@ async function start({
       if ('close' in request) {
         closing = true;
         vectorWork.stop();
+        dispatch.runtime.daily.stop();
         shutdown.abort();
         void jobs
           .stop()
@@ -1832,8 +1834,10 @@ async function start({
                   directory?.configure(tx);
                 if (namespace === 'lifecycle' && key === 'inactivityMs')
                   lifecycle.retune(tx);
-                if (namespace === 'ui' && key === 'timeZone')
+                if (namespace === 'ui' && key === 'timeZone') {
                   viewWriter.zoneChanged(tx);
+                  dispatch.runtime.daily.reconcile(tx);
+                }
                 if (namespace === 'conversations')
                   formation.tuningChanged(tx, key);
               },

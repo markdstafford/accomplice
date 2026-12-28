@@ -7,7 +7,7 @@ import {
 } from '@accomplice/sdk';
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { retryContentRead } from '../connection/async.js';
-import { connectionHealthKey } from '../shell/problems.js';
+import { connectionHealthKey, type AiHealth } from '../shell/problems.js';
 import type { Session } from '../live/use-live-view.js';
 import type { Connection } from './labels.js';
 import type { Catalog } from './providers.js';
@@ -29,12 +29,14 @@ async function readSettings(
   return {
     configuration,
     connections: connections.items,
+    dailyLimit: connections.dailyLimit,
     waitingConversations: connections.waitingConversations,
     profiles: profiles.items,
     endpoints: endpoints.items,
   };
 }
 export type AiData = Awaited<ReturnType<typeof readSettings>>;
+export type Refresh = () => Promise<AiData | undefined>;
 
 /** Every model of every provider, read a page at a time. */
 async function readCatalog(
@@ -81,9 +83,10 @@ export function useAi({
 }) {
   const client = session?.client;
   const enabled = healthy && !!client;
+  const page = ['ai', session?.id, 'page', counts];
   const settings = useQuery(
     {
-      queryKey: ['ai', session?.id, 'page', counts],
+      queryKey: page,
       enabled,
       queryFn: async ({ signal }) => {
         const data = await retryContentRead(
@@ -92,7 +95,11 @@ export function useAi({
           2,
         );
         // The toolbar and the banner know at once what changed here.
-        cache.setQueryData(connectionHealthKey(session?.id), data.connections);
+        // Its own read may have started before, so that one is dropped.
+        const health = connectionHealthKey(session?.id);
+        await cache.cancelQueries({ queryKey: health });
+        const { connections, dailyLimit } = data;
+        cache.setQueryData<AiHealth>(health, { connections, dailyLimit });
         return data;
       },
       refetchInterval: ({ state }) =>
@@ -127,7 +134,11 @@ export function useAi({
   return {
     settings,
     catalog,
-    refresh: () => cache.invalidateQueries({ queryKey: ['ai', session?.id] }),
+    /** Reads again. The answer is there before React has shown it. */
+    refresh: async () => {
+      await cache.invalidateQueries({ queryKey: ['ai', session?.id] });
+      return cache.getQueryData<AiData>(page);
+    },
   };
 }
 

@@ -36,7 +36,9 @@ const ownerlessLabel = {
   topics: 'Assigning topics',
 };
 type Status = Omit<AiIncompleteCheck, 'id' | 'conversation' | 'check'>;
-const reasonText: Record<Status['reason'], string> = {
+/** A check that was never asked has nothing to explain. Its next step says it. */
+const reasonText: Record<Status['reason'], string | undefined> = {
+  'daily-limit': undefined,
   connection: "The AI provider didn't answer.",
   session: "Accomplice couldn't connect to this account.",
   timeout: 'The AI provider took too long to answer.',
@@ -75,6 +77,8 @@ function nextStep(row: Status) {
       return 'Connect a provider, choose a model, and turn on AI.';
     case 'review':
       return 'Review the provider in Settings › AI to continue this check.';
+    case 'daily-limit':
+      return 'Accomplice will try again after the daily limit resets or you raise it.';
   }
   if (row.reason === 'key') return "Check the provider's key in Settings › AI.";
   if (row.reason === 'settings')
@@ -120,11 +124,13 @@ function CheckStatus({
   const next = nextStep(row);
   return (
     <>
-      <p>
-        {ownerless
-          ? reason.replace('This conversation', 'This content')
-          : reason}
-      </p>
+      {reason && (
+        <p>
+          {ownerless
+            ? reason.replace('This conversation', 'This content')
+            : reason}
+        </p>
+      )}
       {next && <p>{next}</p>}
     </>
   );

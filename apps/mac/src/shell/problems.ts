@@ -1,5 +1,6 @@
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
+import { resetText, type DailyLimit } from '../ai/daily-limit.js';
 import type { Connection } from '../ai/labels.js';
 import { providerNames, providerStop } from '../ai/providers.js';
 import { retryContentRead } from '../connection/async.js';
@@ -20,6 +21,13 @@ export type Problem = {
   owner: boolean;
   /** It holds back something in use, so a banner may say so. */
   urgent: boolean;
+  /** The list always shows it, however many others there are. */
+  always?: boolean;
+};
+/** What the shell knows about AI: each provider, and today's checks. */
+export type AiHealth = {
+  connections: readonly Connection[];
+  dailyLimit: DailyLimit;
 };
 type SourceHealth = Pick<
   ReturnType<typeof useSourceHealth>,
@@ -28,13 +36,29 @@ type SourceHealth = Pick<
 
 const sourceKey = (id: string) => 'source:' + id;
 const providerKey = (id: string) => 'provider:' + id;
+const dailyKey = (date: string) => 'ai-daily-limit:' + date;
 const reviewKey = (id: string, call: string) => 'review:' + id + ':' + call;
+
+/** The limit works as the owner set it, so this is never a banner. */
+function dailyPause(limit: DailyLimit, now: number): Problem {
+  const headline = "AI reached today's limit.";
+  return {
+    key: dailyKey(limit.localDate),
+    page: 'AI',
+    text: `${headline} It continues ${resetText(limit, now)}.`,
+    headline,
+    owner: false,
+    urgent: false,
+    always: true,
+  };
+}
 
 export function currentProblems(
   { source, warning }: Omit<SourceHealth, 'healthy'>,
-  connections: readonly Connection[] = [],
+  health: AiHealth | undefined,
   now: number,
 ): Problem[] {
+  const { connections = [], dailyLimit } = health ?? {};
   const active = connections.filter(({ state }) => state === 'active');
   const names = providerNames(active);
   const ai = active.flatMap((connection): Problem[] => {
@@ -71,6 +95,9 @@ export function currentProblems(
       : []),
     ...ai.filter(({ owner }) => owner),
     ...ai.filter(({ owner }) => !owner),
+    ...(dailyLimit?.enabled && dailyLimit.reached
+      ? [dailyPause(dailyLimit, now)]
+      : []),
   ];
 }
 
@@ -81,7 +108,7 @@ export function currentProblems(
 export function hasEnded(
   key: string,
   { source, healthy }: Omit<SourceHealth, 'warning'>,
-  connections: readonly Connection[] | undefined,
+  ai: AiHealth | undefined,
 ) {
   const family = key.slice(0, key.indexOf(':'));
   const rest = key.slice(family.length + 1);
@@ -89,8 +116,10 @@ export function hasEnded(
   const id = family === 'review' ? rest.slice(0, rest.lastIndexOf(':')) : rest;
   if (family === 'source')
     return source !== undefined && (source?.id !== id || !!healthy);
-  if (!connections) return false;
-  const connection = connections.find((item) => item.id === id);
+  if (!ai) return false;
+  if (family === 'ai-daily-limit')
+    return !ai.dailyLimit.reached || ai.dailyLimit.localDate !== rest;
+  const connection = ai.connections.find((item) => item.id === id);
   if (!connection || connection.state === 'disconnected') return true;
   return family === 'review'
     ? connection.review?.call !== rest.slice(id.length + 1)
@@ -122,7 +151,8 @@ export function bannerFor(problems: readonly Problem[]) {
 
 const storageKey = 'accomplice.dismissed-problems';
 /** Every key above, as it is read back after a restart. */
-export const savedKey = /^(?:source|provider|review):[\w.:-]{1,300}$/;
+export const savedKey =
+  /^(?:source|provider|review|ai-daily-limit):[\w.:-]{1,300}$/;
 const mostKeys = 200;
 function readDismissed(): readonly string[] {
   try {
@@ -167,18 +197,18 @@ export function useProblems({
   cache: QueryClient;
 }) {
   const client = session?.client;
-  const { data: connections, dataUpdatedAt } = useQuery(
+  const { data: ai, dataUpdatedAt } = useQuery(
     {
       queryKey: connectionHealthKey(session?.id),
       enabled: !!client && !paused,
-      queryFn: async ({ signal }) =>
-        (
-          await retryContentRead(
-            signal,
-            (signal) => client!.listAiConnections({ signal }),
-            0,
-          )
-        ).items,
+      queryFn: async ({ signal }): Promise<AiHealth> => {
+        const { items, dailyLimit } = await retryContentRead(
+          signal,
+          (signal) => client!.listAiConnections({ signal }),
+          0,
+        );
+        return { connections: items, dailyLimit };
+      },
       refetchInterval: 30_000,
       refetchOnWindowFocus: 'always',
       retry: false,
@@ -189,16 +219,16 @@ export function useProblems({
   const { source, warning, healthy } = sources;
   useLayoutEffect(() => {
     const left = dismissed.filter(
-      (key) => !hasEnded(key, { source, healthy }, connections),
+      (key) => !hasEnded(key, { source, healthy }, ai),
     );
     if (left.length === dismissed.length) return;
     setDismissed(left);
     saveDismissed(left);
-  }, [dismissed, source, healthy, connections]);
+  }, [dismissed, source, healthy, ai]);
   // A new read moves “in 5 minutes” on, even when nothing else changed.
   const problems = useMemo(
-    () => currentProblems({ source, warning }, connections, Date.now()),
-    [source, warning, connections, dataUpdatedAt],
+    () => currentProblems({ source, warning }, ai, Date.now()),
+    [source, warning, ai, dataUpdatedAt],
   );
   const banner = bannerFor(
     problems.filter(({ key, urgent }) => urgent && !dismissed.includes(key)),

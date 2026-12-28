@@ -169,7 +169,13 @@ test('an earlier installation opens with AI off, no models, and its history and 
 
   // Off, with nothing chosen and every step following the main model.
   expect(all(sql`SELECT * FROM ai_language_settings`)).toEqual([
-    { id: 1, main_profile_id: null, enabled: 0, version: 1 },
+    {
+      id: 1,
+      main_profile_id: null,
+      enabled: 0,
+      version: 1,
+      daily_check_limit: 1000,
+    },
   ]);
   const routes = all(
     sql`SELECT count(*) AS n, sum(follows_main) AS following, count(profile_id) AS chosen FROM ai_check_routes`,

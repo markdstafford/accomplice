@@ -161,6 +161,8 @@ export type Edit =
       expectedVersion: number;
       main?: string | null;
       enabled?: boolean;
+      /** Checks that all connections together may send in one local day. */
+      dailyCheckLimit?: number;
       /** Profile for each named step. Null follows the main model. */
       checks?: Partial<Record<Recipe, string | null>>;
     };
@@ -605,11 +607,13 @@ export function readConfiguration(
           })),
       };
     case 'configuration': {
-      const { enabled, version, mainProfileId } = languageSettingsRow(db);
+      const { enabled, version, mainProfileId, dailyCheckLimit } =
+        languageSettingsRow(db);
       return {
         version,
         enabled,
         mainProfileId,
+        dailyCheckLimit,
         checks: recipes.map((recipe) => {
           const route = resolveCheck(db, recipe);
           const connection = route.selected?.connection;
@@ -951,6 +955,7 @@ function withNewKey(
 }
 export type EditPlan = ReturnType<typeof planEdit>;
 
+const mostDailyChecks = 999_999_999;
 function planChoices(
   db: AiReader,
   { settings, revisions }: ReturnType<typeof snapshot>,
@@ -965,6 +970,13 @@ function planChoices(
   // Without a main model there is nothing for a following check to use.
   if (main === null && edit.enabled) throw new ConfigError('invalid_config');
   const enabled = main !== null && (edit.enabled ?? settings.enabled);
+  const { dailyCheckLimit = settings.dailyCheckLimit } = edit;
+  if (
+    !Number.isInteger(dailyCheckLimit) ||
+    dailyCheckLimit < 1 ||
+    dailyCheckLimit > mostDailyChecks
+  )
+    throw new ConfigError('invalid_config');
   if (main !== null && edit.main !== undefined) usable(main);
   if (enabled && !settings.enabled) {
     const selected = selectModel(db, usable(main));
@@ -974,6 +986,7 @@ function planChoices(
   return {
     main,
     enabled,
+    dailyCheckLimit,
     choices: Object.entries(edit.checks ?? {}).map(
       ([recipe, profileId]): Choice => {
         if (!Object.hasOwn(checkSteps, recipe))

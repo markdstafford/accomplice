@@ -7,6 +7,7 @@ import {
 import {
   canGroup,
   groupItems,
+  localDay,
   nextLocalDay,
   normalizeTimeZone,
   occurrenceId,
@@ -179,4 +180,24 @@ test('yesterday wins at the week/month boundary; a future timestamp stays in Tod
   expect(
     nextLocalDay(Date.parse('2026-11-01T07:00Z'), 'America/Los_Angeles'),
   ).toBe(Date.parse('2026-11-02T08:00Z'));
+});
+
+test.each([
+  ['a plain day', 'UTC', '2026-07-01T13:00Z', '2026-07-01', 24],
+  ['23 hours', 'America/Los_Angeles', '2026-03-08T20:00Z', '2026-03-08', 23],
+  ['25 hours', 'America/Los_Angeles', '2026-11-01T20:00Z', '2026-11-01', 25],
+  // The clocks go from midnight to 1:00, so the date starts at 1:00.
+  ['no midnight', 'Africa/Cairo', '2026-04-24T12:00Z', '2026-04-24', 23],
+  // Samoa skipped December 30.
+  ['before a gap', 'Pacific/Apia', '2011-12-30T09:59Z', '2011-12-29', 24],
+  ['after a gap', 'Pacific/Apia', '2011-12-30T10:00Z', '2011-12-31', 24],
+])('a local day is as long as it is: %s', (_, zone, at, date, hours) => {
+  const day = localDay(Date.parse(at), zone);
+  expect(day.date).toBe(date);
+  expect(day.end - day.start).toBe(hours * 3_600_000);
+  // Each of its instants gives the same day, and its neighbors do not.
+  expect(localDay(day.start, zone)).toEqual(day);
+  expect(localDay(day.end - 1, zone)).toEqual(day);
+  expect(localDay(day.start - 1, zone).end).toBe(day.start);
+  expect(localDay(day.end, zone).start).toBe(day.end);
 });

@@ -27,6 +27,7 @@ import {
 } from '@accomplice/store';
 import { apiAdapter, claudeAdapter, type Adapters } from './ai-adapters.js';
 import { broker } from './ai-broker.js';
+import { dailyLimitWait } from './ai-daily-limit.js';
 import { AiDispatchWriter, type CallRequest } from './ai-jobs.js';
 import { unansweredUntil } from './ai-send-ledger.js';
 import { SendPermits } from './ai-send-permits.js';
@@ -41,7 +42,7 @@ const recipe = 'grouping-pair' as const;
 const { task } = checkSteps[recipe];
 type Relation = 'same' | 'related' | 'unrelated';
 export type MaintenanceResult =
-  Relation | 'witness_budget' | 'needs_setup' | 'failed';
+  Relation | 'witness_budget' | 'needs_setup' | 'held_daily_limit' | 'failed';
 export class GroupingMaintenanceError extends Error {
   constructor(
     readonly code:
@@ -244,6 +245,8 @@ export async function runGroupingMaintenance(
       );
       if (answer) return answer;
       if (result.status === 'credential-unavailable') return 'needs_setup';
+      if (result.status === 'blocked' && result.reason === dailyLimitWait)
+        return 'held_daily_limit';
       if (result.status === 'blocked')
         return result.reason === blockedCheck(recipe)
           ? 'needs_setup'
@@ -252,6 +255,11 @@ export async function runGroupingMaintenance(
     }
     const results: MaintenanceResult[] = [];
     for (const input of inputs) {
+      // The day is full, so nothing else is asked. A later run can ask again.
+      if (results.at(-1) === 'held_daily_limit') {
+        results.push('held_daily_limit');
+        continue;
+      }
       const prompt =
         input.admitted.length > 0 &&
         buildPairPrompt(input.left, input.right, input.admitted, input.budget);

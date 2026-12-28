@@ -326,7 +326,8 @@ export function normalizeGroupingArchive(value: unknown, labels: unknown = {}) {
   });
 }
 type Cases = ReturnType<typeof normalizeGroupingArchive>;
-type Prediction = Relation | 'witness_budget' | 'needs_setup' | 'failed';
+type Prediction =
+  Relation | 'witness_budget' | 'needs_setup' | 'held_daily_limit' | 'failed';
 interface Metrics {
   cases: number;
   scored: number;
@@ -360,6 +361,7 @@ export function evaluateGrouping(cases: Cases, live?: readonly Prediction[]) {
     incompleteGuardInputs: 0,
     witnessBudget: 0,
     needsSetup: 0,
+    heldDailyLimit: 0,
     failed: 0,
   };
   let index = 0,
@@ -377,6 +379,7 @@ export function evaluateGrouping(cases: Cases, live?: readonly Prediction[]) {
     if (candidate && !live && !result) skipped.missingArchivedDecision++;
     if (result === 'witness_budget') skipped.witnessBudget++;
     if (result === 'needs_setup') skipped.needsSetup++;
+    if (result === 'held_daily_limit') skipped.heldDailyLimit++;
     if (result === 'failed') skipped.failed++;
     const score = (
       approach: string,

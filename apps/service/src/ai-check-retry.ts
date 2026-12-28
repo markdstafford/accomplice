@@ -868,8 +868,12 @@ export class AiCheckRetries {
         AND NOT EXISTS (SELECT 1 FROM jobs WHERE id = ai_check_retry.job_id
           AND (state IN ('running', 'pending') OR
             (state = 'blocked' AND blocked_reason = 'ai-failed-input:' || ai_check_retry.logical_key)))`);
+    // Parked releases must not hold up due work on a healthy connection.
+    // The send gate still serializes a recovering session's trial.
     const outstanding = tx.db.get(sql`
       SELECT 1 FROM ai_check_retry WHERE destination = ${destination} AND batch = 1
+        AND (${capacity?.rows === 1 ? 1 : 0} OR state = 'sending' OR EXISTS (
+          SELECT 1 FROM jobs WHERE id = ai_check_retry.job_id AND state = 'running'))
     `);
     if (capacity && !outstanding) {
       const dueCheck = tx.db.get(sql`SELECT 1 FROM ai_check_retry WHERE

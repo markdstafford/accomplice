@@ -59,7 +59,23 @@ const side = z
     count: z.int().nonnegative().optional(),
     message_count: z.int().nonnegative().optional(),
     n: z.int().nonnegative().optional(),
-    excerpt: z.union([text, z.array(text).min(1)]).optional(),
+    excerpt: z
+      .union([
+        text,
+        z
+          .array(
+            z.union([
+              text,
+              z.object({
+                iso: z.iso.datetime({ offset: true }).transform(Date.parse),
+                text,
+                who: z.string(),
+              }),
+            ]),
+          )
+          .min(1),
+      ])
+      .optional(),
     preview: text.optional(),
     text: text.optional(),
   })
@@ -190,10 +206,18 @@ const archive = z.union([
 export function normalizeGroupingArchive(value: unknown, labels: unknown = {}) {
   const parsed = archive.safeParse(value);
   if (!parsed.success || !parsed.data.length) throw new EvalInputError('cases');
-  const owner = z.record(z.string(), label).safeParse(labels);
+  const owner = z
+    .record(z.string(), z.unknown())
+    .transform((entries) =>
+      Object.fromEntries(
+        Object.entries(entries).filter(([key]) => !key.startsWith('_')),
+      ),
+    )
+    .pipe(z.record(z.string(), label))
+    .safeParse(labels);
   if (!owner.success) throw new EvalInputError('grouping_labels.json');
   const ids = new Set<string>();
-  return parsed.data.map((item, index) => {
+  const cases = parsed.data.map((item, index) => {
     const result = fixture.safeParse(item);
     if (!result.success) {
       const field = result.error.issues[0]?.path[0];
@@ -226,9 +250,11 @@ export function normalizeGroupingArchive(value: unknown, labels: unknown = {}) {
       start,
       end,
       messages: Array.isArray(excerpt)
-        ? excerpt.map((text, i) => ({
-            id: i === 0 ? id : id.replace(/1$/u, String(i + 1)),
-            text: i === 0 ? title + '\n' + text : text,
+        ? excerpt.map((entry, i) => ({
+            id: id.replace(/1$/u, String(i + 1)),
+            ...(typeof entry === 'string'
+              ? { text: i === 0 ? title + '\n' + entry : entry }
+              : { text: entry.text, participant: entry.who, time: entry.iso }),
           }))
         : [{ id, text: title + '\n' + excerpt }],
     });
@@ -357,6 +383,9 @@ export function normalizeGroupingArchive(value: unknown, labels: unknown = {}) {
       archived: archived ? canonical(archived) : undefined,
     };
   });
+  if (Object.keys(owner.data).some((id) => !ids.has(id)))
+    throw new EvalInputError('grouping_labels.json');
+  return cases;
 }
 type Cases = ReturnType<typeof normalizeGroupingArchive>;
 type Prediction =

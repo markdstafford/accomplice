@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { connectionById, connectionModels, type Recipe } from '@accomplice/ai';
+import { modelInputWait } from '@accomplice/jobs';
 import { sql } from 'drizzle-orm';
 import { openSend } from './ai-send-ledger.js';
 import {
@@ -124,6 +125,48 @@ test('a used-up allowance is waited out, and one check tries the account first',
     'success',
     'success',
   ]);
+});
+
+test('already released retries share one recovery trial and stop behind its refusal', async () => {
+  const { s, id } = await account();
+  s.answers.claude = () => ({ kind: 'quota' });
+  s.ask('properties', 'first');
+  await s.turn();
+  for (const key of ['second', 'third', 'fourth']) s.ask('properties', key);
+  await s.turn();
+  expect(s.sent).toHaveLength(1);
+  const releases = s.retries().filter(({ state }) => state === 'waiting');
+  expect(releases).toHaveLength(4);
+
+  // Model releases accumulated before the pause. Reaching the session's
+  // trial state must not let their carriers race through the permit together.
+  s.db.transaction((tx) => {
+    tx.db.run(sql`UPDATE ai_check_retry SET state = 'released', batch = 1
+      WHERE destination = ${id} AND state = 'waiting'`);
+    for (const { logicalKey } of releases)
+      s.jobs.unblock(tx, modelInputWait(logicalKey));
+    s.dispatch.runtime.observed(tx, {
+      id,
+      generation: connectionById(tx.db, id)!.generation,
+      value: { kind: 'matching', value: s.account('seat') },
+    });
+  });
+
+  const reply = Promise.withResolvers<{ kind: 'quota' }>();
+  s.answers.claude = () => reply.promise;
+  try {
+    await s.turn(5_000);
+    expect(s.sent).toHaveLength(2);
+    expect(
+      s.ledger().filter(({ status }) => status === 'possible'),
+    ).toHaveLength(1);
+  } finally {
+    reply.resolve({ kind: 'quota' });
+  }
+  await s.turn();
+  expect(s.sent).toHaveLength(2);
+  expectNothingOpen(s);
+  expect(s.connection(id)).toMatchObject({ reason: 'allowance-reached' });
 });
 
 const [hour, day] = [3_600_000, 24 * 3_600_000];

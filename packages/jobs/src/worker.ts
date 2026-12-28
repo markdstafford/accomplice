@@ -171,6 +171,13 @@ export class Jobs {
     };
   }
 
+  #unsent() {
+    return [...this.#active.values()].filter(
+      ({ completed, handedOff, abort }) =>
+        !completed && !handedOff && !abort.signal.aborted,
+    );
+  }
+
   /** Read current contenders just before a provider send, without advancing clocks. */
   modelTurn(
     db: ReadDatabase,
@@ -182,22 +189,19 @@ export class Jobs {
     if (!active.ranked) return !this.#modelWork.optedIn?.(active.claim);
     const now = this.#clock.now();
     const destinationReady = this.#destinationReadiness();
-    const rows = this.#queue.candidates(db);
-    const preparing = [...this.#active.values()]
-      .filter(
-        (other) =>
-          other !== active &&
-          other.destination === destination &&
-          !other.handedOff &&
-          !other.completed &&
-          !other.abort.signal.aborted,
-      )
+    const rows = this.#modelWork.sendDebounceTypes
+      ? this.#queue.sendCandidates(db, now, this.#modelWork.sendDebounceTypes)
+      : this.#queue.candidates(db);
+    const unsent = this.#unsent().filter((other) => other !== active);
+    const preparing = unsent
+      .filter((other) => other.destination === destination)
       .map(({ claim }) => claim);
     const { ranks } = this.#modelWork.snapshot(
       db,
-      [...rows, ...preparing, active.claim],
+      [...rows, ...unsent.map(({ claim }) => claim), active.claim],
       now,
       destinationReady,
+      { id: job.id },
     );
     const own = ranks.get(job.id);
     if (!own || own.destination !== destination) return false;
@@ -538,17 +542,7 @@ export class Jobs {
         ? this.#queue.database.read((db) =>
             this.#modelWork!.snapshot(
               db,
-              [
-                ...rows,
-                ...[...this.#active.values()]
-                  .filter(
-                    (active) =>
-                      !active.completed &&
-                      !active.handedOff &&
-                      !active.abort.signal.aborted,
-                  )
-                  .map(({ claim }) => claim),
-              ],
+              [...rows, ...this.#unsent().map(({ claim }) => claim)],
               now,
               this.#destinationReadiness(),
             ),
@@ -787,7 +781,7 @@ export class Jobs {
     if (grantBy !== undefined && grantBy <= now)
       throw new DestinationWaitElapsed(now + 1000);
     if (!active.ranked && this.#modelWork?.optedIn?.(active.claim))
-      throw new DestinationWaitElapsed(now + 1);
+      throw new DestinationWaitElapsed(now + 1000);
     let permit: DestinationReservation | undefined;
     if (active.ranked) {
       const saved = active.reservation;

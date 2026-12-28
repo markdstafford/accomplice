@@ -47,13 +47,15 @@ export function recipeInput(policy: AttentionPolicy, signals: ItemSignals) {
           ? (signals.modelInput.descriptions.get(ask.id) ?? null)
           : offlineExcerpt(normalizedMarkdown),
       })) ?? null,
+    // The model sees admitted memberships. No known memberships have
+    // the same meaning whether assignment is pending or settled empty.
     topics:
       signals.topics?.map(({ id, name, description, relationship }) => ({
         id,
         name,
         description,
         relationship,
-      })) ?? null,
+      })) ?? [],
     rules: policy.rules.flatMap((rule) =>
       rule.trigger.kind !== 'unstructured'
         ? []
@@ -74,7 +76,9 @@ export function recipeInput(policy: AttentionPolicy, signals: ItemSignals) {
 export function fingerprint(
   policy: AttentionPolicy,
   route: string,
-  input: ReturnType<typeof recipeInput>,
+  input: Omit<ReturnType<typeof recipeInput>, 'topics'> & {
+    topics: ReturnType<typeof recipeInput>['topics'] | null;
+  },
   targets: readonly string[] = [],
   missingNormalized = 0,
 ) {
@@ -86,6 +90,28 @@ export function fingerprint(
     targets,
     missingNormalized,
   ]);
+}
+
+/** Keep results accepted before the two empty topic forms were unified. */
+export function matchesFingerprint(
+  policy: AttentionPolicy,
+  route: string,
+  signals: ItemSignals,
+  saved: string,
+) {
+  const input = recipeInput(policy, signals);
+  const { targets, missingNormalized } = signals.modelInput ?? {};
+  return (
+    fingerprint(policy, route, input, targets, missingNormalized) === saved ||
+    (!input.topics.length &&
+      fingerprint(
+        policy,
+        route,
+        { ...input, topics: null },
+        targets,
+        missingNormalized,
+      ) === saved)
+  );
 }
 
 export function prompt(input: ReturnType<typeof recipeInput>) {

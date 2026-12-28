@@ -9,6 +9,7 @@ import {
 import { slackModelOpen } from '@accomplice/sources';
 import type { ApplicationDatabase, ReadDatabase } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
+import { visibleConversation } from './ai-check-authority.js';
 import { dailyCheckStatus } from './ai-daily-limit.js';
 import type { AiRuntime } from './ai-runtime.js';
 
@@ -24,6 +25,7 @@ const steps = {
   'lifecycle.evidence': ['outcome-evidence', 4],
   'topics.assign': ['topic-assignment', 5],
 } as const satisfies Record<string, readonly [Recipe, number]>;
+const stepTypes = JSON.stringify(Object.keys(steps));
 const stepOf = (type: string) =>
   Object.hasOwn(steps, type) ? steps[type as keyof typeof steps] : undefined;
 const judgeRecipe = (payload: { kind?: string; cut?: string }): Recipe =>
@@ -100,39 +102,89 @@ type RankFacts = {
   latest: number | null;
   live: number;
   frontMs: number;
-  places: string;
+  channels: (string | null)[];
 };
+type RankRow = Omit<RankFacts, 'channels'> & { places: string };
 type Binding = NonNullable<ReturnType<typeof currentConversationBinding>>;
-function readRanks(
-  db: ReadDatabase,
+function currentOwners(
   { viewer, sourceId }: Binding,
   addresses: ReadonlySet<string>,
 ) {
-  return new Map(
-    db
-      .all<RankFacts>(
-        sql`
-    SELECT c.address, max(s.source_time_ms) FILTER (WHERE s.deleted = 0) AS latest,
-      max(CASE WHEN p.message_id = r.live_message AND s.deleted = 0 THEN r.live_sequence ELSE 0 END) AS live,
-      coalesce(r.front_ms, 0) AS frontMs,
-      json_group_array(DISTINCT coalesce(u.place_id, s.place_id))
-        FILTER (WHERE s.deleted = 0) AS places
-    FROM json_each(${JSON.stringify([...addresses])}) wanted
-    CROSS JOIN conversation_projected_rows c ON c.viewer = ${viewer} AND c.address = wanted.value
-    JOIN conversation_projected_members p ON p.viewer = c.viewer AND p.address = c.address
+  // Structural units never cross places: placement partitions by source
+  // and place before grouping, so each member already names its unit's place.
+  return sql`
+    FROM conversation_projected_rows c
+    LEFT JOIN ai_conversation_order r ON r.viewer = c.viewer AND r.address = c.address
+    CROSS JOIN conversation_projected_members p ON p.viewer = c.viewer AND p.address = c.address
     LEFT JOIN source_messages s ON s.id = p.message_id AND s.source_id = ${sourceId}
     LEFT JOIN source_place_access a ON a.source_id = s.source_id AND a.place = s.place_id
       AND a.viewer = c.viewer AND a.visible = 1
-    LEFT JOIN conversation_membership m ON m.message_id = p.message_id
-    LEFT JOIN conversation_units u ON u.id = m.unit_id
-    LEFT JOIN ai_conversation_order r ON r.viewer = c.viewer AND r.address = c.address
+    WHERE c.viewer = ${viewer} AND c.address IN (SELECT value FROM json_each(${JSON.stringify([...addresses])}))
     GROUP BY c.address HAVING count(*) = count(a.visible)
+  `;
+}
+
+function readRanks(
+  db: ReadDatabase,
+  binding: Binding,
+  addresses: ReadonlySet<string>,
+  needChannels: boolean,
+) {
+  if (!addresses.size) return new Map<string, RankFacts>();
+  const rows = needChannels
+    ? db.all<RankRow>(sql`
+      SELECT c.address, r.latest_ms AS latest,
+        coalesce(max(r.live_sequence) FILTER (WHERE p.message_id = r.live_message AND s.deleted = 0), 0) AS live,
+        coalesce(r.front_ms, 0) AS frontMs,
+        json_group_array(DISTINCT s.place_id)
+          FILTER (WHERE s.deleted = 0) AS places
+      ${currentOwners(binding, addresses)}
+    `)
+    : db.all<RankRow>(sql`
+      SELECT c.address, r.latest_ms AS latest, coalesce(r.front_ms, 0) AS frontMs, '[]' AS places,
+        CASE WHEN EXISTS (
+          SELECT 1 FROM conversation_projected_members p JOIN source_messages s ON s.id = p.message_id
+          WHERE p.viewer = c.viewer AND p.message_id = r.live_message AND p.address = c.address
+            AND s.source_id = ${binding.sourceId} AND s.deleted = 0
+        ) THEN r.live_sequence ELSE 0 END AS live
+      FROM json_each(${JSON.stringify([...addresses])}) wanted
+      CROSS JOIN conversation_projected_rows c ON c.viewer = ${binding.viewer} AND c.address = wanted.value
+      LEFT JOIN ai_conversation_order r ON r.viewer = c.viewer AND r.address = c.address
+      WHERE ${visibleConversation(sql`${binding.sourceId}`)}
+    `);
+  return new Map(
+    rows.map(({ places, ...rank }) => [
+      rank.address,
+      {
+        ...rank,
+        channels: needChannels ? (JSON.parse(places) as (string | null)[]) : [],
+      },
+    ]),
+  );
+}
+
+function competingAddresses(
+  db: ReadDatabase,
+  { viewer }: Binding,
+  addresses: ReadonlySet<string>,
+  own: Pick<ModelRank, 'address' | 'latest' | 'live'>,
+) {
+  // The persisted live sequence is an upper bound: readRanks checks that
+  // its trigger is still a readable member before granting the live rank.
+  const latest = own.latest ?? 0;
+  const timed = own.latest === null ? 0 : 1;
+  return new Set(
+    db
+      .all<{ address: string }>(
+        sql`
+    SELECT wanted.value AS address FROM json_each(${JSON.stringify([...addresses])}) wanted
+    LEFT JOIN ai_conversation_order o ON o.viewer = ${viewer} AND o.address = wanted.value
+    WHERE (coalesce(o.live_sequence, 0), o.latest_ms IS NOT NULL, coalesce(o.latest_ms, 0)) > (${own.live}, ${timed}, ${latest})
+      OR ((coalesce(o.live_sequence, 0), o.latest_ms IS NOT NULL, coalesce(o.latest_ms, 0)) = (${own.live}, ${timed}, ${latest})
+        AND wanted.value <= ${own.address})
   `,
       )
-      .map((row) => [
-        row.address,
-        { ...row, channels: JSON.parse(row.places) as (string | null)[] },
-      ]),
+      .map(({ address }) => address),
   );
 }
 
@@ -142,21 +194,29 @@ type Fact = {
   kind: 'local' | 'judge' | 'vector';
   recipe: Recipe | null;
 };
-function readGrouping(db: ReadDatabase, { sourceId }: Binding) {
+function readGrouping(
+  db: ReadDatabase,
+  { sourceId }: Binding,
+  now: number,
+  includeVectors: boolean,
+  byPlace = false,
+) {
+  const carrierId = byPlace ? sql`NULL` : sql`j.id`;
   // Pending/running/blocked carriers, not historical jobs or dirty proofs, are
   // the obligations. A pair contributes the channels of both of its operands.
   return db.all<Fact>(sql`
     WITH retry_carriers AS MATERIALIZED (
       SELECT DISTINCT job_id AS id FROM ai_check_retry
-        WHERE check_kind = 'grouping' AND state IN ('waiting','released')
+        WHERE check_kind = 'grouping' AND (state = 'released'
+          OR (state = 'waiting' AND due_at < ${now + groupingGrace}))
     ), carriers AS MATERIALIZED (
-      SELECT j.id, j.type, j.payload FROM jobs j
-        WHERE j.state = 'pending' AND j.type LIKE 'conversations.grouping.%'
+      SELECT ${carrierId} AS id, j.type, j.payload FROM jobs j
+        WHERE j.state = 'pending' AND j.key GLOB 'conversations.grouping.*' AND j.type LIKE 'conversations.grouping.%'
       UNION ALL
-      SELECT j.id, j.type, j.payload FROM jobs j
-        WHERE j.state = 'running' AND j.type LIKE 'conversations.grouping.%'
+      SELECT ${carrierId} AS id, j.type, j.payload FROM jobs j
+        WHERE j.state = 'running' AND j.key GLOB 'conversations.grouping.*' AND j.type LIKE 'conversations.grouping.%'
       UNION ALL
-      SELECT j.id, j.type, j.payload FROM jobs j
+      SELECT ${carrierId} AS id, j.type, j.payload FROM jobs j
         LEFT JOIN retry_carriers r ON r.id = j.id
         WHERE j.state = 'blocked' AND j.type LIKE 'conversations.grouping.%'
           AND (j.blocked_reason LIKE 'needs-setup:check:%' OR j.blocked_reason LIKE 'grouping-source-held:%'
@@ -180,30 +240,38 @@ function readGrouping(db: ReadDatabase, { sourceId }: Binding) {
       UNION ALL
       SELECT j.id, 'local', NULL, p.value
         FROM scoped j, json_each(j.operands, '$.parts') p WHERE j.kind = 'pair'
+      ${
+        includeVectors
+          ? sql`
       UNION ALL
-      SELECT NULL, 'vector', NULL, json_extract(w.operands, '$.part') FROM conversation_grouping_work w
-        WHERE w.state = 'pending_vectors' AND w.kind = 'similarity'
-      UNION ALL
-      SELECT NULL, 'vector', NULL, p.value FROM conversation_grouping_work w,
-        json_each(w.operands, '$.parts') p WHERE w.state = 'pending_vectors' AND w.kind = 'pair'
-    )
-    SELECT q.id, u.place_id AS place, q.kind, q.recipe FROM parts q
-      JOIN conversation_grouping_parts p ON p.id = q.part
-      JOIN conversation_units u ON u.id = p.unit_id AND u.source_id = ${sourceId}
-    UNION
+      SELECT NULL, 'vector', NULL, part FROM (
+        SELECT json_extract(w.operands, '$.part') AS part FROM conversation_grouping_work w
+          WHERE w.state = 'pending_vectors' AND w.kind = 'similarity'
+        UNION
+        SELECT p.value FROM conversation_grouping_work w, json_each(w.operands, '$.parts') p
+          WHERE w.state = 'pending_vectors' AND w.kind = 'pair'
+      )
+      `
+          : sql``
+      }
+    ), facts AS (
+    SELECT q.id AS id, u.place_id AS place, q.kind, q.recipe FROM parts q
+      CROSS JOIN conversation_grouping_parts p ON p.id = q.part
+      CROSS JOIN conversation_units u ON u.id = p.unit_id AND u.source_id = ${sourceId}
+    UNION ALL
     SELECT j.id, u.place_id, 'judge',
       CASE WHEN json_extract(j.payload, '$.cut') IS NULL THEN 'grouping-split'
         ELSE 'grouping-cut-recheck' END
       FROM carriers j
-      JOIN conversation_membership m ON m.conversation_id = json_extract(j.payload, '$.conversation')
-      JOIN conversation_units u ON u.id = m.unit_id AND u.source_id = ${sourceId}
+      CROSS JOIN conversation_membership m ON m.conversation_id = json_extract(j.payload, '$.conversation')
+      CROSS JOIN conversation_units u ON u.id = m.unit_id AND u.source_id = ${sourceId}
       WHERE j.type = 'conversations.grouping.judge' AND json_extract(j.payload, '$.kind') = 'split'
-    UNION
+    UNION ALL
     SELECT j.id, u.place_id, 'local', NULL FROM scoped j
-      JOIN conversation_membership m ON m.conversation_id = json_extract(j.operands, '$.conversation')
-      JOIN conversation_units u ON u.id = m.unit_id AND u.source_id = ${sourceId}
+      CROSS JOIN conversation_membership m ON m.conversation_id = json_extract(j.operands, '$.conversation')
+      CROSS JOIN conversation_units u ON u.id = m.unit_id AND u.source_id = ${sourceId}
       WHERE j.kind = 'split'
-    UNION
+    UNION ALL
     SELECT j.id, u.place_id, 'local', NULL
       FROM carriers j CROSS JOIN conversation_units u
       WHERE j.type = 'conversations.grouping.seed' AND u.source_id = ${sourceId}
@@ -212,7 +280,7 @@ function readGrouping(db: ReadDatabase, { sourceId }: Binding) {
           OR u.end_ms < json_extract(j.payload, '$.before')
           OR (u.end_ms = json_extract(j.payload, '$.before') AND u.id > json_extract(j.payload, '$.after'))
         )
-    UNION
+    UNION ALL
     SELECT j.id, u.place_id, 'local', NULL
       FROM carriers j CROSS JOIN conversation_units u
       WHERE j.type = 'conversations.grouping.scope' AND u.source_id = ${sourceId}
@@ -228,19 +296,21 @@ function readGrouping(db: ReadDatabase, { sourceId }: Binding) {
           SELECT 1 FROM conversation_membership m JOIN source_messages s ON s.id = m.message_id
           WHERE m.unit_id = u.id AND json_extract(s.author, '$.identifier') = json_extract(j.payload, '$.author')
         ))
-    UNION
+    UNION ALL
     SELECT j.id, c.place, 'local', NULL FROM carriers j CROSS JOIN ai_grouping_channels c
       WHERE j.type = 'conversations.grouping.refresh' AND c.source = ${sourceId}
         AND c.covered_frontier < c.input_frontier
-    UNION
+    UNION ALL
     SELECT j.id, u.place_id, 'local', NULL FROM carriers j
       JOIN source_references r ON r.namespace = json_extract(j.payload, '$.namespace')
         AND r.identifier = json_extract(j.payload, '$.identifier')
-      JOIN conversation_membership m ON m.message_id = r.message_id
-      JOIN conversation_units u ON u.id = m.unit_id AND u.source_id = ${sourceId}
+      CROSS JOIN conversation_membership m ON m.message_id = r.message_id
+      CROSS JOIN conversation_units u ON u.id = m.unit_id AND u.source_id = ${sourceId}
       WHERE j.type = 'conversations.grouping.reference-removed'
         AND (json_extract(j.payload, '$.after') IS NULL OR (r.message_id, r.position) >
           (json_extract(j.payload, '$.after.id'), json_extract(j.payload, '$.after.position')))
+    )
+    SELECT DISTINCT * FROM facts
   `);
 }
 
@@ -332,46 +402,50 @@ function dueRetryCarriers(db: ReadDatabase, binding: Binding, now: number) {
   `);
 }
 
-function dueCheckOwners(db: ReadDatabase, binding: Binding, now: number) {
-  const pending = db.all<{ type: string; address: string }>(sql`
-    SELECT DISTINCT type, json_extract(payload, '$.address') AS address FROM jobs
-    WHERE state = 'pending' AND max(run_after, not_before) <= ${now} AND type IN (
-      SELECT value FROM json_each(${JSON.stringify(Object.keys(steps))})
-    ) AND json_type(payload, '$.address') = 'text'
-  `);
-  for (const { type, payload } of dueRetryCarriers(db, binding, now)) {
-    const { address } = JSON.parse(payload) as { address?: string };
-    if (stepOf(type) && address) pending.push({ type, address });
-  }
-  return pending;
-}
-
 function groupingWaitSnapshot(
   db: ReadDatabase,
   binding: Binding,
   now: number,
-  resolved?: ReadonlyMap<Recipe, ResolvedCheck>,
+  options?: { resolved: ReadonlyMap<Recipe, ResolvedCheck>; byPlace: true },
 ) {
   const day = dailyCheckStatus(db, now);
   if (!day.enabled || day.reached || !slackModelOpen(db, binding.sourceId))
     return;
-  const pending = dueCheckOwners(db, binding, now);
-  if (!pending.length) return;
-  const facts = readGrouping(db, binding);
-  if (!facts.length) return;
-  const routes = readRoutes(db, undefined, resolved);
-  const addresses = new Set(
-    pending
-      .filter(({ type }) => routes.get(stepOf(type)![0])?.ready)
-      .map(({ address }) => address),
+  const routes = readRoutes(db, undefined, options?.resolved);
+  const readyTypes = Object.keys(steps).filter(
+    (type) => routes.get(stepOf(type)![0])?.ready,
   );
+  if (!readyTypes.length) return;
+  const checks = sql.join(
+    readyTypes.map(
+      (type) => sql`
+    SELECT ${
+      type === 'topics.assign'
+        ? sql`json_extract(payload, '$.address')`
+        : sql`substr(key, ${type.length + 2})`
+    } AS address FROM jobs
+    WHERE state = 'pending' AND max(run_after, not_before) <= ${now}
+      AND key >= ${type + ':'} AND key < ${type + ';'} AND type = ${type}
+  `,
+    ),
+    sql` UNION `,
+  );
+  const addresses = new Set(
+    db.all<{ address: string }>(checks).map(({ address }) => address),
+  );
+  for (const { type, payload } of dueRetryCarriers(db, binding, now)) {
+    if (!readyTypes.includes(type)) continue;
+    const { address } = JSON.parse(payload) as { address?: string };
+    if (address) addresses.add(address);
+  }
   if (!addresses.size) return;
-  const owners = readRanks(db, binding, addresses);
-  const places = masks(facts, routes, serving(db));
   const clocks = readClocks(db);
   const route = groupingRoute(routes);
   if (route !== clocks.judgeRoute) clocks.judgeMs = 0;
-  return { facts, routes, owners, places, clocks };
+  const hasVectors = clocks.vectorMs < groupingGrace && serving(db);
+  const facts = readGrouping(db, binding, now, hasVectors, options?.byPlace);
+  const places = masks(facts, routes, hasVectors);
+  return { facts, routes, addresses, places, clocks };
 }
 
 /** Only current, authorized and otherwise ready conversation checks count. */
@@ -379,20 +453,30 @@ export function groupingWaits(
   db: ReadDatabase,
   binding: Binding,
   now: number,
-  resolved?: ReadonlyMap<Recipe, ResolvedCheck>,
+  resolved = resolveChecks(db),
 ) {
-  const waits = new Set<string>();
-  const snapshot = groupingWaitSnapshot(db, binding, now, resolved);
-  if (!snapshot) return waits;
-  const { owners, places, clocks } = snapshot;
-  for (const [address, owner] of owners) {
-    const mask = owner.channels.reduce(
-      (bits, place) => bits | (places.get(place ?? '') ?? 0),
-      0,
-    );
-    if (effective(mask, owner.frontMs, clocks)) waits.add(address);
-  }
-  return waits;
+  const snapshot = groupingWaitSnapshot(db, binding, now, {
+    resolved,
+    byPlace: true,
+  });
+  if (!snapshot) return new Set<string>();
+  const { addresses, places, clocks } = snapshot;
+  const held = [...places]
+    .filter(([, mask]) => effective(mask, 0, clocks))
+    .map(([place]) => place);
+  if (!held.length) return new Set<string>();
+  return new Set(
+    db
+      .all<{ address: string }>(
+        sql`
+    SELECT c.address ${currentOwners(binding, addresses)}
+      AND coalesce(r.front_ms, 0) < ${groupingGrace}
+      AND max(s.deleted = 0 AND s.place_id IN (
+        SELECT value FROM json_each(${JSON.stringify(held)})))
+  `,
+      )
+      .map(({ address }) => address),
+  );
 }
 
 /** Due grouping retries use the same borrowed rank as their eventual carriers. */
@@ -402,7 +486,9 @@ export function retryGroupingOrder(db: ReadDatabase, now: number) {
   const ranks = new Map<number, ModelRank>();
   const waits = new Set<string>();
   if (!snapshot) return { ranks, waits };
-  const { facts, owners, places, clocks, routes } = snapshot;
+  const { facts, addresses, places, clocks, routes } = snapshot;
+  if (!places.size) return { ranks, waits };
+  const owners = readRanks(db, binding, addresses, true);
   const best = new Map<string, ModelRank>();
   for (const [address, owner] of owners) {
     const { live, latest, frontMs } = owner;
@@ -461,14 +547,26 @@ export function aiOrderPolicy(
       if (!stepOf(row.type)) return;
       const { address } = JSON.parse(row.payload) as { address?: string };
       if (!address) return;
+      // Topics is composed with the installation owner, not the Slack viewer.
+      const keys = JSON.stringify(
+        Object.keys(steps).map((type) =>
+          type === 'topics.assign'
+            ? type + ':local:' + address
+            : type + ':' + address,
+        ),
+      );
       tx.db.run(sql`
         UPDATE ai_conversation_order AS o
         SET front_ms = 0, cohort = NULL, live_sequence = 0, live_message = NULL
         WHERE o.address = ${address} AND (o.front_ms > 0 OR o.live_sequence > 0 OR o.cohort IS NOT NULL)
           AND NOT EXISTS (
             SELECT 1 FROM jobs j WHERE j.state IN ('pending', 'running', 'blocked')
-              AND j.type IN (SELECT value FROM json_each(${JSON.stringify(Object.keys(steps))}))
-              AND json_extract(j.payload, '$.address') = o.address
+              AND j.key IN (SELECT value FROM json_each(${keys}))
+              AND j.type IN (SELECT value FROM json_each(${stepTypes}))
+              AND NOT (j.state = 'blocked' AND (
+                j.blocked_reason LIKE 'needs-setup:%' OR
+                j.blocked_reason LIKE 'ai-failed-input:%' OR
+                j.blocked_reason LIKE 'ai-connection-paused:%'))
               AND (j.state <> 'blocked' OR NOT EXISTS (
                 SELECT 1 FROM ai_check_retry r WHERE r.job_id = j.id AND r.state = 'stopped'
               ))
@@ -485,8 +583,9 @@ export function aiOrderPolicy(
         });
       }
     },
+    sendDebounceTypes: ['attention.asks.generate'],
     optedIn: ({ type }) => !!stepOf(type) || type === grouping + 'judge',
-    snapshot(db, rows, now, destinationReady) {
+    snapshot(db, rows, now, destinationReady, turn) {
       const ranks = new Map<number, ModelRank | null>();
       const binding = currentConversationBinding(db);
       if (!binding) {
@@ -517,10 +616,24 @@ export function aiOrderPolicy(
       const routes = readRoutes(db, runtime);
       const route = groupingRoute(routes);
       const checks = canSend ? readChecks(candidates, routes) : [];
-      const addresses = new Set(checks.map(({ address }) => address));
+      let addresses = new Set(checks.map(({ address }) => address));
+      const ownCheck = turn && checks.find(({ row }) => row.id === turn.id);
+      if (ownCheck) {
+        // A conversation below this one can't win a place, even through a
+        // borrowed grouping rank. Keep every step (and preparing claim) for
+        // this address and all addresses that could still outrank it.
+        const own = readRanks(
+          db,
+          binding,
+          new Set([ownCheck.address]),
+          false,
+        ).get(ownCheck.address);
+        if (!own) return { ranks };
+        addresses = competingAddresses(db, binding, addresses, own);
+      }
       const clocks = readClocks(db);
       if (clocks.front) addresses.add(clocks.front);
-      const owners = readRanks(db, binding, addresses);
+
       const previous = saved;
       const awakeAt = awakeNow?.() ?? now;
       const elapsed = previous
@@ -531,14 +644,22 @@ export function aiOrderPolicy(
             ),
           )
         : 0;
+      const routeChanged = clocks.judgeRoute !== route;
+      if (routeChanged) clocks.judgeMs = 0;
+      const hasChecks = checks.length > 0;
+      const hasVectors =
+        hasChecks && clocks.vectorMs < groupingGrace && serving(db);
+      const facts = hasChecks ? readGrouping(db, binding, now, hasVectors) : [];
+      const places = masks(facts, routes, hasVectors);
+      const owners = readRanks(db, binding, addresses, places.size > 0);
       const oldOwner =
         previous?.viewer === viewer && clocks.front
           ? owners.get(clocks.front)
           : undefined;
       if (oldOwner)
         oldOwner.frontMs = Math.min(groupingGrace, oldOwner.frontMs + elapsed);
-      if (clocks.judgeRoute !== route) clocks.judgeMs = 0;
-      else if (
+      if (
+        !routeChanged &&
         previous &&
         previous.clock.judgeProgress === clocks.judgeProgress &&
         previous.mask & judge
@@ -552,8 +673,6 @@ export function aiOrderPolicy(
         clocks.vectorMs = Math.min(groupingGrace, clocks.vectorMs + elapsed);
       clocks.judgeRoute = route;
 
-      const facts = canSend ? readGrouping(db, binding) : [];
-      const places = masks(facts, routes, serving(db));
       // The turn belongs to the conversation, even if several checks can use it.
       const channelRank = new Map<string, ModelRank>();
       let front: ModelRank | undefined;
@@ -580,16 +699,21 @@ export function aiOrderPolicy(
             Math.min(running.get(address) ?? Infinity, step),
           );
       }
+      const waitingByOwner = new Map<string, number>();
+      if (places.size)
+        for (const [address, owner] of owners) {
+          const mask = owner.channels.reduce(
+            (bits, place) => bits | (places.get(place ?? '') ?? 0),
+            0,
+          );
+          waitingByOwner.set(address, effective(mask, owner.frontMs, clocks));
+        }
       for (const check of checks) {
         const { row, address } = check;
         const owner = owners.get(address);
         if (!owner) continue;
         const rank = withRank(check, owner);
-        const mask = owner.channels.reduce(
-          (bits, place) => bits | (places.get(place ?? '') ?? 0),
-          0,
-        );
-        const waiting = effective(mask, owner.frontMs, clocks);
+        const waiting = waitingByOwner.get(address) ?? 0;
         const ask = asks.get(address);
         const runningStep = running.get(address) ?? Infinity;
         if (waiting) {
@@ -675,6 +799,7 @@ export function aiOrderPolicy(
         }
       }
 
+      if (turn) return { ranks };
       const frontAddress = front?.address ?? null;
       const frontMs = front ? owners.get(front.address)!.frontMs : 0;
       const changed =

@@ -1058,7 +1058,7 @@ test('identical reaction aggregates preserve material versions, model jobs and d
   const address = f.address(accepted.id);
   await vi.advanceTimersByTimeAsync(60_100);
   expect(f.model).toHaveBeenCalledTimes(1);
-  expect(f.generated).toHaveBeenCalledTimes(2);
+  expect(f.generated).toHaveBeenCalledTimes(1);
   const modelJobs = () =>
     f.db.read((db) =>
       db.all(sql`
@@ -1093,7 +1093,7 @@ test('identical reaction aggregates preserve material versions, model jobs and d
   await vi.advanceTimersByTimeAsync(60_100);
   expect(modelJobs()).toEqual(savedJobs);
   expect(f.model).toHaveBeenCalledTimes(1);
-  expect(f.generated).toHaveBeenCalledTimes(2);
+  expect(f.generated).toHaveBeenCalledTimes(1);
   expect(
     f.db.read(
       (db) =>
@@ -1179,7 +1179,7 @@ test('reopening a quiet gate keeps all permitted lifecycle slots and dispatches 
   expect(jobs()).toEqual(originalJobs);
   expect(f.db.changeLog.head()).toBe(originalHead);
   expect(f.model).toHaveBeenCalledTimes(1);
-  expect(f.generated).toHaveBeenCalledTimes(2);
+  expect(f.generated).toHaveBeenCalledTimes(1);
   expect(f.fetch).not.toHaveBeenCalled();
 });
 

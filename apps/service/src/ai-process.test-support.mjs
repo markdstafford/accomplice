@@ -360,7 +360,12 @@ process.once('message', async (init) => {
     return {
       kind: 'complete',
       text: JSON.stringify({
+        title: 'Synthetic Claude conversation',
         summary: mode === 'invalid' ? '' : 'Synthetic Claude summary.',
+        state: 'Open',
+        mover: [],
+        outcome: null,
+        progress: null,
       }),
       tokens: { output: 7 },
     };

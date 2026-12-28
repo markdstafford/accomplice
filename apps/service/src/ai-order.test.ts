@@ -77,7 +77,7 @@ function pending(tx: DatabaseTransaction, type: string, payload: unknown) {
     (type, key, payload, state, priority_class, base_priority, run_after,
      first_triggered_at, max_wait_until, last_trigger_seq, not_before,
      created_at, updated_at, execution_mode)
-    VALUES (${type}, ${type + ':' + (Object.hasOwn(payload as object, 'address') ? (payload as { address: string }).address : 'group')}, ${JSON.stringify(payload)}, 'pending',
+    VALUES (${type}, ${type + (type === 'topics.assign' ? ':local:' : ':') + (Object.hasOwn(payload as object, 'address') ? (payload as { address: string }).address : tx.db.get<{ id: number }>(sql`SELECT coalesce(max(id), 0) + 1 AS id FROM jobs`)!.id)}, ${JSON.stringify(payload)}, 'pending',
       'background', 0, 0, 0, 0, 1, 0, 0, 0, 'handler')`);
 }
 
@@ -119,6 +119,7 @@ function fakeChecks(
   db: ApplicationDatabase,
   jobs: Jobs,
   onSend: (request: Parameters<CallPort>[0]) => void,
+  before?: (recipe: Recipe) => Promise<void> | undefined,
 ) {
   const dispatch = new AiDispatchWriter(
     db,
@@ -179,6 +180,8 @@ function fakeChecks(
       debounceMs: 0,
       maxWaitMs: 0,
       async handler(ctx, input) {
+        const preparation = before?.(recipe);
+        if (preparation) await preparation;
         const result = await ai.generateStructured(
           ctx,
           recipe,
@@ -657,3 +660,211 @@ test('a due retry held only by grouping is counted and gets front credit without
     ),
   ).toEqual({ state: 'blocked', attempts: 0 });
 });
+test('slow ask preparation stays visible without competing for another provider', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(now);
+  const { db, setup } = fixture();
+  setup.connect('slow', 'other-model', {
+    baseAddress: 'http://127.0.0.1:9998/v1',
+  });
+  setup.configure({ checks: { 'ask-generation': 'slow' } });
+  const claims: string[] = [];
+  const sends: string[] = [];
+  const jobs = worker(db, claims);
+  const gate = Promise.withResolvers<void>();
+  const { register } = fakeChecks(
+    db,
+    jobs,
+    ({ recipe, owner }) => sends.push(recipe + ':' + owner?.address),
+    (recipe) => (recipe === 'ask-generation' ? gate.promise : undefined),
+  );
+  register(asks, 'ask-generation');
+  register(details, 'properties');
+  db.transaction((tx) => {
+    tx.db.run(sql`DELETE FROM jobs`);
+    for (let i = 1; i <= 5; i++) {
+      conversation(tx, i);
+      pending(tx, details, { address: address(i) });
+    }
+    pending(tx, asks, { address: address(5) });
+  });
+  jobs.start();
+  try {
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(sends).toEqual([4, 3, 2, 1].map((i) => 'properties:' + address(i)));
+    expect(claims.filter((type) => type === details)).toHaveLength(4);
+  } finally {
+    gate.resolve();
+  }
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(sends.slice(4)).toEqual([
+    'ask-generation:' + address(5),
+    'properties:' + address(5),
+  ]);
+});
+
+function savedRetry(
+  tx: DatabaseTransaction,
+  type: string,
+  destination: string,
+  dueAt: number,
+  owner?: string,
+  released = false,
+) {
+  const carrier = tx.db.get<{ id: number; key: string }>(sql`
+    SELECT id, key FROM jobs WHERE type = ${type}
+      AND json_extract(payload, '$.address') IS ${owner ?? null}
+    ORDER BY id DESC LIMIT 1`)!;
+  const logicalKey = modelInputKey(carrier.key);
+  if (!released)
+    tx.db.run(sql`UPDATE jobs SET state = 'blocked',
+      blocked_reason = ${modelInputWait(logicalKey)} WHERE id = ${carrier.id}`);
+  tx.db
+    .insert(aiCheckRetry)
+    .values({
+      logicalKey,
+      input: 'input-' + carrier.id,
+      basis: 'basis-' + carrier.id,
+      revision: 'fixture-revision',
+      task: owner ? 'conversation-properties' : 'conversation-grouping',
+      recipe: owner ? 'properties' : 'grouping-pair',
+      checkKind: owner ? 'details' : 'grouping',
+      source: sourceId,
+      viewer,
+      address: owner ?? null,
+      destination,
+      binding: '1',
+      generation: 0,
+      jobId: carrier.id,
+      jobKey: carrier.key,
+      trigger: 1,
+      batch: released,
+      dueAt,
+      sentAt: 1,
+      changedAt: 1,
+      phase: 1,
+      mode: 'initial',
+      state: released ? 'released' : 'waiting',
+      reason: 'rejected',
+    })
+    .run();
+}
+
+test.each([86_400_000, 60_000, 0])(
+  'a grouping retry due in %i ms holds only within the grace window',
+  (delay) => {
+    const { db, setup } = fixture();
+    db.transaction((tx) => {
+      conversation(tx, 1);
+      pending(tx, details, { address: address(1) });
+      pending(tx, judge, { kind: 'pair', parts: [part(1), part(1)] });
+      savedRetry(tx, judge, setup.connection('scripted').id, now + delay);
+    });
+    const policy = aiOrderPolicy(db, undefined, () => {});
+    const rows = candidates(db);
+    const held = (at: number) =>
+      db.read((r) => {
+        const check = rows.find(({ type }) => type === details)!;
+        return {
+          ranked: policy.snapshot(r, rows, at).ranks.get(check.id) === null,
+          counted: countWaiting(r, at).waitingForGrouping,
+        };
+      });
+    expect(held(now)).toEqual({
+      ranked: delay < groupingGrace,
+      counted: delay < groupingGrace,
+    });
+    expect(held(now + delay + 1)).toEqual({ ranked: true, counted: true });
+  },
+);
+
+test.each(['setup', 'failed-input', 'connection-paused'])(
+  'a topic blocked on %s does not carry front release or live rank into later work',
+  (reason) => {
+    const { db } = fixture();
+    const policy = aiOrderPolicy(db, undefined, () => {});
+    db.transaction((tx) => {
+      conversation(tx, 1);
+      pending(tx, details, { address: address(1) });
+      pending(tx, 'topics.assign', { address: address(1) });
+      tx.db
+        .run(sql`UPDATE jobs SET state = 'blocked', blocked_reason = ${(reason === 'setup' ? 'needs-' : 'ai-') + reason + ':fixture'}
+        WHERE type = 'topics.assign'`);
+      tx.db
+        .run(sql`UPDATE ai_conversation_order SET front_ms = ${groupingGrace},
+        cohort = 1, live_sequence = 3, live_message = 'message-1' WHERE address = ${address(1)}`);
+    });
+    const finished = candidates(db).find(({ type }) => type === details)!;
+    db.transaction((tx) => {
+      tx.db.run(sql`UPDATE jobs SET state = 'done' WHERE id = ${finished.id}`);
+      policy.retire!(tx, finished);
+      pending(tx, details, { address: address(1) });
+      pending(tx, judge, { kind: 'pair', parts: [part(1), part(1)] });
+    });
+    const rows = candidates(db);
+    expect(
+      db.read((r) =>
+        r.get(sql`SELECT front_ms, cohort, live_sequence, live_message
+      FROM ai_conversation_order WHERE address = ${address(1)}`),
+      ),
+    ).toEqual({
+      front_ms: 0,
+      cohort: null,
+      live_sequence: 0,
+      live_message: null,
+    });
+    const snap = db.read((r) => policy.snapshot(r, rows, now));
+    expect(
+      snap.ranks.get(rows.find(({ type }) => type === details)!.id),
+    ).toBeNull();
+  },
+);
+
+test.each(['backlog', 'grouping'])(
+  'idle released retries behind %s do not keep a due retry parked',
+  async (delay) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(now);
+    const { db, setup } = fixture();
+    const jobs = worker(db);
+    const sends: string[] = [];
+    const { register, dispatch } = fakeChecks(db, jobs, ({ owner }) => {
+      sends.push(owner!.address!);
+    });
+    register(details, 'properties');
+    register(judge, 'grouping-pair');
+    const destination = setup.connection('scripted').id;
+    jobs.defineDestination('ai:' + destination, {
+      burst: 1,
+      ratePerSecond: 1,
+      maxInFlight: 1,
+    });
+    const newer = delay === 'grouping' ? 3 : 104;
+    db.transaction((tx) => {
+      tx.db.run(sql`DELETE FROM jobs`);
+      for (const i of [1, 2, newer]) {
+        conversation(tx, i, i === newer ? 'CSECOND' : 'CROOM');
+        pending(tx, details, { address: address(i) });
+        savedRetry(tx, details, destination, now, address(i), i !== newer);
+      }
+      if (delay === 'grouping') {
+        pending(tx, judge, { kind: 'pair', parts: [part(1), part(1)] });
+        tx.db.run(
+          sql`UPDATE jobs SET run_after = ${now + groupingGrace} WHERE type = ${judge}`,
+        );
+      } else {
+        for (let i = 4; i <= 103; i++) {
+          conversation(tx, i);
+          pending(tx, details, { address: address(i) });
+        }
+      }
+      dispatch.runtime.retries.wake(tx, destination);
+    });
+    jobs.start();
+    await vi.advanceTimersByTimeAsync(delay === 'grouping' ? 600_000 : 60_000);
+    expect(sends[0]).toBe(address(newer));
+    expect(sends).not.toContain(address(1));
+    expect(sends).not.toContain(address(2));
+    if (delay === 'grouping') expect(sends).toEqual([address(newer)]);
+  },
+);

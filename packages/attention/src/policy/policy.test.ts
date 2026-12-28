@@ -7,6 +7,8 @@ import { decisionsSchema } from './unstructured/schema.js';
 import {
   askSetBasis,
   captureAskBases,
+  fingerprint,
+  matchesFingerprint,
   modelMatches,
   recipeInput,
   validMatrix,
@@ -199,6 +201,27 @@ test('tracks per-effect outcomes; offsetting shifts do not decide importance', (
   expect(
     result.matches.find(({ ruleId }) => ruleId === 'someone-else')?.status,
   ).toBe('overridden');
+});
+
+test('pending and settled-empty topics share an attention input without expiring old results', () => {
+  const route = 'fixture-route';
+  const pending = signals({ topics: null });
+  const empty = signals({ topics: [] });
+  const known = signals({ topics: [owned] });
+  const input = recipeInput(policy, pending);
+  expect(input).toEqual(recipeInput(policy, empty));
+  expect(input.topics).toEqual([]);
+  const saved = [input, { ...input, topics: null }].map((basis) =>
+    fingerprint(policy, route, basis),
+  );
+  for (const result of saved) {
+    expect(matchesFingerprint(policy, route, pending, result)).toBe(true);
+    expect(matchesFingerprint(policy, route, empty, result)).toBe(true);
+    expect(matchesFingerprint(policy, route, known, result)).toBe(false);
+    expect(matchesFingerprint(policy, 'other-route', empty, result)).toBe(
+      false,
+    );
+  }
 });
 
 test('model matrices reject missing or duplicate pairs and old ask or message bases cannot be reused', () => {

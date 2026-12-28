@@ -68,3 +68,56 @@ one skipped), focused service (58), and type checks for those three projects. Th
 writer cases cover seed restart, channel coverage and paged work, join and outcome
 follow-ups, and judge/vector progress. `pnpm verify` hit the same store lock and local
 packaging limits.
+
+
+## Populated grouping follow-up
+
+The earlier 10,000-job test did not cover a busy grouping writer. The repair reused
+the in-memory fixture with 1,300 conversations of ten messages across 12 channels,
+6,512 conversation checks, 1,250 pair judges, 300 discovery jobs, an unfinished seed,
+and 4,200 grouping work rows (including pending pairs and similarity vectors in a
+serving space). It used arm64 macOS, Node 26.13.1, five warm-ups and 31 readings per
+operation. Three serial runs produced the p95 ranges below. No private data or
+provider calls were used.
+
+| Operation | Ordering off / pre-order Settings | Before repair (7e8dfb0) | After repair |
+| --- | ---: | ---: | ---: |
+| Worker pass | 10.83–11.10 ms | 33.43–35.01 ms | 25.74–27.24 ms |
+| Settings count | 2.40–2.57 ms | 24.04–28.42 ms | 12.33–12.56 ms |
+| Newest conversation send-policy snapshot | — | 22.65–32.14 ms | 7.71–7.78 ms |
+| Grouping judge send-policy snapshot | — | 22.65–32.14 ms | 14.34–14.52 ms |
+
+The worker runs the real candidate pass with the frozen clock one millisecond before
+the jobs are due. Settings uses the e5311af reader and the ordered readers at their
+due time. The send-policy timings use preloaded candidates (the old policy used the
+same snapshot for checks and judges); they exclude the permit transaction and Jobs'
+candidate fetch, which now reads fewer rows and columns for the final turn.
+
+The worker's p95 is at most 16.41 ms above the no-order pass in these runs. Settings
+is at most 10.16 ms above the pre-order reader. Rank uses the saved latest time and
+the projected member's own place; grouping queries follow carrier/operand indexes
+rather than fanning out from all units. Settings finds authorized waiting addresses
+without constructing ranks. No snapshot cache or new schema is needed.
+
+The unchanged-support attention test reproduced before the repair. In a failure,
+the topic input changed from null (assignment pending) to an empty list, while the
+message/actor, ask list, user, targets and missing-body count stayed fixed. Ready
+ordering lets attention finish before topic assignment, exposing both forms. The
+model now gets one empty form, and results from the null form still qualify on the
+same admitted input. The unmodified integration test passed 12 consecutive reruns.
+
+### Follow-up checks
+
+Direct runs passed 122 focused service unit tests, 204 Attention tests, 113
+Conversations tests (one local archive test skipped), 40 Jobs tests, and all 18
+Lifecycle integration tests. The four emitted service suites for source-generated,
+source-attention, source-attention-actions, and database-client passed all 17 tests.
+The 67 ai-process integration tests passed. The separate Claude diagnostics boot
+case could not bind 127.0.0.1 (`listen EPERM`), so it still needs a host run. The five
+changed TypeScript projects type-checked, and changed TypeScript files passed lint.
+
+`pnpm verify` could not open the store operation lock for static/unit, browser,
+integration, or native Mac; packaging requires CI on this host. The focused runs
+above are not a replacement for those groups. A dry comparison with 15 invented
+archive-shaped cases printed 90 joins, 24 splits, 38 possible repairs and a ceiling
+of 152 without importing maintenance or contacting a provider.

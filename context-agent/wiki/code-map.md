@@ -1600,16 +1600,36 @@ job and foreground replay reconcile generated work from that suffix. The separat
 
 ## Ready AI scheduling (#88)
 
-- `apps/service/src/ai-order.ts` composes the batched rank/settlement overlay and
-  uses its predicate for the Settings grouping count. `ai-jobs.ts` checks the final
-  turn inside the guarded send permit; `ai-check-retry.ts` ranks eligible due retries.
-  The overlay uses worker-supplied limiter readiness for due ask ordering across
-  destinations, independently of attention's ask dependency and grouping clocks.
+- `apps/service/src/ai-order.ts` composes the rank/settlement overlay and uses
+  the same hold mask for Settings. It reads the saved latest message time; the
+  structural-unit place is the member message's place. Settings checks authorized
+  wait addresses without loading ranks. Grouping carriers use existing key
+  indexes; a waiting grouping retry contributes only when due within the grace
+  window. No hold verdict is cached.
 - `packages/jobs/src/ready-model-work.ts` is the narrow worker hook.
-  `worker.ts` retains lane arbitration and replay turns, and excludes pending
-  checks on full sibling destinations from the final turn. `destinations.ts`
-  exposes a non-waiting reservation on the existing limiter.
+  `worker.ts` retains lane arbitration and replay turns. A send recheck reads
+  slim due candidates plus ask debounce from `queue.ts` and sees unsent
+  preparations across all connections to honor dependencies, without giving
+  another destination a place in the current connection's queue. On a
+  conversation send the overlay can omit owners with strictly lower rank even
+  after borrowing; a grouping judge can still borrow from any applicable owner.
+- `apps/service/src/ai-check-retry.ts` ranks due retries. On a healthy
+  destination, unclaimed releases may queue behind other work without
+  owning the batch. The destination limiter bounds concurrent sends and
+  session health still guards a one-send recovery trial in the writer.
 - `packages/conversations/src/ai-order.ts` owns live-trigger transfers and persisted
   message times with projected membership. `grouping/writer.ts` owns channel
   coverage, restart seed, and progress resets via judgment and serving-vector publication.
   `schema/ai-order.ts` declares the three ordering tables in migration 0051.
+- `packages/conversations/src/generated/jobs.ts` wakes the outcome dependency
+  when a details commit terminates with access rejection or supersession; a
+  stale result with a successor still cannot satisfy the current aim.
+- `packages/attention/src/policy/unstructured/recipe.ts` sends an empty list
+  when there are no admitted topic memberships, even if assignment is pending.
+  It recognizes saved results that used the old null form without relaxing
+  checks on real memberships, asks, access, or the route. #88 can admit
+  attention before topic assignment settles; null-to-empty was causing a
+  second question for unchanged content.
+- `packages/conversations/src/grouping/evaluation.ts` normalizes the private
+  archive's timestamped, attributed excerpt objects (as well as legacy strings)
+  for both prompt versions and ignores underscore-prefixed label metadata.

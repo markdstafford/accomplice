@@ -18,3 +18,11 @@ superseded_by: null
 **Constraints:** No reader or search change. For #149, #159 and #161, only a writer-admitted `normalized-v1` marker from the same authorized snapshot permits Markdown/reference resolution. Until then render descriptions literally. Legacy and unknown formats stay literal, and neither Slack markup nor an old `need` is treated as normalized model input.
 
 **Rejected:** Guessing format from the visible wording or recipe version — status-only updates and permitted moves carry descriptions forward with their original proof.
+
+
+The rule model receives admitted topic memberships, not assignment readiness.
+When none are admitted, both pending and settled-empty topic assignment use an
+empty array in the prompt. Keep the null-form fingerprint compatible for saved
+answers whose other inputs and access still match. This prevents #88's earlier
+attention turn from asking again when an empty assignment settles. Formal rules
+still see their original completeness signals; unknown asks are still distinct.

@@ -99,3 +99,72 @@ test('stops at a smaller handoff cap or the first daily hold', async () => {
   );
   expect(held).toMatchObject({ possible: 1, stop: 'daily-limit' });
 });
+
+test('compares the private archive shape with the same messages in both prompts', async () => {
+  const cases = Array.from({ length: 15 }, (_, i) => {
+    const archivedSide = (who: string) => ({
+      ...side,
+      id: 'side-' + who,
+      participants: [who],
+      excerpt: [
+        { iso: side.started, text: 'Send invitations', who },
+        { iso: side.last, text: 'Invitations sent', who },
+      ],
+    });
+    return {
+      ...entry,
+      id: 'case-' + i,
+      a: archivedSide('Casey'),
+      b: archivedSide('Avery'),
+      shared_refs: [],
+      decisions: { structure: false, embedding: true },
+      model_relation: 'related',
+      model_reason: 'Synthetic reason',
+    };
+  });
+  const labels = { _note: 'Invented for the comparison.', 'case-0': 'same' };
+  const normalized = normalizeGroupingArchive({ cases }, labels);
+  expect(normalized[0]).toMatchObject({ expected: 'same', cohort: 'owner' });
+  expect(normalized[0]?.input.left.messages).toEqual([
+    {
+      id: 'left-1',
+      text: 'Send invitations',
+      participant: 'Casey',
+      time: Date.parse(side.started),
+    },
+    {
+      id: 'left-2',
+      text: 'Invitations sent',
+      participant: 'Casey',
+      time: Date.parse(side.last),
+    },
+  ]);
+  expect(() =>
+    normalizeGroupingArchive(cases, { ...labels, 'case-0': 'unknown' }),
+  ).toThrow('grouping_labels.json');
+  expect(() =>
+    normalizeGroupingArchive(cases, { ...labels, 'not-a-case': 'same' }),
+  ).toThrow('grouping_labels.json');
+  const comparison = groupingComparison(normalized, 3, 152);
+  expect(comparison.counts).toEqual({
+    join: 90,
+    split: 24,
+    repair: 38,
+    ceiling: 152,
+  });
+  const prompts: string[] = [];
+  await comparison.run(async ({ prompt }) => {
+    prompts.push(prompt);
+    return 'failed';
+  });
+  const messages = (prompt: string) =>
+    prompt.split('\n').filter((line) => line.includes('"participant":"Casey"'));
+  const firstOld = prompts.find((prompt) =>
+    prompt.startsWith('grouping-pair:v2'),
+  )!;
+  const firstNew = prompts.find((prompt) =>
+    prompt.startsWith('grouping-pair:v3'),
+  )!;
+  expect(messages(firstOld)).not.toHaveLength(0);
+  expect(messages(firstOld)).toEqual(messages(firstNew));
+});

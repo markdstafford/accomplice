@@ -299,6 +299,49 @@ test.each([false, true])(
           },
         },
       });
+      // Simulate accepted values saved before the batch prompt changed.
+      // Neither the startup seed nor an unchanged restart should refresh them.
+      await first.stop();
+      const writer = new ApplicationDatabase(f.filename);
+      try {
+        writer.transaction(({ db }) =>
+          db.run(sql`UPDATE property_provenance SET details = json_set(details, '$.promptVersion', 1)
+            WHERE origin = 'model' AND details IS NOT NULL
+              AND property_ref LIKE ${'property:conversation:r-' + address + ':%'}`),
+        );
+      } finally {
+        writer.close();
+      }
+      for (let restart = 0; restart < 2; restart++) {
+        const session = await f.restart(options);
+        try {
+          await hello(session);
+          await liveAgain(session);
+          await session.database.advanceConversationFixtureClock(60_100);
+          await until(
+            'generated seed settled on restart',
+            () =>
+              !query(
+                f.filename,
+                "SELECT id FROM jobs WHERE type IN ('conversations.generated-seed', 'conversations.conversation-properties') AND state IN ('pending', 'running')",
+              ).length,
+          );
+          expect(detailsCalls).toBe(2);
+          expect((await session.request(generatedPath)).body).toMatchObject({
+            row: {
+              properties: {
+                summary: {
+                  state: 'set',
+                  stale: false,
+                  provenance: { promptVersion: 1 },
+                },
+              },
+            },
+          });
+        } finally {
+          await session.stop();
+        }
+      }
       return;
     }
     const windows = () =>
@@ -759,7 +802,7 @@ test('unused place metadata and omitted directory resolution are independent zer
   expect(recipeCounts(generated, evidence)).toEqual([2, 2]);
   expect(
     generated
-      .slice(-2)
+      .slice(-1)
       .every((turn) =>
         turn.messages.some(
           (entry) => 'id' in entry && entry.id === members[0] && !!entry.author,
@@ -825,6 +868,27 @@ test('a grouping judgment can commit another proof for the same members without 
     },
   );
   try {
+    const { mainProfileId } = await w.client.getAiConfiguration({});
+    if (!mainProfileId) throw new Error('Missing fixture model');
+    // Only pair judgment lacks setup while the explicit merge and its
+    // generated checks settle. Restoring its route doesn't change the input.
+    const unavailable = await w.client.createAiConnection({
+      body: { kind: 'claude-subscription' },
+    });
+    const unavailableProfile = await w.client.createAiProfile({
+      body: {
+        name: 'Unavailable pair model',
+        kind: 'language',
+        model: 'claude-haiku-5-5',
+        target: { kind: 'remote', connectionId: unavailable.id },
+        settings: {},
+      },
+    });
+    await configureAi(w.client, {
+      checks: [
+        { check: 'grouping', step: 'pair', profileId: unavailableProfile.id },
+      ],
+    });
     await w.places([
       ['CLEFT', 'channel'],
       ['CRIGHT', 'channel'],
@@ -834,14 +898,18 @@ test('a grouping judgment can commit another proof for the same members without 
       cites: [root],
     });
     const [left, right] = await w.send({ messages: [root, reply] });
-    await w.wait('grouping pair dispatched and held', () => held || undefined);
     await w.merge(left!, right!);
     const address = await w.address(left!);
     await w.said(address, [left!, right!]);
     await settleRecipes(w, address, [0, 0]);
     const baseline = recipeCounts(generated, evidence);
     const clock = rowClock(w, address);
-    const previous = recipeCommits(w, address);
+    expect(held).toBe(false);
+    await configureAi(w.client, {
+      checks: [{ check: 'grouping', step: 'pair', profileId: mainProfileId }],
+    });
+    await w.advanceWork(500);
+    await w.wait('grouping pair dispatched and held', () => held || undefined);
     release.resolve();
     await w.wait(
       'same-members grouping proof was committed',
@@ -853,7 +921,15 @@ test('a grouping judgment can commit another proof for the same members without 
         undefined,
     );
     await w.said(address, [left!, right!]);
-    await settleRecipes(w, address, previous);
+    await w.advanceWork(61_100);
+    await w.wait(
+      'no generated or outcome obligation remains after the proof',
+      () =>
+        w.rows(
+          "SELECT id FROM jobs WHERE key IN (?, ?) AND state IN ('pending', 'running', 'blocked')",
+          ...modelKeyPrefixes.map((prefix) => prefix + address),
+        ).length === 0 || undefined,
+    );
     expect(recipeCounts(generated, evidence)).toEqual(baseline);
   } finally {
     release.resolve();

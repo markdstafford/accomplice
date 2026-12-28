@@ -1742,7 +1742,7 @@ test.each([false, true])(
             `SELECT r.job_id, r.destination, r.phase, r.sent_at, r.due_at, r.state,
             j.state AS jobState, j.blocked_reason
           FROM ai_check_retry r JOIN jobs j ON j.id = r.job_id
-          WHERE r.check_kind = 'summary'`,
+          WHERE r.check_kind = 'details'`,
           )
           .get(),
       );
@@ -2232,7 +2232,7 @@ function summarySettlements() {
       u.failure_class, u.input_tokens, u.output_tokens, u.cost_kind, u.amount_millionths
     FROM ai_subscription_calls c
     LEFT JOIN ai_input_budgets b ON b.id = c.basis JOIN ai_usage u ON u.id = c.id
-    WHERE c.recipe = 'summary'
+    WHERE c.recipe = 'properties'
     ORDER BY u.finished_at_ms
   `,
       )
@@ -2354,7 +2354,7 @@ test.each([
       calls: [],
       claudeCalls: Array.from({ length: ambiguous ? 2 : 1 }, () => ({
         recipe: 'properties',
-        limit: 4096,
+        limit: 8192,
         login,
       })),
       diagnosticSafe: true,

@@ -8,6 +8,7 @@ import {
   type DatabaseTransaction,
   type ReadDatabase,
 } from '@accomplice/store';
+import type { ModelCandidate } from './ready-model-work.js';
 import { attemptRows, jobRows, jobWakeRows } from './schema/jobs.js';
 import { priorityClasses, type Tuning } from './tuning.js';
 import {
@@ -46,7 +47,8 @@ const cleared = {
   claimWakeSeq: null,
   blockedReason: null,
 };
-export const due = (row: Row): number => Math.max(row.runAfter, row.notBefore);
+export const due = (row: Pick<Row, 'runAfter' | 'notBefore'>): number =>
+  Math.max(row.runAfter, row.notBefore);
 export const modelInputKey = (key: string) =>
   createHash('sha256').update(key).digest('base64url');
 export const modelInputWait = (id: string) => 'ai-failed-input:' + id;
@@ -805,6 +807,28 @@ export class Queue {
       ];
     };
     return snapshot ? read(snapshot) : this.database.read(read);
+  }
+
+  /** The permit needs only model order inputs, not full runnable job rows. */
+  sendCandidates(
+    db: ReadDatabase,
+    now: number,
+    debounceTypes: readonly string[],
+  ) {
+    return db.all<ModelCandidate>(sql`
+      SELECT j.id, j.type, j.key, j.payload, j.state, j.run_after AS runAfter,
+        j.not_before AS notBefore, j.last_trigger_seq AS lastTriggerSeq
+      FROM jobs j
+      WHERE (
+        (j.state = 'pending'
+          AND (max(j.run_after, j.not_before) <= ${now}
+            OR j.type IN (SELECT value FROM json_each(${JSON.stringify(debounceTypes)})))
+          AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.key = j.key
+            AND b.state = 'blocked' AND b.execution_mode = 'reconcile'))
+        OR (j.state = 'blocked' AND j.execution_mode = 'reconcile'
+          AND j.blocked_reason = ${reconcileReady} AND max(j.run_after, j.not_before) <= ${now})
+      ) AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.key = j.key AND r.state = 'running')
+    `);
   }
 
   claim(id: number, now: number): Claim {

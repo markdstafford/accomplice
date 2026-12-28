@@ -552,12 +552,20 @@ export class GeneratedJobs {
       );
       return;
     }
-    if (capture.kind === 'empty-input') {
-      if (
-        job.commitIfCurrent(guards, (tx) =>
+    const wakeAfterRejection = (
+      outcome: ReturnType<typeof job.commitIfCurrent>,
+    ) => {
+      if (outcome === 'rejected-access' || outcome === 'rejected-superseded')
+        this.db.transaction((tx) =>
           this.jobs.unblock(tx, generatedAimWait(address)),
-        ) === 'committed-current'
-      )
+        );
+    };
+    if (capture.kind === 'empty-input') {
+      const committed = job.commitIfCurrent(guards, (tx) =>
+        this.jobs.unblock(tx, generatedAimWait(address)),
+      );
+      wakeAfterRejection(committed);
+      if (committed === 'committed-current')
         this.options.onSkip?.(task, capture.counts);
       return;
     }
@@ -590,12 +598,13 @@ export class GeneratedJobs {
       },
     };
     if (hit) {
-      job.commitIfCurrent(fence, (tx, { stale }) => {
+      const committed = job.commitIfCurrent(fence, (tx, { stale }) => {
         if (hit && fingerprint && !stale) {
           writer.revalidate(tx, itemId, fingerprint, recipe.support, seq);
           this.jobs.unblock(tx, generatedAimWait(address));
         }
       });
+      wakeAfterRejection(committed);
       return;
     }
     const schema: z.ZodType<GeneratedOutput> = shortSchema(
@@ -623,7 +632,7 @@ export class GeneratedJobs {
       recipe.participantIds,
       recipe.aliases,
     );
-    job.commitIfCurrent(fence, (tx, { stale }) => {
+    const committed = job.commitIfCurrent(fence, (tx, { stale }) => {
       // The queue retains/coalesces a successor for a stale turn. A replaced
       // covered body is not an authorized stale completion, however.
       if (!output) throw new Error('Generated batch rejected');
@@ -652,5 +661,6 @@ export class GeneratedJobs {
       );
       if (!stale) this.jobs.unblock(tx, generatedAimWait(address));
     });
+    wakeAfterRejection(committed);
   }
 }

@@ -27,6 +27,8 @@ export type ModelRank = {
 export interface ReadyModelWork {
   retire?(tx: DatabaseTransaction, candidate: ModelCandidate): void;
   optedIn?(candidate: ModelCandidate): boolean;
+  /** Future jobs that can still affect a ready send (for example, ask debounce). */
+  sendDebounceTypes?: readonly string[];
   snapshot(
     db: ReadDatabase,
     candidates: readonly ModelCandidate[],
@@ -34,6 +36,7 @@ export interface ReadyModelWork {
     // A dispatch snapshot can distinguish a due cross-destination contender
     // from one that cannot reserve its connection. Clock readiness ignores this.
     destinationReady?: (destination: string) => boolean,
+    turn?: { id: number },
   ): {
     ranks: ReadonlyMap<number, ModelRank | null>;
     checkpointAt?: number;

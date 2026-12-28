@@ -1,9 +1,14 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { ApplicationDatabase } from '@accomplice/store';
-import { localValidator, registerLocalTargetValidator } from '@accomplice/ai';
+import {
+  activeSpaces,
+  localValidator,
+  registerLocalTargetValidator,
+} from '@accomplice/ai';
 import { Jobs, type JobEvent } from '@accomplice/jobs';
 import { sql } from 'drizzle-orm';
 import { Embeddings } from './embeddings.js';
+import type { InputRef } from './inputs.js';
 import { EntryStorage } from './storage.js';
 
 afterEach(() => {
@@ -303,3 +308,180 @@ test('settles empty coverage before a model file or vector storage is available'
     db.close();
   }
 });
+
+const building = 'space:normalized-v2:local';
+
+/** Topic inputs, a compute the test releases, and every announcement made. */
+function announcements(named: boolean) {
+  vi.useFakeTimers();
+  const db = new ApplicationDatabase(':memory:');
+  db.migrate();
+  db.loadVectorExtension();
+  db.changeLog.registerKind('embedding-space.changed', {
+    spaceId: 'id',
+    status: ['serving', 'retired'],
+  });
+  registerLocalTargetValidator({
+    version: 'fixture',
+    check: () => ({ status: 'valid', reason: null }),
+  });
+  // The default clock keeps the real Date.now, which would hold debounced jobs.
+  const jobs = new Jobs(db, {
+    clock: {
+      now: () => Date.now(),
+      timer(delay, fn) {
+        const handle = setTimeout(fn, delay);
+        return () => clearTimeout(handle);
+      },
+    },
+  });
+  const serving = (reader: Parameters<typeof activeSpaces>[0]) =>
+    activeSpaces(reader).find(({ status }) => status === 'serving')?.id;
+  // The input announced, or null for the whole space, and the space serving
+  // inside that transaction.
+  const announced: [string | null, string | undefined][] = [];
+  const waiting = new Map<string, () => void>();
+  const embeddings = new Embeddings(db, jobs, {
+    vectorEnabled: true,
+    checkSupport: () => true,
+    published: (tx, ref) => {
+      announced.push([ref?.id ?? null, serving(tx.db)]);
+    },
+    compute: (_ctx, _revision, _text, _guards, { id }) =>
+      new Promise((resolve) =>
+        waiting.set(id, () =>
+          resolve(Float32Array.from({ length: 1024 }, (_, i) => +(i === 0))),
+        ),
+      ),
+  });
+  const versions = new Map<string, number>();
+  const topic = (id: string): InputRef => ({ kind: 'topic', id });
+  embeddings.inputs.register({
+    kind: 'topic',
+    changes: { upsert: 'fixture.upsert', remove: 'fixture.remove' },
+    page: () => ({
+      inputs: [...versions].map(([id, version]) => ({ ...topic(id), version })),
+      next: null,
+    }),
+    versionAt: (_db, id) => versions.get(id) ?? null,
+    read: (_db, id) => ({
+      status: 'permitted',
+      version: versions.get(id)!,
+      support: [],
+      fields: { kind: 'topic', ...(named && { name: 'Title' }) },
+    }),
+  });
+  const settle = () => vi.advanceTimersByTimeAsync(1000);
+  return {
+    db,
+    jobs,
+    embeddings,
+    announced,
+    settle,
+    serving: () => db.readCommitted(serving),
+    rebuild: () => db.readCommitted((r) => embeddings.status(r)).rebuild,
+    change: (id: string) =>
+      db.transaction((tx) => {
+        versions.set(id, embeddings.changed(tx, topic(id), 'upsert'));
+      }),
+    /** Accept the model without a log entry, so nothing wakes by itself. */
+    enable: () =>
+      db.transaction((tx) =>
+        tx.db.run(
+          sql`UPDATE ai_target_checks SET status = 'valid', reason = NULL, validator_version = 'fixture' WHERE revision_id = 'local:normalized-v2:local:2'`,
+        ),
+      ),
+    land: async (id: string) => {
+      const release = waiting.get(id);
+      if (!release) throw new Error('No vector is being computed for ' + id);
+      waiting.delete(id);
+      release();
+      await settle();
+    },
+    async close() {
+      embeddings.close();
+      for (const release of waiting.values()) release();
+      const stopped = jobs.stop();
+      await vi.advanceTimersByTimeAsync(10);
+      await stopped;
+      db.close();
+    },
+  };
+}
+
+test.each([
+  ['the first serving space', undefined],
+  ['a replacement serving space', 'space:old'],
+])('the last vector announces %s once', async (_name, old) => {
+  const f = announcements(true);
+  try {
+    if (old)
+      f.db.transaction(({ db }) => {
+        db.run(sql`INSERT INTO ai_profile_revisions (id, profile_id, revision_number, name, model, target, settings, created_at_ms)
+          SELECT 'local:fixture-old', profile_id, 4, name, 'old-model', target, settings, 0 FROM ai_profile_revisions WHERE id = 'local:normalized-v2:local:2'`);
+        db.run(sql`INSERT INTO embedding_spaces (id, identity_key, defining_revision_id, status, created_at_ms)
+          VALUES (${old}, 'older-space', 'local:fixture-old', 'serving', 0)`);
+        db.run(
+          sql`INSERT INTO ai_embedding_space_members (revision_id, space_id) VALUES ('local:fixture-old', ${old})`,
+        );
+      });
+    f.enable();
+    f.change('a');
+    f.change('b');
+    f.embeddings.start();
+    f.jobs.start();
+    await f.settle();
+    // The rebuild has caught up and now waits only for these two vectors.
+    expect(f.rebuild()).toMatchObject({ phase: 'catching-up', remaining: 2 });
+
+    await f.land('a');
+    expect(f.serving()).toBe(old);
+    expect(f.announced).toEqual([]);
+
+    await f.land('b');
+    expect(f.serving()).toBe(building);
+    expect(f.announced).toEqual([[null, building]]);
+
+    f.change('a');
+    await f.settle();
+    await f.land('a');
+    expect(f.announced).toEqual([
+      [null, building],
+      ['a', building],
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test.each(['rebuild job', 'embed job for a covered input'])(
+  'a covered space promoted by its %s is announced once',
+  async (by) => {
+    // Inputs with no text are covered before any model is usable.
+    const f = announcements(false);
+    try {
+      f.change('a');
+      f.embeddings.start();
+      f.jobs.start();
+      await f.settle();
+      expect(f.rebuild()).toMatchObject({ phase: 'catching-up', remaining: 0 });
+      expect(f.announced).toEqual([]);
+
+      f.enable();
+      if (by === 'rebuild job') f.embeddings.wake();
+      else
+        f.db.transaction((tx) =>
+          f.jobs.enqueue(tx, {
+            type: 'embed',
+            key: 'embed:' + building + ':topic:a',
+            payload: { spaceId: building, kind: 'topic', id: 'a' },
+          }),
+        );
+      await f.settle();
+      expect(f.serving()).toBe(building);
+      expect(f.announced).toEqual([[null, building]]);
+    } finally {
+      await f.close();
+    }
+  },
+);

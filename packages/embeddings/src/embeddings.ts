@@ -227,16 +227,8 @@ export class Embeddings {
             )
           )
             return;
-          const before = activeSpaces(tx.db).find(
-            (s) => s.status === 'serving',
-          )?.id;
-          const more = this.#rebuilds.step(tx, payload.spaceId);
-          if (
-            before !==
-            activeSpaces(tx.db).find((s) => s.status === 'serving')?.id
-          )
-            options.published?.(tx);
-          if (more) return continueWith(payload);
+          if (this.#advance(tx, () => this.#rebuilds.step(tx, payload.spaceId)))
+            return continueWith(payload);
         });
         this.#refreshReservation();
       },
@@ -629,6 +621,20 @@ export class Embeddings {
     for (const id of usable) this.#usable.add(id);
   }
 
+  /**
+   * Vectors land unannounced while their space is building. Whichever job
+   * makes the space serve must announce the whole space, or consumers that
+   * found no vectors never look again.
+   */
+  #advance(tx: DatabaseTransaction, rebuild: () => boolean): boolean {
+    const serving = () =>
+      activeSpaces(tx.db).find(({ status }) => status === 'serving')?.id;
+    const before = serving();
+    const more = rebuild();
+    if (serving() !== before) this.options.published?.(tx);
+    return more;
+  }
+
   #refreshReservation(): void {
     this.database.readCommitted((db) => {
       const building = activeSpaces(db).find(
@@ -737,7 +743,9 @@ export class Embeddings {
           if (!stale) this.options.checkPublished?.(tx, ctx.job);
           if (
             !stale &&
-            this.#rebuilds.published(tx, spaceId, payload, ctx.job.id)
+            this.#advance(tx, () =>
+              this.#rebuilds.published(tx, spaceId, payload, ctx.job.id),
+            )
           )
             this.jobs.ensureDue(tx, rebuildFor(spaceId));
         });
@@ -795,7 +803,11 @@ export class Embeddings {
         )
       )
         this.options.published?.(tx, payload);
-      if (this.#rebuilds.published(tx, spaceId, payload, ctx.job.id))
+      if (
+        this.#advance(tx, () =>
+          this.#rebuilds.published(tx, spaceId, payload, ctx.job.id),
+        )
+      )
         this.jobs.ensureDue(tx, rebuildFor(spaceId));
       this.options.checkPublished?.(tx, ctx.job);
     });

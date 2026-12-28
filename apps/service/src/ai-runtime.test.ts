@@ -40,7 +40,7 @@ function fixture() {
   let time = 0;
   const jobs = new Jobs(db);
   const runtime = () => {
-    const driver = new AiRuntime(jobs, () => time);
+    const driver = new AiRuntime(jobs, db, () => time);
     driver.register(async () => {});
     return driver;
   };

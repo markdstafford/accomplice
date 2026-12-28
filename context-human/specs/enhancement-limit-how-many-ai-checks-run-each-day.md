@@ -203,11 +203,11 @@ Use forced clocks and synchronization events, never sleeps. Use fabricated data,
       - [x] A send marked `not-sent` gives its place back.
     - **Dependencies**: Save the limit and calculate the local-day count
 - [ ] **Story: Keep waiting work and let it continue**
-  - [ ] **Task: Reconcile the daily wake in the writer**
+  - [x] **Task: Reconcile the daily wake in the writer**
     - **Description**: Connect the common wake to saves, closure evidence, startup, AI-on, zone writes and the in-process timer.
     - **Acceptance criteria**:
-      - [ ] Restart, sleep, a clock or zone change, and a raise reconcile from saved rows without premature admission or a lost park/wake race.
-      - [ ] Unchanged timer ticks create no recurring job or quota writes. Only room triggers the daily reason and retry-drain wake.
+      - [x] Restart, sleep, a clock or zone change, and a raise reconcile from saved rows without premature admission or a lost park/wake race.
+      - [x] Unchanged timer ticks create no recurring job or quota writes. Only room triggers the daily reason and retry-drain wake.
     - **Dependencies**: Admit every model send at the writer
   - [ ] **Task: Preserve check, retry, and probe obligations**
     - **Description**: Pass the daily block through jobs and both probes, keep retries out of batches while full, preserve saved phase, mode and due time, and cover subscription recovery.

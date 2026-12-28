@@ -26,16 +26,21 @@ import {
   type Disposition,
   type DomainGuards,
   type JobContext,
+  type JobEvent,
   type Jobs,
 } from '@accomplice/jobs';
-import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
+import type {
+  ApplicationDatabase,
+  DatabaseTransaction,
+  ReadDatabase,
+} from '@accomplice/store';
 import { AiCheckRetries, type RetryReason } from './ai-check-retry.js';
 import {
   connectionWait,
   type Admission,
   type ConnectionHealth,
 } from './ai-connection-health.js';
-import { DailyChecks } from './ai-daily-limit.js';
+import { DailyChecks, dailyLimitWait, type Timer } from './ai-daily-limit.js';
 import { aiOff, EndpointHealth } from './ai-endpoint-health.js';
 import {
   budget,
@@ -51,6 +56,7 @@ import {
   closeSend,
   inputOpen,
   possibleSends,
+  type Delivery,
 } from './ai-send-ledger.js';
 import { SessionHealth } from './ai-session-health.js';
 
@@ -109,19 +115,32 @@ export class AiRuntime {
   readonly #sessions: SessionHealth;
   constructor(
     private readonly jobs: Jobs,
+    database: ApplicationDatabase,
     private readonly now = Date.now,
     /** A caller in this process still waits for this send. */
     private readonly owned: (callId: string) => boolean = () => false,
     connectionsChanged: (tx: DatabaseTransaction) => void = () => {},
+    timer?: Timer,
   ) {
-    this.daily = new DailyChecks(now);
+    this.daily = new DailyChecks(now, {
+      database,
+      wake: (tx) => {
+        jobs.unblock(tx, dailyLimitWait);
+        this.retries.wakeAll(tx);
+      },
+      timer,
+    });
     this.retries = new AiCheckRetries(jobs, now, {
       storageBlocked: (id) => this.#unsettled.has(id),
       settleUnowned: (tx, id) => this.settleUnowned(tx, id),
       capacity: (db, connection) => {
         const trial = this.#health(connection).trial(connection);
-        if (trial) return { rows: 1, last: trial.suspects };
-        if (!this.#waiting(db, connection)) return { rows: 2, last: [] };
+        if (!trial && this.#waiting(db, connection)) return;
+        // Released now, a check would only wait for the day instead.
+        if (!this.daily.hasRoom(db)) return;
+        return trial
+          ? { rows: 1, last: trial.suspects }
+          : { rows: 2, last: [] };
       },
     });
     this.endpoints = new EndpointHealth(jobs, this.retries, now, (id) =>
@@ -221,6 +240,12 @@ export class AiRuntime {
       });
   }
 
+  /** Record how a send ended. One that never left gives its place back. */
+  closeSend(tx: DatabaseTransaction, id: string, delivery: Delivery) {
+    closeSend(tx, id, delivery);
+    if (delivery.handoff === 'not-sent') this.daily.reconcile(tx);
+  }
+
   /** The permit was never used, so nothing was sent. */
   withdrawn(
     tx: DatabaseTransaction,
@@ -229,7 +254,7 @@ export class AiRuntime {
     unavailable: boolean,
   ) {
     this.#returnReservation(tx, admission);
-    closeSend(tx, request.id, { handoff: 'not-sent' });
+    this.closeSend(tx, request.id, { handoff: 'not-sent' });
     this.retries.unused(tx, request);
     this.#health(admission.target.connection).withdrawn(
       tx,
@@ -301,6 +326,7 @@ export class AiRuntime {
         connectionById(tx.db, before.id)!,
       );
     this.choicesChanged(tx, choices);
+    this.daily.reconcile(tx);
     return result;
   }
   /** The owner asked to try now, and the look at the connection is saved. */
@@ -600,6 +626,7 @@ export class AiRuntime {
       request: CallRequest,
       guards: DomainGuards,
     ) => Promise<void | Disposition>,
+    log?: (event: JobEvent) => void,
   ) {
     // First, so that the retries below find these questions free again.
     this.jobs.registerRecovery((tx) => {
@@ -629,6 +656,7 @@ export class AiRuntime {
         this.jobs.retireWake(tx, reason);
       for (const { reason } of waits('ai-rejection-capacity:'))
         this.jobs.unblock(tx, reason);
+      this.daily.start(tx, log);
     });
   }
 }

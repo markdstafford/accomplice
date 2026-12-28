@@ -1,5 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { countedSends, dailyCheckStatus } from './ai-daily-limit.js';
 import {
@@ -15,8 +18,9 @@ afterEach(async () => {
   service = undefined;
 });
 
-const hour = 3_600_000;
+const [minute, hour] = [60_000, 3_600_000];
 const noon = Date.parse('2026-07-01T12:00Z');
+const midnight = noon + 12 * hour;
 
 /** One API provider for every check, with AI on, at noon UTC. */
 async function one(options: Parameters<typeof aiService>[0] = {}) {
@@ -258,7 +262,6 @@ test('a permit saved before midnight and used after it counts once, on its first
   const { s } = await one({ adapters: gate.hold });
   await s.configure({ dailyCheckLimit: 1 });
   s.jobs.start();
-  const midnight = Date.parse('2026-07-02T00:00Z');
   vi.setSystemTime(midnight - 2000);
   gate.close();
   s.ask('summary', 'across');
@@ -273,4 +276,237 @@ test('a permit saved before midnight and used after it counts once, on its first
   s.ask('summary', 'next-day');
   await s.turn();
   expect(s.published).toEqual(['across', 'next-day']);
+});
+
+/** One provider with a limit that is used up, and these checks waiting. */
+async function full(checks: string[], limit = 1, path = ':memory:') {
+  const { s, id } = await one({ path });
+  await s.configure({ dailyCheckLimit: limit });
+  s.jobs.start();
+  await s.turn();
+  record(s, limit);
+  for (const check of checks) s.ask('summary', check);
+  await s.turn();
+  expect(s.sent).toEqual([]);
+  expect(waiting(s)).toHaveLength(checks.length);
+  return { s, id };
+}
+/** How often the work that waits for the day was woken. */
+const wakes = (s: AiService) =>
+  s.db.read((db) =>
+    db.get<{ seq: number }>(
+      sql`SELECT seq FROM job_wakes WHERE reason = 'ai-daily-limit'`,
+    ),
+  )?.seq;
+/** Rows this connection has written since it opened. */
+const writes = (s: AiService) =>
+  s.db.read((db) => db.get<{ n: number }>(sql`SELECT total_changes() AS n`))!.n;
+
+test('a new day lets waiting checks go on, and nothing is written before', async () => {
+  const { s } = await full(['a', 'b'], 2);
+  await s.turn(20_000);
+  const before = writes(s);
+  await s.turn(midnight - Date.now() - 1);
+  expect(writes(s)).toBe(before);
+  expect(s.sent).toEqual([]);
+  await s.turn(2000);
+  expect(s.published.sort()).toEqual(['a', 'b']);
+  expect(status(s)).toMatchObject({ used: 2, localDate: '2026-07-02' });
+  expect(s.retries()).toEqual([]);
+  const events = s.logged.filter(({ type }) => type === 'ai.daily-limit');
+  expect(events.map(({ outcome }) => outcome)).toEqual([
+    'reached',
+    'open',
+    'reached',
+  ]);
+});
+
+test('a Mac that slept past midnight goes on within half a minute', async () => {
+  const { s } = await full(['a']);
+  vi.setSystemTime(midnight + 8 * hour);
+  await s.turn(30_000);
+  expect(s.published).toEqual(['a']);
+});
+
+test('a check asked after midnight does not wait for a late timer', async () => {
+  const { s } = await full(['a']);
+  vi.setSystemTime(midnight + 1);
+  s.ask('summary', 'b');
+  await s.turn(500);
+  expect(s.published).toEqual(['b']);
+  // The new day had one place, so the first check waits for another day.
+  await s.turn(minute);
+  expect(s.published).toEqual(['b']);
+  expect(waiting(s)).toHaveLength(1);
+});
+
+test('a clock that goes back a day finds that day as it was', async () => {
+  const { s } = await full(['a', 'b']);
+  await s.turn(midnight - Date.now() + 2000);
+  expect(s.published).toEqual(['a']);
+  vi.setSystemTime(noon);
+  await s.turn(minute);
+  expect(s.sent).toHaveLength(1);
+  vi.setSystemTime(noon - 24 * hour);
+  await s.turn(minute);
+  // Nothing was sent that day, so nothing waits for it to end. The queue's own
+  // times are still in the future, so when the check goes on is up to those.
+  expect(status(s)).toMatchObject({ used: 0, localDate: '2026-06-30' });
+  expect(waiting(s)).toEqual([]);
+});
+
+test('a restart keeps the count and the waiting checks', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'accomplice-daily-'));
+  try {
+    const path = join(folder, 'one.db');
+    const first = await one({ path });
+    await first.s.configure({ dailyCheckLimit: 2 });
+    first.s.jobs.start();
+    first.s.answers.api = () => new Promise(() => {});
+    first.s.ask('summary', 'cut-off');
+    await first.s.turn();
+    record(first.s, 1);
+    first.s.ask('summary', 'later');
+    await first.s.turn();
+    expect(waiting(first.s)).toHaveLength(1);
+    // The process ends here. What it had sent is still marked as possible.
+    expect(first.s.ledger()[0]).toMatchObject({ status: 'possible' });
+    const copy = join(folder, 'two.db');
+    copyFileSync(path, copy);
+    copyFileSync(path + '-wal', copy + '-wal');
+    const outside = first.s.outside();
+    await first.s.close();
+
+    const s = (service = aiService({ path: copy, outside }));
+    s.jobs.start();
+    await s.turn(5 * minute);
+    expect(s.sent).toEqual([]);
+    expect(status(s)).toMatchObject({ used: 2, reached: true });
+    expect(s.ledger()[0]).toMatchObject({ handoff: 'indeterminate' });
+    await s.configure({ dailyCheckLimit: 3 });
+    await s.turn(5 * minute);
+    expect(s.sent).toHaveLength(1);
+    await s.turn(midnight - Date.now() + 2 * minute);
+    expect(s.published.sort()).toEqual(['cut-off', 'later']);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test('a start after midnight wakes what the last process left waiting', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'accomplice-daily-'));
+  try {
+    const path = join(folder, 'one.db');
+    const { s: first } = await full(['a', 'b'], 1, path);
+    const outside = { ...first.outside(), now: midnight + hour };
+    await first.close();
+    const s = (service = aiService({ path, outside }));
+    s.jobs.start();
+    await s.turn(2000);
+    expect(s.published).toHaveLength(1);
+    expect(waiting(s)).toHaveLength(1);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test('a raise lets as many go on as it makes room for', async () => {
+  const { s } = await full(['a', 'b', 'c'], 5);
+  const before = wakes(s);
+  record(s, 5);
+  await s.configure({ dailyCheckLimit: 10 });
+  await s.turn(minute);
+  expect(wakes(s)).toBe(before);
+  expect(s.sent).toEqual([]);
+  await s.configure({ dailyCheckLimit: 11 });
+  await s.turn(minute);
+  expect(s.sent).toHaveLength(1);
+  expect(waiting(s)).toHaveLength(2);
+  expect(wakes(s)).toBeGreaterThan(before ?? 0);
+  await s.configure({ dailyCheckLimit: 13 });
+  await s.turn(minute);
+  expect(s.published.sort()).toEqual(['a', 'b', 'c']);
+});
+
+test('AI that is off through midnight goes on when it is turned on', async () => {
+  const { s } = await full(['a']);
+  await s.configure({ enabled: false });
+  const before = wakes(s);
+  await s.turn(midnight - Date.now() + hour);
+  expect(s.sent).toEqual([]);
+  expect(wakes(s)).toBe(before);
+  await s.configure({ enabled: true });
+  await s.turn();
+  expect(s.published).toEqual(['a']);
+});
+
+test('a new time zone that starts a new day wakes what waits', async () => {
+  const { s } = await full(['a']);
+  setZone(s, 'Pacific/Kiritimati');
+  // It is already July 2 there, but today's send was made on that day too.
+  s.db.transaction((tx) => s.dispatch.runtime.daily.reconcile(tx));
+  await s.turn(minute);
+  expect(s.sent).toEqual([]);
+  // At 2 AM on July 3 there, it is still noon on July 2 in UTC.
+  setZone(s, 'UTC');
+  vi.setSystemTime(noon + 11 * hour);
+  await s.turn(minute);
+  expect(s.sent).toEqual([]);
+  setZone(s, 'Asia/Tokyo');
+  s.db.transaction((tx) => s.dispatch.runtime.daily.reconcile(tx));
+  await s.turn();
+  // It is 8 AM on July 2 in Tokyo, and the send was at 9 PM on July 1.
+  expect(s.published).toEqual(['a']);
+});
+
+test('proof that a send never left gives its place back, once', async () => {
+  const { s } = await full(['a', 'b']);
+  const [send] = s.db.read((db) =>
+    db.all<{ id: string }>(sql`SELECT id FROM ai_subscription_calls`),
+  );
+  const close = (handoff: 'not-sent' | 'indeterminate') =>
+    s.db.transaction((tx) =>
+      s.dispatch.runtime.closeSend(tx, send!.id, { handoff }),
+    );
+  s.db.transaction((tx) =>
+    tx.db.run(sql`UPDATE ai_subscription_calls SET handoff = 'indeterminate'`),
+  );
+  close('indeterminate');
+  await s.turn(minute);
+  expect(s.sent).toEqual([]);
+  close('not-sent');
+  await s.turn(minute);
+  expect(s.published).toHaveLength(1);
+  const before = wakes(s);
+  close('not-sent');
+  await s.turn(minute);
+  expect(wakes(s)).toBe(before);
+  expect(s.sent).toHaveLength(1);
+});
+
+test('a wake that lands before the check has parked is not lost', async () => {
+  const gate = sendBarrier('prepare');
+  const { s } = await one({ adapters: gate.hold });
+  await s.configure({ dailyCheckLimit: 1 });
+  s.jobs.start();
+  gate.close();
+  s.ask('summary', 'a');
+  await s.turn();
+  record(s, 1);
+  const { begin } = s.dispatch;
+  let refused = 0;
+  s.dispatch.begin = (call) => {
+    const result = begin.call(s.dispatch, call);
+    if (result.status === 'blocked' && !refused++)
+      s.db.transaction((tx) =>
+        s.dispatch.runtime.edit(tx, () =>
+          tx.db.run(sql`UPDATE ai_language_settings SET daily_check_limit = 2`),
+        ),
+      );
+    return result;
+  };
+  gate.open();
+  await s.turn();
+  expect(refused).toBe(1);
+  expect(s.published).toEqual(['a']);
 });

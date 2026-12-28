@@ -923,7 +923,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   process. `ai-fixture.ts` is test-only composition.
 - `ai-service.test-support.ts` (`aiService()`) runs the queue, HTTP edits, adapters and writer in one
   process with a fake clock. Use it for anything about connections: `ai-connections.test.ts` covers
-  several at once and permits, `ai-connection-stops.test.ts` what a stopped one reports, key hints and
+  several at once and permits. Its missing-model case uses a separate step that follows the main
+  model on the same connection; summary no longer has a separate route from details.
+  `ai-connection-stops.test.ts` covers what a stopped one reports, key hints and
   Try now, `ai-account-health.test.ts` one account's health and recovery,
   `ai-upgrade.test.ts` the work that waited in the release before. `ai-sequences.test.ts` runs random
   events, restarts and crashes from fixed seeds, with and without a changing daily limit. After any change to retries, pauses or sends, run a
@@ -1162,6 +1164,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   The outcome job tests the generated-aim dependency at capture and before send, separately
   from the source-open fence. Migration 0036's old timer column remains unread; 0051 does not
   convert it. The current outcome explanation exposes verdict, witnesses and evidence version.
+  For recipe v3, `status.ts` strips an echoed top-level `reason` at provider-answer ingress
+  only. The stored/read schema stays strict; witness shape and citation checks still apply.
   `projection.ts` maps readable Properties slots to detail. `status.ts`, `state.ts`, and
   `eligibility.ts` are pure rules; eligibility is not called by production.
 - Conversations `visibility/replay.ts` reports visible cohort moves separately from ordinary

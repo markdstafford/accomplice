@@ -379,9 +379,11 @@ test('one missing model stops only the checks that use it', async () => {
   const { s, a, b } = await three();
   await s.configure({ checks: { properties: await s.profile(a, sonnet!) } });
   s.matches(a, 'a', [haiku!]);
-  s.ask('properties', 'missing');
+  const missing = s.ask('properties', 'missing');
   await s.turn();
-  s.ask('properties', 'kept');
+  expect(s.state(missing)).toBe('blocked');
+  // This step still follows the main model on the same connection.
+  s.ask('ask-generation', 'kept');
   s.ask('outcome-evidence', 'other');
   await s.turn();
   expect(s.sent.map(({ to, check }) => [to, check]).sort()).toEqual(

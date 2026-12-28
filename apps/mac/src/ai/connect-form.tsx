@@ -46,7 +46,9 @@ export const companies = [
 export type Company = (typeof companies)[number];
 
 /** Where a sign-in stands. The service keeps it, so reopening shows the same. */
-export function signInResult(connection: Pick<Connection, 'kind' | 'signIn'>) {
+export function signInResult(
+  connection: Pick<Connection, 'kind' | 'requiredVersion' | 'signIn'>,
+) {
   const { signIn } = connection;
   switch (signIn?.state) {
     case 'timed-out':

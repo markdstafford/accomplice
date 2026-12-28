@@ -48,6 +48,7 @@ import {
   confirmSignIn,
   startSignIn,
 } from './sign-ins.js';
+import { requiredVersions } from './claude.js';
 import { validateSettings } from './models.js';
 import { omit } from './omit.js';
 import {
@@ -324,6 +325,11 @@ function safeConnection(
   const { pause, signIn } = row;
   const evidence = activeBinding(db, row)?.evidence;
   const health = connectionStop(db, row, storageSince);
+  const requiredVersion = [health?.reason, signIn?.reason].includes(
+    'version-unsupported',
+  )
+    ? requiredVersions[kind]
+    : undefined;
   return {
     id,
     kind,
@@ -337,6 +343,7 @@ function safeConnection(
     ...(evidence &&
       'keyEnding' in evidence && { keyEnding: evidence.keyEnding }),
     reason: health?.reason ?? null,
+    ...(requiredVersion && { requiredVersion }),
     nextCheckAtMs: health?.nextCheckAtMs ?? null,
     health: health && {
       disposition: ownerActs.has(health.reason)

@@ -116,6 +116,26 @@ describe('what a stopped provider says', () => {
     });
   });
 
+  test('a stop and a failed sign-in name the version that is needed', () => {
+    const stopped = connection({
+      reason: 'version-unsupported',
+      requiredVersion: '9.8.7',
+      signIn: {
+        attempt: 'one',
+        state: 'failed',
+        expiresAtMs: null,
+        account: null,
+        reason: 'version-unsupported',
+      },
+    });
+    expect(providerStop(stopped, providerNames([stopped]), now)!.text).toBe(
+      'Claude needs attention. Accomplice needs Claude Code 9.8.7. Install that version, then choose Check connection.',
+    );
+    expect(signInResult(stopped)).toBe(
+      'Accomplice needs Claude Code 9.8.7. Install that version, then try signing in again.',
+    );
+  });
+
   test('only a Claude account names Claude Code', () => {
     const stopped = api({ reason: 'version-unsupported' });
     expect(providerStop(stopped, providerNames([stopped]), now)!.text).toBe(

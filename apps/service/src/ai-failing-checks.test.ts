@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'vitest';
+import { address } from './ai-setup.test-support.js';
 import { aiService, haiku, type AiService } from './ai-service.test-support.js';
 
 let service: AiService | undefined;
@@ -9,10 +10,31 @@ afterEach(async () => {
 
 const [minute, hour] = [60_000, 3_600_000];
 
+/** An API provider that is reached with a key of its own. */
+async function savedKey(s: AiService) {
+  const baseAddress = 'https://api.example.com/v1';
+  const { id } = await s.change<{ id: string }>(
+    {
+      kind: 'api',
+      id: 'keyed',
+      credentialId: 'first-key',
+      stage: true,
+      value: { ...address, baseAddress, allowInsecureLoopback: false },
+    },
+    'made-up-key-for-tests-4f2a',
+  );
+  return id;
+}
+
 /** One Claude account or one API provider, used by every check. */
-async function one(kind: 'claude' | 'api') {
+async function one(kind: 'claude' | 'api' | 'saved key') {
   const s = (service = aiService());
-  const id = kind === 'claude' ? await s.signIn('a') : await s.addKey();
+  const id =
+    kind === 'claude'
+      ? await s.signIn('a')
+      : kind === 'api'
+        ? await s.addKey()
+        : await savedKey(s);
   const main = await s.profile(id, kind === 'claude' ? haiku! : 'api-model');
   await s.configure({ main, enabled: true });
   s.jobs.start();
@@ -132,9 +154,9 @@ test('checks that a limit held back by mistake all return with the first', async
 });
 
 /** One check that waits for hours, on a connection that works. */
-async function heldBack(headers?: Record<string, string>) {
-  const f = await one('api');
-  f.limit(bad, headers);
+async function heldBack(kind: 'api' | 'saved key' = 'api') {
+  const f = await one(kind);
+  f.limit(bad);
   f.s.ask('summary', 'bad');
   await f.s.turn(4 * hour);
   const [row] = f.s.retries();
@@ -157,6 +179,23 @@ test('another model asks a check that was held back', async () => {
   await s.configure({ main: await s.profile(id, 'other-model') });
   await s.turn();
   expect(s.published).toEqual(['bad']);
+});
+
+test('another key asks a check that was held back', async () => {
+  const { s, id } = await heldBack('saved key');
+  await s.change(
+    {
+      kind: 'replace-key',
+      id,
+      expectedVersion: s.connection(id).version,
+      credentialId: 'second-key',
+      stage: true,
+    },
+    'another-made-up-key-9b1c',
+  );
+  await s.turn();
+  expect(s.published).toEqual(['bad']);
+  expect(s.sentWith.at(-1)).toContain('9b1c');
 });
 
 test('another provider asks a check that was held back', async () => {

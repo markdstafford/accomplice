@@ -219,7 +219,8 @@
   dependency; the SDK's bundled executable and unused MCP peer are excluded. The separate published
   Code executable is checked at `~/.local/share/claude/versions/2.1.328`. That pair is the only
   supported one. If it is not there the account stops with `version-unsupported`, like any other
-  version, and nothing looks at it again until the owner uses Check connection or signs in again. A
+  version, and the reply names the version to install in `requiredVersion` (from `requiredVersions` in
+  `packages/ai/src/claude.ts`). Nothing looks at it again until the owner uses Check connection or signs in again. A
   program that is there but fails, hangs or is stopped is `unavailable` and is retried. A sign-in
   that fails is followed by a look, so it can say the same. A sign-out without the program keeps the
   folder and is tried again. The models come from the account's own list, by resolved name.

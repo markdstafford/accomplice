@@ -1,6 +1,10 @@
 import { afterEach, expect, test } from 'vitest';
 import { sql } from 'drizzle-orm';
-import { connectionById, type SessionObservation } from '@accomplice/ai';
+import {
+  claudeRuntime,
+  connectionById,
+  type SessionObservation,
+} from '@accomplice/ai';
 import { address } from './ai-setup.test-support.js';
 import { aiService, haiku, type AiService } from './ai-service.test-support.js';
 
@@ -43,6 +47,7 @@ test('an account whose program is missing sends nothing until the owner checks i
   await s.turn();
   expect(s.connection(id)).toMatchObject({
     reason: 'version-unsupported',
+    requiredVersion: claudeRuntime.code,
     nextCheckAtMs: null,
     health: owner,
   });
@@ -54,6 +59,7 @@ test('an account whose program is missing sends nothing until the owner checks i
   await s.act(id, 'recheck');
   await s.turn();
   expect(s.connection(id)).toMatchObject({ reason: null });
+  expect(s.connection(id)).not.toHaveProperty('requiredVersion');
   expect(s.published).toEqual(['one']);
 });
 

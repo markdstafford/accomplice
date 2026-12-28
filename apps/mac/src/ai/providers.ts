@@ -143,12 +143,14 @@ function wait(until: number | null, now: number) {
 
 /** What the owner does about a version that Accomplice can't use. */
 export const versionText = (
-  { kind }: Pick<Connection, 'kind'>,
+  { kind, requiredVersion }: Pick<Connection, 'kind' | 'requiredVersion'>,
   next: string,
 ) =>
-  kind === 'claude-subscription'
-    ? `Accomplice needs a different version of Claude Code. Install the version it needs, then ${next}.`
-    : 'This program version is not supported.';
+  kind !== 'claude-subscription'
+    ? 'This program version is not supported.'
+    : requiredVersion
+      ? `Accomplice needs Claude Code ${requiredVersion}. Install that version, then ${next}.`
+      : `Accomplice needs a different version of Claude Code. Install the version it needs, then ${next}.`;
 
 export const heldRequest =
   'A request may have been sent. Accomplice is keeping this check for review.';

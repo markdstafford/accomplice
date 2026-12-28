@@ -33,6 +33,7 @@ type Reported = {
 export type ClaudeCompletion =
   | ({ kind: 'complete'; text: string } & Reported)
   | ({ kind: 'refused' | 'truncated' } & Reported)
+  | { kind: 'input-too-long' }
   | {
       kind: 'pre-send' | 'ambiguous';
       handedOff?: boolean;

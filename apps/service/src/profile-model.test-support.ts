@@ -82,12 +82,12 @@ export const profileModel: AiFetch = async (request, init) => {
     if ('title' in schema)
       body = {
         title: 'Synthetic conversation',
+        summary: 'Synthetic summary',
         state: 'Open',
         outcome: null,
         mover: [],
         progress: null,
       };
-    else if ('summary' in schema) body = { summary: 'Synthetic summary' };
     else if ('verdict' in schema)
       body = {
         verdict: 'unsettled',

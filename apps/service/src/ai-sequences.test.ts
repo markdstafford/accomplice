@@ -44,7 +44,7 @@ const longest = env('SEQUENCE_LENGTH', 70);
 const hour = 3_600_000;
 const day = 24 * hour;
 const steps = [
-  'summary',
+  'properties',
   'outcome-evidence',
   'topic-assignment',
   'properties',

@@ -144,10 +144,10 @@ function meetsMinimum(version: string): boolean {
   return true;
 }
 /** A conservative limit for every model, not a claim about its window. */
-export const claudeContextBytes = 64 * 1024;
+export const claudeContextBytes = 256 * 1024;
 const envelope = 4096; // Reserve framing beyond the whole UTF-8 prompt and fixed system instruction.
 
-/** One byte is at least one token, so this never understates a request. */
+/** A local byte guard, not a claim that the model has enough tokens. */
 export const framedBytes = (prompt: string, answer: number) =>
   Buffer.byteLength(prompt, 'utf8') + envelope + answer;
 
@@ -442,6 +442,7 @@ async function terminal(
   let streams = 0;
   let observedStreamStarts: number | null = 0;
   let quota = false;
+  let invalidRequest = false;
   let resetsAtMs: number | undefined;
   let lastStop: string | undefined;
   const ambiguous = () => ({ kind: 'ambiguous' as const, handedOff: handed() });
@@ -550,11 +551,13 @@ async function terminal(
           return reject('assistant-error');
         if (
           m.error &&
+          m.error !== 'invalid_request' &&
           m.error !== 'max_output_tokens' &&
           m.error !== 'rate_limit'
         )
           return ambiguous();
         if (m.error === 'rate_limit') quota = true;
+        if (m.error === 'invalid_request') invalidRequest = true;
         if (
           !m.error &&
           !z
@@ -590,6 +593,17 @@ async function terminal(
           handedOff: true,
           ...(resetsAtMs !== undefined && { resetsAtMs }),
         };
+
+      // Only the pinned CLI's typed terminal reason classifies a length
+      // rejection. Neither assistant content nor the errors array is evidence.
+      if (
+        streams === 0 &&
+        m.subtype === 'error_during_execution' &&
+        m.is_error === true &&
+        m.terminal_reason === 'prompt_too_long'
+      )
+        return { kind: 'input-too-long' };
+      if (invalidRequest) return ambiguous();
 
       const end = success.safeParse(raw);
       if (!end.success || streams < 1) return ambiguous();

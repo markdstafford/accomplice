@@ -350,6 +350,15 @@ export function claudeAdapter(
           switch (result?.kind) {
             case 'pre-send':
               return { status: 'unavailable' };
+            case 'input-too-long':
+              return failed(
+                {
+                  ...lost,
+                  failureClass: 'request-rejected',
+                  inferenceFailure: 'input-too-long',
+                },
+                true,
+              );
             case 'quota':
               return failed(
                 {

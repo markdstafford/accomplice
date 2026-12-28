@@ -29,7 +29,7 @@ validation, interrupted-lease recovery, and idempotent recovery hooks.
   The 12-place import test in `source-history-import.int.test.ts` logs uninterrupted time
   and rejects model jobs that cannot run. See the budget in [commands](commands.md#verification-budgets-76).
 
-- **Keep per-row catch-up out of the way.** Background jobs with the same base priority run in
+- **Keep per-row catch-up out of the way.** Ordinary background jobs with the same base priority run in
   due-time order, and nothing ranks below the default. So N jobs queued in one transaction
   run ahead of every background job queued after them, and the transaction pays for N
   enqueues. Record the rows and let one drain job queue a few per step
@@ -177,9 +177,7 @@ Registration parity alone is not execution coverage for the import matrix.
 | `conversations.grouping.judge` | Model and current operands/proof; changed evidence or matching readiness. Vector arrival triggers discovery, not repeated judges per neighbor. |
 | `conversations.generated-seed` | Configured route, import and projection readiness; setup, history/seed readiness or continuation. |
 | `conversations.conversation-properties` | Model and property inputs; recipe material change or matching readiness. |
-| `conversations.conversation-summary` | Model and summary inputs; recipe material change or matching readiness. |
-| `lifecycle.evidence` | Current recipe and model; evidence/activity change, changed outcome text, or the scoped first-evidence readiness wake. |
-| `lifecycle.first-evidence-deadline` | Current row and source-open dependency window; clock plus source-barrier wake. Wakes the row evidence key, never dispatches itself. |
+| `lifecycle.evidence` | Current recipe and model; evidence/activity change, changed outcome text, or the scoped generated-aim readiness wake. |
 | `lifecycle.inactivity` | Current row and deadline; activity replaces deadline and clock fires it. |
 | `lifecycle.seed` | Current projection and admitted rows; recovery/setup/history/seed or continuation. |
 | `lifecycle.original` | Slack read readiness and retry deadline; session readiness, changed missing-original work or clock. |
@@ -202,6 +200,7 @@ Registration parity alone is not execution coverage for the import matrix.
 | `views.calendar` | Calendar boundary; zone/date-dependent view change and clock. |
 | `ai.endpoint.probe` | Current binding and persisted deadline; timer/recovery or binding change. |
 | `ai.recover-dead` | Versioned upgrade audit; startup or bounded continuation. Uncertain billing is held for review. |
+| `ai.retry.claude-length-transition` | One-time, paged reconsideration of pre-transition Claude subscription length stops. |
 | `ai.retry.drain` | Saved retry deadlines for one AI destination; earliest due time, settlement, provider recovery, route change or startup. |
 | `ai.timeout.diagnostic` | First unanswered timeout on a remote endpoint; one provider test per open round, resumed at startup. |
 
@@ -227,3 +226,32 @@ send is settled. Only API keys get an `ai.endpoint.probe`.
 A split that ended without a usable answer parks on its input. `Jobs.waitsOnModelInput` tells the
 grouping writer so, and a material change to one of its messages asks again. The failed window is
 never marked as checked.
+
+
+### Combined details dependency
+
+The generated recipe releases the Lifecycle dependency at current publication/no-op. Jobs'
+`onDead` and `onBlocked` hooks let the owner wake it after terminal failure or an actual parked
+provider wait, not after an unsuccessful park race. Normal capacity defers do not release it.
+
+## AI-only ordering (#88)
+
+`ready-model-work.ts` is the startup-registered scheduler overlay consumed by `worker.ts`.
+A null rank leaves a pending row unclaimed. Ready contenders still bid into each existing
+lane by the strongest original score/ties. If the winning bid is AI, pick the best ranked AI
+contender eligible for that lane. Replay's exact reservation takes precedence. A due job
+with a full destination does not bid. Do not let setup/stop bookkeeping bid as ready AI.
+
+`destinations.ts` can reserve rate and in-flight capacity without joining the FIFO. Use that
+reservation before an opted-in claim; keep the normal FIFO for other kinds of work. Return
+an unused reservation on no-op, abort, changed route or a lost claim. The running slot is
+released during provider work and reacquired for publication as before. The send permit
+checks current ranked contenders before accepting the handoff. A lost turn defers without
+retaining an attempt or spending a daily place.
+
+The final turn still compares same-destination contenders against the reserved place.
+On a different destination, a pending same-conversation check competes only if that
+destination can reserve now. The service applies that same rule to a due ask's turn
+before details and outcome. It wakes at the end of ordinary ask debounce even when the
+ask's destination is full. Attention's ask dependency and grouping clocks do not use
+momentary limiter capacity.

@@ -139,12 +139,12 @@ test('two providers cannot both take the last place', async () => {
   const { s } = await one({ adapters: gate.hold });
   const account = await s.signIn('a');
   await s.configure({
-    checks: { summary: await s.profile(account, haiku!) },
+    checks: { properties: await s.profile(account, haiku!) },
     dailyCheckLimit: 1,
   });
   s.jobs.start();
   gate.close();
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   s.ask('grouping-pair', 'two');
   await s.turn();
   // Both have come as far as they can without a place.
@@ -167,7 +167,7 @@ test('a send counts whatever comes of it, unless it never left', async () => {
   await s.configure({ dailyCheckLimit: 2 });
   s.jobs.start();
   s.answers.api = () => Response.json({}, { status: 503 });
-  s.ask('summary', 'unanswered');
+  s.ask('properties', 'unanswered');
   await s.turn();
   expect(s.ledger()).toMatchObject([{ status: 'settled' }]);
   expect(status(s).used).toBe(1);
@@ -185,11 +185,11 @@ test('a lower limit does not cancel a check that has left', async () => {
   const { api } = s.answers;
   s.answers.api = () => answer.promise;
   record(s, 5);
-  s.ask('summary', 'left');
+  s.ask('properties', 'left');
   await s.turn();
   expect(s.sent).toHaveLength(1);
   await s.configure({ dailyCheckLimit: 1 });
-  s.ask('summary', 'late');
+  s.ask('properties', 'late');
   await s.turn();
   answer.resolve(await api('left', { extra: 0 }));
   await s.turn();
@@ -203,7 +203,7 @@ test('a lower limit takes back a place that was given and not used', async () =>
   const { s } = await one({ adapters: gate.hold });
   s.jobs.start();
   gate.close();
-  s.ask('summary', 'held');
+  s.ask('properties', 'held');
   await s.turn(100);
   await gate.arrived();
   expect(status(s).used).toBe(1);
@@ -226,7 +226,7 @@ test('a permit saved before midnight and used after it counts once, on its first
   s.jobs.start();
   vi.setSystemTime(midnight - 2000);
   gate.close();
-  s.ask('summary', 'across');
+  s.ask('properties', 'across');
   await s.turn(100);
   await gate.arrived();
   await s.turn(4000);
@@ -235,7 +235,7 @@ test('a permit saved before midnight and used after it counts once, on its first
   expect(s.published).toEqual(['across']);
   expect(status(s, midnight - 1).used).toBe(1);
   expect(status(s)).toMatchObject({ used: 0, localDate: '2026-07-02' });
-  s.ask('summary', 'next-day');
+  s.ask('properties', 'next-day');
   await s.turn();
   expect(s.published).toEqual(['across', 'next-day']);
 });
@@ -247,7 +247,7 @@ async function full(checks: string[], limit = 1, path = ':memory:') {
   s.jobs.start();
   await s.turn();
   record(s, limit);
-  for (const check of checks) s.ask('summary', check);
+  for (const check of checks) s.ask('properties', check);
   await s.turn();
   expect(s.sent).toEqual([]);
   expect(waiting(s)).toHaveLength(checks.length);
@@ -293,7 +293,7 @@ test('a Mac that slept past midnight goes on within half a minute', async () => 
 test('a check asked after midnight does not wait for a late timer', async () => {
   const { s } = await full(['a']);
   vi.setSystemTime(midnight + 1);
-  s.ask('summary', 'b');
+  s.ask('properties', 'b');
   await s.turn(500);
   expect(s.published).toEqual(['b']);
   // The new day had one place, so the first check waits for another day.
@@ -325,10 +325,10 @@ test('a restart keeps the count and the waiting checks', async () => {
     await first.s.configure({ dailyCheckLimit: 2 });
     first.s.jobs.start();
     first.s.answers.api = () => new Promise(() => {});
-    first.s.ask('summary', 'cut-off');
+    first.s.ask('properties', 'cut-off');
     await first.s.turn();
     record(first.s, 1);
-    first.s.ask('summary', 'later');
+    first.s.ask('properties', 'later');
     await first.s.turn();
     expect(waiting(first.s)).toHaveLength(1);
     // The process ends here. What it had sent is still marked as possible.
@@ -452,7 +452,7 @@ test('a wake that lands before the check has parked is not lost', async () => {
   await s.configure({ dailyCheckLimit: 1 });
   s.jobs.start();
   gate.close();
-  s.ask('summary', 'a');
+  s.ask('properties', 'a');
   await s.turn();
   record(s, 1);
   const { begin } = s.dispatch;
@@ -504,13 +504,13 @@ test.each(['claude', 'api'] as const)(
     s.answers.api = limitCheck;
     s.answers.claude = () => ({ kind: 'quota' });
     for (const check of many(4)) {
-      s.ask('summary', check);
+      s.ask('properties', check);
       await s.turn(100);
     }
     await s.turn(minute);
     await fill(s);
     expect(status(s).reached).toBe(true);
-    for (const check of many(9).slice(4)) s.ask('summary', check);
+    for (const check of many(9).slice(4)) s.ask('properties', check);
     Object.assign(s.answers, { api, claude });
     const before = counted(s);
     // Everything becomes due, and nothing goes.
@@ -533,7 +533,7 @@ test('a due retry keeps its reason, its place and its time while the day is full
   const { api } = s.answers;
   s.answers.api = (check, call) =>
     check === 'bad' ? limitCheck() : api(check, call);
-  s.ask('summary', 'bad');
+  s.ask('properties', 'bad');
   // Sent alone with a limit each time, so its delay grows.
   await s.turn(2 * hour);
   const [before] = s.retries();
@@ -567,7 +567,7 @@ test('a second try after an unreadable answer waits without losing it', async ()
     Response.json({
       choices: [{ finish_reason: 'stop', message: { content: 'no' } }],
     });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn(hour);
   expect(s.sent).toHaveLength(1);
   expect(waiting(s)).toHaveLength(1);
@@ -585,7 +585,7 @@ test('the test of a provider that is down waits for the day, unchanged', async (
   const { s, id } = await using('api');
   const { api } = s.answers;
   s.answers.api = () => Response.json({}, { status: 503 });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   await fill(s);
   const probes = s.probes.length;
@@ -624,7 +624,7 @@ test('the test after a check timed out waits for the day, unchanged', async () =
   };
   // The check itself takes the last place.
   await s.configure({ dailyCheckLimit: 1 });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   const rounds = () =>
     s.db.read((db) =>
@@ -667,10 +667,10 @@ test.each([
       await s.configure({ dailyCheckLimit: 1000 });
       await s.turn(minute);
     };
-    s.ask('summary', 'check-0');
+    s.ask('properties', 'check-0');
     await s.turn();
     await fill(s);
-    for (const check of many(8).slice(1)) s.ask('summary', check);
+    for (const check of many(8).slice(1)) s.ask('properties', check);
     await s.turn(minute);
     const used = counted(s);
     await (first === 'day' ? day() : provider());
@@ -688,7 +688,7 @@ test('a retry that is due when a new day starts needs nothing else to wake it', 
   const { api } = s.answers;
   s.answers.api = (check, call) =>
     check === 'bad' ? limitCheck() : api(check, call);
-  s.ask('summary', 'bad');
+  s.ask('properties', 'bad');
   await s.turn(2 * hour);
   await fill(s);
   s.answers.api = api;
@@ -707,7 +707,7 @@ test('a retry that was let go as the day filled up is back in its place', async 
   s.jobs.start();
   s.answers.api = (check, call) =>
     check === 'bad' ? limitCheck() : api(check, call);
-  s.ask('summary', 'bad');
+  s.ask('properties', 'bad');
   await s.turn(2 * hour);
   const [before] = s.retries();
   gate.close();

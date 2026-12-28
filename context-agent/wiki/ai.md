@@ -337,7 +337,7 @@ One number for all connections, `daily_check_limit` on `ai_language_settings`. S
   parent-initiated IPC disconnect can omit the child's aggregate `close` event.
 - The boot test needs ordinary generated work: the prefix-rebuild trace fixture parks its
   seed and related jobs. Use the separate development-only conversation fixture and advance
-  its worker clock only after the pending summary job commits, past its recorded due time.
+  its worker clock only after the pending details job is recorded, past its recorded due time.
   This preserves the production debounce and leaves source access checks on wall time.
 
 ## What is left of the single Claude Team account
@@ -353,3 +353,41 @@ Nothing sends with these. They read old data, and new code must not add to them.
   It also returns every parked language job to `pending` unless a saved retry will wake it.
   `ai-upgrade.test.ts` parks one job on each wait the earlier release could save and expects an answer
   to all of them. Search jobs keep their waits, which end with their own model.
+
+
+### Check consolidation and Claude length transition
+
+Migration 0051 closes the former summary carrier and deletes its active retry and route.
+Usage and historical summary provenance retain the old task name. Details remains the
+routing choice and publishes all six properties; only the cold daily estimate changes
+(to six). A Claude subscription measures the rendered prompt (including schema and any
+repair suffix) in UTF-8 plus 4,096 framing bytes and the actual answer allowance against
+an inclusive 262,144-byte guard. That is not a token limit. A trusted terminal
+`prompt_too_long` rejection stops the check, never the provider; assistant text is not a
+length signal. The retry writer consumes a marker on pre-migration Claude length stops in
+bounded pages. It wakes only a surviving, authorized carrier on the same saved route and
+account; normal dispatch builds its current input afresh.
+
+### Ordering and grouping waits (#88)
+
+The service's `ai-order.ts` gives the worker a batched snapshot of effective grouping
+holds, then orders eligible checks by accepted live arrival, latest readable source time,
+address, and step. Grouping borrows rank from conversations it holds; asks/replies precede
+unstructured rules, combined details, outcome evidence and topic assignment. Retry release
+uses conversation rank (borrowed from effective holds for grouping judges). A due retry
+that waits only for grouping can get front credit before release, without occupying
+the provider's release batch. Deadlines and connection retry capacity are unchanged.
+
+Only the front otherwise-ready cohort accrues front credit. Judge and vector clocks also
+accrue while that front needs their respective work. Each releases at 15 active minutes;
+front credit releases only its own cohort. Service ticks checkpoint at most one minute
+apart when charging, with no restart catch-up. A committed reset can hold unsent checks
+again. Candidate admission and the final send turn use the same hold calculation.
+
+The existing Settings read merges addresses held by grouping into the existing waiting
+count under the current viewer/source/visibility fence. `waitingForGrouping` is derived
+from the same read. The Mac shows the explanatory sentence with the existing AI status
+and count; it uses no added read or polling. Grouping waits aren't failures.
+
+See [#88 synthetic verification](ai-order-verification.md) for the trace, measurements,
+and which verification groups could not run.

@@ -31,6 +31,7 @@ async function readSettings(
     connections: connections.items,
     dailyLimit: connections.dailyLimit,
     waitingConversations: connections.waitingConversations,
+    waitingForGrouping: connections.waitingForGrouping,
     profiles: profiles.items,
     endpoints: endpoints.items,
   };

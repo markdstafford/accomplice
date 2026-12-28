@@ -18,19 +18,22 @@ let dir: string;
 let db: ApplicationDatabase;
 // Seeds rows as the earlier release left them, outside the writer's scope.
 let file: Sqlite.Database;
-beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'accomplice-connections-'));
-  db = new ApplicationDatabase(join(dir, 'db.sqlite'));
+function migrateThrough(index: number) {
   const migrations = new URL('../migrations/', import.meta.url);
   const journal = JSON.parse(
     readFileSync(new URL('meta/_journal.json', migrations), 'utf8'),
   ) as { entries: { idx: number; tag: string }[] };
-  journal.entries = journal.entries.filter(({ idx }) => idx <= 48);
-  mkdirSync(join(dir, 'meta'));
+  journal.entries = journal.entries.filter(({ idx }) => idx <= index);
+  mkdirSync(join(dir, 'meta'), { recursive: true });
   writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify(journal));
   for (const { tag } of journal.entries)
     copyFileSync(new URL(tag + '.sql', migrations), join(dir, tag + '.sql'));
   db.migrate(dir);
+}
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'accomplice-connections-'));
+  db = new ApplicationDatabase(join(dir, 'db.sqlite'));
+  migrateThrough(48);
   file = new Sqlite(join(dir, 'db.sqlite'));
 });
 afterEach(() => {
@@ -165,7 +168,8 @@ test('an earlier installation opens with AI off, no models, and its history and 
     sql`SELECT * FROM ai_embedding_space_members ORDER BY revision_id`,
   );
 
-  db.migrate();
+  // Freeze the provider transition independently of later recipe retirement.
+  migrateThrough(50);
 
   // Off, with nothing chosen and every step following the main model.
   expect(all(sql`SELECT * FROM ai_language_settings`)).toEqual([

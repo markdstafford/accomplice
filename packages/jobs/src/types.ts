@@ -109,6 +109,8 @@ export interface JobType<P = unknown> {
    */
   onLeaseExpired: 'reclaim' | 'reconcile-only' | 'dead';
   reconcile?: Handler<P>;
+  /** React to a dependency actually being parked, in its writer transaction. */
+  onBlocked?: (tx: DatabaseTransaction, payload: P, reason: string) => void;
   /** Owner cleanup in the terminal failure transaction, including lease exhaustion. */
   onDead?: (
     tx: DatabaseTransaction,

@@ -8,6 +8,7 @@ import {
   type DatabaseTransaction,
   type ReadDatabase,
 } from '@accomplice/store';
+import type { ModelCandidate } from './ready-model-work.js';
 import { attemptRows, jobRows, jobWakeRows } from './schema/jobs.js';
 import { priorityClasses, type Tuning } from './tuning.js';
 import {
@@ -46,7 +47,8 @@ const cleared = {
   claimWakeSeq: null,
   blockedReason: null,
 };
-export const due = (row: Row): number => Math.max(row.runAfter, row.notBefore);
+export const due = (row: Pick<Row, 'runAfter' | 'notBefore'>): number =>
+  Math.max(row.runAfter, row.notBefore);
 export const modelInputKey = (key: string) =>
   createHash('sha256').update(key).digest('base64url');
 export const modelInputWait = (id: string) => 'ai-failed-input:' + id;
@@ -56,6 +58,7 @@ export class Queue {
   readonly #recovery: Recovery[] = [];
   #sealed = false;
   #hasArbitraryKeys = false;
+  modelRetired?: (tx: DatabaseTransaction, row: Row) => void;
 
   constructor(
     readonly database: ApplicationDatabase,
@@ -107,6 +110,7 @@ export class Queue {
     )
       throw new TypeError('Invalid or duplicate job type');
     if (keyFor) assertSynchronousCallback(keyFor);
+    if (definition.onBlocked) assertSynchronousCallback(definition.onBlocked);
     if (definition.onDead) assertSynchronousCallback(definition.onDead);
     if (keyFor && !type.startsWith('property.')) this.#hasArbitraryKeys = true;
     // This is the only erased handler boundary. Calls below always parse with its own schema.
@@ -767,8 +771,8 @@ export class Queue {
   }
 
   /** Running claims and unresolved reconciliations fence fresh same-key handlers. */
-  candidates(): Row[] {
-    return this.database.read((db) => {
+  candidates(snapshot?: ReadDatabase): Row[] {
+    const read = (db: ReadDatabase) => {
       const running = new Set(
         db
           .select({ key: jobRows.key })
@@ -801,7 +805,30 @@ export class Queue {
             !running.has(key) && blockedReason === reconcileReady,
         ),
       ];
-    });
+    };
+    return snapshot ? read(snapshot) : this.database.read(read);
+  }
+
+  /** The permit needs only model order inputs, not full runnable job rows. */
+  sendCandidates(
+    db: ReadDatabase,
+    now: number,
+    debounceTypes: readonly string[],
+  ) {
+    return db.all<ModelCandidate>(sql`
+      SELECT j.id, j.type, j.key, j.payload, j.state, j.run_after AS runAfter,
+        j.not_before AS notBefore, j.last_trigger_seq AS lastTriggerSeq
+      FROM jobs j
+      WHERE (
+        (j.state = 'pending'
+          AND (max(j.run_after, j.not_before) <= ${now}
+            OR j.type IN (SELECT value FROM json_each(${JSON.stringify(debounceTypes)})))
+          AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.key = j.key
+            AND b.state = 'blocked' AND b.execution_mode = 'reconcile'))
+        OR (j.state = 'blocked' AND j.execution_mode = 'reconcile'
+          AND j.blocked_reason = ${reconcileReady} AND max(j.run_after, j.not_before) <= ${now})
+      ) AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.key = j.key AND r.state = 'running')
+    `);
   }
 
   claim(id: number, now: number): Claim {
@@ -915,6 +942,7 @@ export class Queue {
   ): void {
     this.#finish(tx, row, now, outcome, error);
     this.#update(tx, row.id, { ...cleared, state, lastError: error }, now);
+    this.modelRetired?.(tx, row);
   }
 
   #requeue(
@@ -1134,6 +1162,18 @@ export class Queue {
         } else {
           this.#update(tx, row.id, { ...parked, attempts: budget }, now);
         }
+        const notify = this.type(row.type).onBlocked;
+        if (notify)
+          assertSynchronousResult(
+            notify(
+              tx,
+              this.payload(
+                successor && successor.type === row.type ? successor : row,
+              ),
+              result.reason,
+            ),
+          );
+        this.modelRetired?.(tx, row);
         this.#signal(tx, 'block', row, 'parked', result.reason);
       } else if (
         !failed &&

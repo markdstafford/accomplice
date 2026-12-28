@@ -360,6 +360,7 @@ export class AiHttp {
           waitingChecks: waiting.checks.get(item.id) ?? 0,
         })),
         waitingConversations: waiting.conversations,
+        waitingForGrouping: waiting.waitingForGrouping,
       },
     };
   }

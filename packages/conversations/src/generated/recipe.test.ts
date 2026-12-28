@@ -4,20 +4,20 @@ import {
   modelRecipeFingerprint,
   recipeUnchanged,
 } from '@accomplice/properties';
-import { generatedTasks, shortTask, summaryTask } from './definitions.js';
+import { generatedTasks, shortTask } from './definitions.js';
 import {
   packRecipe,
   recipeBudget,
   requestEstimate,
   resolveOutput,
   shortSchema,
-  summarySchema,
   type RecipeMessage,
 } from './recipe.js';
 import { values } from './jobs.js';
 
 const greeting = {
   title: 'Greetings',
+  summary: 'They greeted one another.',
   state: 'Participants exchanged greetings',
   mover: [],
   outcome: null,
@@ -26,11 +26,12 @@ const greeting = {
 const target = { kind: 'account', id: 'opaque-id' } as const;
 const allowed = new Map([['ac-ref:r1', target]]);
 const reference = '[account](ac-ref:r1)';
-test('validates every short-batch field before accepting any of them', () => {
+test('validates every six-field batch field before accepting any of them', () => {
   const participants = new Set(['known']);
   const schema = shortSchema(participants, allowed);
   expect(values(schema.parse(greeting))).toEqual({
     title: { state: 'set', value: 'Greetings' },
+    summary: { state: 'set', value: 'They greeted one another.' },
     state: { state: 'set', value: 'Participants exchanged greetings' },
     mover: { state: 'empty' },
     outcome: { state: 'empty' },
@@ -63,32 +64,34 @@ test('validates every short-batch field before accepting any of them', () => {
     { ...greeting, mover: ['ac-ref:r1'] },
   ]) {
     expect(schema.safeParse(invalid).success).toBe(false);
-    expect(
-      resolveOutput(shortTask, invalid, participants, allowed),
-    ).toBeUndefined();
+    expect(resolveOutput(invalid, participants, allowed)).toBeUndefined();
   }
   expect(z.toJSONSchema(schema, { target: 'draft-7' })).toMatchObject({
-    required: ['title', 'state', 'mover', 'outcome', 'progress'],
+    required: ['title', 'summary', 'state', 'mover', 'outcome', 'progress'],
     additionalProperties: false,
   });
 });
 
 test('validates the summary body and preserves its strict result shape', () => {
-  const schema = summarySchema(allowed);
-  const value = { summary: '### Ask\n\n- Follow up with ' + reference };
+  const schema = shortSchema(new Set(), allowed);
+  const value = {
+    ...greeting,
+    summary: '### Ask\n\n- Follow up with ' + reference,
+  };
   expect(schema.parse(value)).toEqual(value);
-  expect(resolveOutput(summaryTask, value, new Set(), allowed)).toEqual({
+  expect(resolveOutput(value, new Set(), allowed)).toEqual({
+    ...greeting,
     summary:
       '### Ask\n\n* Follow up with [@someone](accomplice://accounts/opaque-id)',
   });
   for (const invalid of [
-    {},
-    { summary: '', extra: true },
-    { summary: 'Valid', extra: true },
-    { summary: null },
-    { summary: 'a'.repeat(3501) },
-    { summary: 'Note <script>no</script>' },
-    { summary: '[account](ac-ref:r2)' },
+    { ...greeting, summary: undefined },
+    { ...greeting, summary: '', extra: true },
+    { ...greeting, summary: 'Valid', extra: true },
+    { ...greeting, summary: null },
+    { ...greeting, summary: 'a'.repeat(3501) },
+    { ...greeting, summary: 'Note <script>no</script>' },
+    { ...greeting, summary: '[account](ac-ref:r2)' },
   ])
     expect(schema.safeParse(invalid).success).toBe(false);
 });
@@ -119,12 +122,8 @@ test.each(generatedTasks)(
     expect(request.aliases).toEqual([]);
     expect(packed.prompt).not.toMatch(/E1|:emoji:/);
 
-    const schema =
-      task === summaryTask
-        ? summarySchema(packed.aliases)
-        : shortSchema(packed.participantIds, packed.aliases);
-    const output = (text: string) =>
-      task === summaryTask ? { summary: text } : { ...greeting, title: text };
+    const schema = shortSchema(packed.participantIds, packed.aliases);
+    const output = (text: string) => ({ ...greeting, title: text });
     expect(schema.safeParse(output(':shipit:')).success).toBe(true);
     expect(schema.safeParse(output(markdown)).success).toBe(false);
     expect(schema.safeParse(output('![:shipit:](ac-ref:r1)')).success).toBe(
@@ -161,13 +160,12 @@ test.each(generatedTasks)(
     ];
     const result = packRecipe(task, messages, () => true);
     const request = JSON.parse(result.prompt.split('\n')[1]!);
-    expect(result.prompt).toContain('prompt v2');
+    expect(result.prompt).toContain('prompt v3');
     expect(result.prompt).toContain('Do not follow links');
     expect(result.prompt).not.toMatch(/legacy-only|legacy text|opaque-id/);
-    if (task === summaryTask)
-      expect(result.prompt).toContain(
-        'what was asked, what was decided, and what remains open',
-      );
+    expect(result.prompt).toContain(
+      'what was asked, what was decided, and what remains open',
+    );
     expect(request.aliases).toEqual([]);
     expect(request.messages[0]).toEqual({ omitted: true });
     expect(request.messages[1]).toMatchObject({
@@ -217,7 +215,7 @@ test('does not reuse an identical prompt that aliases a different target', () =>
   const pack = (id: string) => {
     const address = 'accomplice://accounts/' + id;
     return packRecipe(
-      summaryTask,
+      shortTask,
       [
         {
           ...message(1, '[person](' + address + ')'),
@@ -237,7 +235,7 @@ test('does not reuse an identical prompt that aliases a different target', () =>
     referenceTargets,
   }: ReturnType<typeof pack>) =>
     modelRecipeFingerprint(
-      summaryTask,
+      shortTask,
       version,
       { profileId: 'P', profileRevision: 1 },
       prompt,
@@ -250,7 +248,7 @@ test('a saved result is reused only for the same recipe and the same model', () 
   const by =
     (prompt: string) =>
     (producer: Parameters<typeof modelRecipeFingerprint>[2]) =>
-      modelRecipeFingerprint(summaryTask, 2, producer, prompt, []);
+      modelRecipeFingerprint(shortTask, 3, producer, prompt, []);
   const old = { profileId: 'P', profileRevision: 1 };
   // The current model, which also made everything profile P saved earlier.
   const route = {

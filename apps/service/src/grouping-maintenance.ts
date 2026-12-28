@@ -14,7 +14,11 @@ import {
 } from '@accomplice/ai';
 import {
   buildPairPrompt,
-  pairDecision,
+  groupingRepairSuffix,
+  type ComparisonAnswer,
+  type groupingComparison,
+  type GroupingTurn,
+  pairAnswer,
   validatePair,
   type GroupingEvalCase,
 } from '@accomplice/conversations';
@@ -38,8 +42,6 @@ import { acquireLocks, LockContended } from './lock.js';
 import { readManagedAi } from './managed-secrets.js';
 import { canonicalDirectory, readSettings } from './settings.js';
 
-const recipe = 'grouping-pair' as const;
-const { task } = checkSteps[recipe];
 type Relation = 'same' | 'related' | 'unrelated';
 export type MaintenanceResult =
   Relation | 'witness_budget' | 'needs_setup' | 'held_daily_limit' | 'failed';
@@ -68,7 +70,7 @@ function relationOf(
   prompt: NonNullable<ReturnType<typeof buildPairPrompt>>,
 ): Relation | undefined {
   try {
-    const parsed = pairDecision.safeParse(JSON.parse(body ?? 'null'));
+    const parsed = pairAnswer.safeParse(JSON.parse(body ?? 'null'));
     if (
       !parsed.success ||
       !validatePair(parsed.data, prompt.left, prompt.right)
@@ -82,17 +84,82 @@ function relationOf(
   }
 }
 
-export async function runGroupingMaintenance(
+type MaintenanceOptions = {
+  env?: NodeJS.ProcessEnv;
+  accountHome?: string;
+  slots?: Pick<SecretStore, 'get'>;
+  fetch?: AiFetch;
+  claudeRuntime?: ClaudeRuntime;
+  wait?: (ms: number) => Promise<unknown>;
+};
+type NonAnswer = 'needs_setup' | 'held_daily_limit' | 'failed';
+type Ask = <T>(
+  turn: Pick<GroupingTurn, 'recipe' | 'prompt' | 'schema'>,
+  repair: boolean,
+  parse: (body: string | null) => T | undefined,
+) => Promise<T | NonAnswer | undefined>;
+
+export function runGroupingMaintenance(
   inputs: readonly GroupingEvalCase[],
-  options: {
-    env?: NodeJS.ProcessEnv;
-    accountHome?: string;
-    slots?: Pick<SecretStore, 'get'>;
-    fetch?: AiFetch;
-    claudeRuntime?: ClaudeRuntime;
-    wait?: (ms: number) => Promise<unknown>;
-  } = {},
+  options: MaintenanceOptions = {},
 ): Promise<MaintenanceResult[]> {
+  return maintain(options, false, async (ask) => {
+    const results: MaintenanceResult[] = [];
+    const schema = z.toJSONSchema(pairAnswer, { target: 'draft-7' });
+    delete schema.$schema;
+    for (const input of inputs) {
+      if (results.at(-1) === 'held_daily_limit') {
+        results.push('held_daily_limit');
+        continue;
+      }
+      const prompt =
+        input.admitted.length > 0 &&
+        buildPairPrompt(input.left, input.right, input.admitted, input.budget);
+      if (!prompt) {
+        results.push(input.admitted.length ? 'witness_budget' : 'failed');
+        continue;
+      }
+      const turn = {
+        recipe: 'grouping-pair',
+        prompt: prompt.input,
+        schema,
+      } as const;
+      const parse = (body: string | null) => relationOf(body, prompt);
+      results.push(
+        (await ask(turn, false, parse)) ??
+          (await ask(turn, true, parse)) ??
+          'failed',
+      );
+    }
+    return results;
+  });
+}
+
+export function runGroupingComparison(
+  comparison: ReturnType<typeof groupingComparison>,
+  options: MaintenanceOptions = {},
+) {
+  return maintain(options, true, (ask) =>
+    comparison.run(async (turn, repair) => {
+      let verdict: ComparisonAnswer | undefined;
+      const answer = await ask(turn, repair, (body) => {
+        verdict = turn.parse(body);
+        return verdict.kind === 'pair' || verdict.kind === 'split'
+          ? verdict
+          : undefined;
+      });
+      if (answer === 'needs_setup')
+        throw new GroupingMaintenanceError('maintenance_unavailable');
+      return answer ?? verdict ?? 'failed';
+    }),
+  );
+}
+
+async function maintain<T>(
+  options: MaintenanceOptions,
+  comparison: boolean,
+  run: (ask: Ask) => Promise<T>,
+): Promise<T> {
   let unlock: (() => void) | undefined;
   let database: ApplicationDatabase | undefined;
   try {
@@ -172,8 +239,6 @@ export async function runGroupingMaintenance(
       adapters,
       new SendPermits(),
     );
-    const schema = z.toJSONSchema(pairDecision, { target: 'draft-7' });
-    delete schema.$schema;
     const attemptId = randomUUID();
     const wait = options.wait ?? delay;
     const keep = () => true;
@@ -184,36 +249,39 @@ export async function runGroupingMaintenance(
     };
     let waitMs = 0;
     /** Ask once. Undefined means that the answer cannot be used. */
-    async function ask(
-      prompt: NonNullable<ReturnType<typeof buildPairPrompt>>,
-      repair: boolean,
-    ): Promise<MaintenanceResult | undefined> {
+    const ask: Ask = async (turn, repair, parse) => {
+      const { recipe } = turn;
       const { status, selected } = db.readCommitted((r) =>
         resolveCheck(r, recipe),
       );
       if (status !== 'ready' || !selected) return 'needs_setup';
+      if (
+        comparison &&
+        (selected.connection.kind !== claudeKind ||
+          selected.connection.billing !== 'subscription' ||
+          selected.revision.model !== 'claude-haiku-5-5')
+      )
+        return 'needs_setup';
       const input = createHash('sha256')
-        .update(JSON.stringify([recipe, prompt.input]))
+        .update(JSON.stringify([recipe, turn.prompt, turn.schema]))
         .digest('base64url');
       if (db.readCommitted((r) => unansweredUntil(r, input)) > Date.now())
         return 'failed';
       if (waitMs > 0) await wait(waitMs);
       waitMs = 500; // Serial calls, no faster than the service's default steady rate.
-      let answer: Relation | undefined;
+      let answer: ReturnType<typeof parse>;
       let final = false;
       const request: CallRequest = {
         id: randomUUID(),
         job: { id: 0, key: 'maintenance', attemptId, lastTriggerSeq: 0 },
-        task,
+        task: checkSteps[recipe].task,
         recipe,
         revisionId: selected.revision.id,
         maintenance: { input },
         inference: {
           kind: 'language',
-          prompt:
-            prompt.input +
-            (repair ? '\nReturn only complete JSON matching the schema.' : ''),
-          jsonSchema: schema,
+          prompt: turn.prompt + (repair ? groupingRepairSuffix : ''),
+          jsonSchema: turn.schema,
         },
       };
       const result = await dispatch.dispatch(
@@ -224,7 +292,7 @@ export async function runGroupingMaintenance(
         (result, admission) => {
           let invalid: InvalidOutputReason | undefined;
           if (result.status === 'response') {
-            answer = relationOf(result.body, prompt);
+            answer = parse(result.body);
             if (!answer)
               invalid =
                 result.diagnostics?.invalidOutputReason ?? 'schema-mismatch';
@@ -252,28 +320,8 @@ export async function runGroupingMaintenance(
           ? 'needs_setup'
           : 'failed';
       return result.status === 'response' && !final ? undefined : 'failed';
-    }
-    const results: MaintenanceResult[] = [];
-    for (const input of inputs) {
-      // The day is full, so nothing else is asked. A later run can ask again.
-      if (results.at(-1) === 'held_daily_limit') {
-        results.push('held_daily_limit');
-        continue;
-      }
-      const prompt =
-        input.admitted.length > 0 &&
-        buildPairPrompt(input.left, input.right, input.admitted, input.budget);
-      results.push(
-        prompt
-          ? ((await ask(prompt, false)) ??
-              (await ask(prompt, true)) ??
-              'failed')
-          : input.admitted.length
-            ? 'witness_budget'
-            : 'failed',
-      );
-    }
-    return results;
+    };
+    return await run(ask);
   } catch (error) {
     if (error instanceof GroupingMaintenanceError) throw error;
     throw new GroupingMaintenanceError(

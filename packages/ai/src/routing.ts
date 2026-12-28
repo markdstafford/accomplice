@@ -28,7 +28,7 @@ import {
   aiTargetChecks,
 } from './schema.js';
 import { aiCheckRoutes } from './schema/connections.js';
-import { checkSteps, type Recipe } from './tasks.js';
+import { checkSteps, recipes, type Recipe } from './tasks.js';
 
 /** The wait key for work a step cannot start yet. */
 export const blockedCheck = (recipe: Recipe) => 'needs-setup:check:' + recipe;
@@ -81,6 +81,57 @@ export function resolveCheck(db: AiReader, recipe: Recipe): ResolvedCheck {
       : { status: 'needs-setup' as const, reason: 'choose-model' as const }),
   };
 }
+/** One scheduling/read snapshot may need all routes. Resolve shared profiles once. */
+export function resolveChecks(
+  db: AiReader,
+): ReadonlyMap<Recipe, ResolvedCheck> {
+  const rows = new Map(
+    db
+      .select()
+      .from(aiCheckRoutes)
+      .all()
+      .map((row) => [row.check + ':' + row.step, row]),
+  );
+  const enabled = languageSettingsRow(db).enabled;
+  const profiles = new Map<
+    string,
+    { selected: SelectedModel | undefined; readiness: Readiness }
+  >();
+  const needs: Readiness = { status: 'needs-setup', reason: 'choose-model' };
+  return new Map(
+    recipes.map((recipe) => {
+      const { check, step } = checkSteps[recipe];
+      const route = rows.get(check + ':' + step);
+      if (!route) throw new Error('Missing check route');
+      const { profileId, followsMain, version } = route;
+      let profile = profileId === null ? undefined : profiles.get(profileId);
+      if (!profile && profileId !== null) {
+        const revision = currentRevision(db, profileId);
+        const selected = revision && selectModel(db, revision);
+        const model = selected ? modelReadiness(db, selected) : needs;
+        const readiness: Readiness =
+          enabled || model.status === 'needs-setup'
+            ? model
+            : { status: 'off', reason: null };
+        profile = { selected, readiness };
+        profiles.set(profileId, profile);
+      }
+      return [
+        recipe,
+        {
+          recipe,
+          profileId,
+          followsMain,
+          version,
+          blocked: blockedCheck(recipe),
+          selected: profile?.selected,
+          ...(profile?.readiness ?? needs),
+        },
+      ];
+    }),
+  );
+}
+
 /** What a recipe needs to know about its model to decide on reusing results. */
 export function recipeRoute(db: AiReader, recipe: Recipe) {
   const { selected } = resolveCheck(db, recipe);

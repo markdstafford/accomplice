@@ -174,7 +174,7 @@ test.each([
     const { models } = s.answers;
     s.jobs.start();
     barrier.close();
-    s.ask('summary', 'one');
+    s.ask('properties', 'one');
     await s.turn();
     await barrier.arrived();
     const state = () => ({
@@ -200,7 +200,7 @@ test.each([
     // What was already allowed to leave still does, and so does the next one.
     barrier.open();
     await s.turn();
-    s.ask('summary', 'two');
+    s.ask('properties', 'two');
     await s.turn();
     expect(s.published).toEqual(['one', 'two']);
     expect(s.sentWith).toEqual(
@@ -215,7 +215,7 @@ test.each([
       version: before.connection.version + 1,
       keyEnding: '9b1c',
     });
-    s.ask('summary', 'three');
+    s.ask('properties', 'three');
     await s.turn();
     expect(s.sentWith.at(-1)).toBe('Bearer another-key-with-an-ending-9b1c');
   },
@@ -268,7 +268,7 @@ test('a check that its model refused runs once the model works again', async () 
   const { api, models } = s.answers;
   s.answers.api = () =>
     Response.json({ error: { code: 'model_not_found' } }, { status: 404 });
-  s.ask('summary', 'refused');
+  s.ask('properties', 'refused');
   await s.turn();
   expect(s.sent).toHaveLength(1);
   const stopped = () =>
@@ -301,7 +301,7 @@ test('a check that its model refused runs once the model works again', async () 
   await s.act(key, 'recheck');
   await s.turn(24 * 3_600_000);
   expect(s.sent).toHaveLength(2);
-  s.ask('summary', 'new');
+  s.ask('properties', 'new');
   await s.turn();
   expect(s.published).toEqual(['new']);
 });
@@ -317,8 +317,8 @@ test('a refused check waits for a model that comes back while AI is off and its 
     check === 'slow'
       ? slow.promise
       : Response.json({ error: { code: 'model_not_found' } }, { status: 404 });
-  s.ask('summary', 'refused');
-  s.ask('summary', 'slow');
+  s.ask('properties', 'refused');
+  s.ask('properties', 'slow');
   await s.turn();
   expect(s.sent).toHaveLength(2);
   await s.configure({ enabled: false });
@@ -341,13 +341,13 @@ test('a refused question that comes back tries the next model', async () => {
   s.jobs.start();
   const { api } = s.answers;
   s.answers.api = () => Response.json({}, { status: 400 });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   s.answers.api = api;
-  s.ask('summary', 'one', 1);
+  s.ask('properties', 'one', 1);
   await s.turn();
   expect(s.published).toEqual(['one']);
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn(24 * 3_600_000);
   expect(s.sent).toHaveLength(2);
   // The owner can see why nothing happens.
@@ -365,19 +365,19 @@ test('a refused question that comes back during an outage holds up no other', as
   s.jobs.start();
   const { api } = s.answers;
   s.answers.api = () => Response.json({}, { status: 400 });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   s.answers.api = api;
-  s.ask('summary', 'one', 1);
+  s.ask('properties', 'one', 1);
   await s.turn();
   s.answers.api = () => new Response('{}', { status: 503 });
-  s.ask('summary', 'down');
+  s.ask('properties', 'down');
   await s.turn();
   expect(s.connection(key)).toMatchObject({ reason: 'server-error' });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn(0);
   const others = ['two', 'three', 'four', 'five'];
-  for (const check of others) s.ask('summary', check);
+  for (const check of others) s.ask('properties', check);
   s.answers.api = api;
   await s.turn(3_600_000);
   expect(s.published.sort()).toEqual(['one', 'down', ...others].sort());
@@ -392,7 +392,7 @@ test('turning AI off keeps the reason a model refused a check', async () => {
   const { api, models } = s.answers;
   s.answers.api = () =>
     Response.json({ error: { code: 'model_not_found' } }, { status: 404 });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   const stop = { state: 'stopped', reason: 'settings' };
   expect(s.retries()).toMatchObject([stop]);

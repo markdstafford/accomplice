@@ -585,7 +585,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `store/src/preview-emoji-changes.ts` coalesces evidence-only losses; hard body/access
   purges still use the existing tracker. All never queries the picture tables.
 - `apps/service/src/sources/emoji-ai-isolation.test.ts` samples the real generated
-  title and summary requests at the injected provider transport. It compares
+  combined title and summary request at the injected provider transport. It compares
   settled model state, grouping and stored vector bytes before and after private
   artwork commits, then deliberately samples assembly again with identical
   provider settings. `emoji-job.test.ts` uses the fake clock and streamed
@@ -665,7 +665,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   and `main.int.test.ts` checks the startup record in the real service log.
   Its pre-boot fixture calls `registerSourceChanges(db)` before
   `writeSourceHealth`, which records a change on that fixture's database handle.
-  `model-freshness.test.ts` drives the writer and broker in process: two generated recipes
+  `model-freshness.test.ts` drives the writer and broker in process: the combined generated recipe
   per row, 100 parked jobs per case, and independent Slack and Jobs clocks. Its
   case-local `FixtureClock` drives the real worker through the full 95-second
   virtual release window, and its finish hook joins the body before draining and
@@ -848,7 +848,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `packages/ai/src/usage.ts` ledger for maintenance calls with no job ID. Migration
   0017 indexes scoped unit pages, reverse work lookups and recurrence anchors.
 - `packages/conversations/scripts/eval-grouping.ts` and `grouping/evaluation.ts` normalize
-  and score the archive. `apps/service/src/grouping-maintenance.ts` handles the locked
+  and score the archive. `grouping/comparison.ts` uses the evaluation-only `judge/evaluation-baseline.ts`
+  for the old prompt/validator and enforces one possible-handoff cap over both versions.
+  `apps/service/src/grouping-maintenance.ts` handles the locked
   provider path through the shared broker, with either kind of connection. See [grouping operation and tests](conversations.md#grouping-by-outcome).
 - `apps/service/src/sources/source-formation.int.test.ts` and `source-grouping*.int.test.ts` drive the formation walkthroughs over
   the emitted detail route. The development-only writer fixture supplies CommonRecords
@@ -921,7 +923,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   process. `ai-fixture.ts` is test-only composition.
 - `ai-service.test-support.ts` (`aiService()`) runs the queue, HTTP edits, adapters and writer in one
   process with a fake clock. Use it for anything about connections: `ai-connections.test.ts` covers
-  several at once and permits, `ai-connection-stops.test.ts` what a stopped one reports, key hints and
+  several at once and permits. Its missing-model case uses a separate step that follows the main
+  model on the same connection; summary no longer has a separate route from details.
+  `ai-connection-stops.test.ts` covers what a stopped one reports, key hints and
   Try now, `ai-account-health.test.ts` one account's health and recovery,
   `ai-upgrade.test.ts` the work that waited in the release before. `ai-sequences.test.ts` runs random
   events, restarts and crashes from fixed seeds, with and without a changing daily limit. After any change to retries, pauses or sends, run a
@@ -1109,14 +1113,14 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 ## Generated conversation properties
 
 - `packages/conversations/src/generated/definitions.ts` registers the six model
-  slots and the two atomic publication groups. `recipe.ts` captures authorized
+  slots as one atomic publication group for `conversation-properties`. `recipe.ts` captures authorized
   normalized message pairs and occurrence evidence, bounds the serialized request, and owns
   the versioned prompts and request-local Zod checks. `jobs.ts` owns debounce, seeding and the
   publication fence, compares packed-recipe digests with ordered exact alias bindings, and
-  rechecks captured body revisions and bounded evidence before publishing. Current v1 batches without
-  a digest can skip an unchanged, alias-free obligation with the same ordered message manifest; the
-  skip does not certify v2 coverage or refresh proof. It checks the exact short
-  key and seed cursor for outstanding work. `projection.ts` explicitly maps
+  rechecks captured body revisions and bounded evidence before publishing. Lifecycle reads the
+  current details obligation and seed cursor. Current publication and proven no-op release that
+  row's wait; a real park or terminal failure notifies the dependency in the Jobs writer.
+  `projection.ts` explicitly maps
   public provenance; private coverage and fingerprints stay in model details. See the
   [generated reference decision](../decisions/generated-reference-aliases.md).
 - `conversations.ts` gathers CommonRecords and author changes before commit.
@@ -1127,21 +1131,21 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   The model-batch
   registration in `packages/properties/src/properties.ts` uses the standard slot,
   support, withdrawal and `search.ts` FTS mechanisms.
-- `apps/service/src/database-worker.ts` connects both jobs to `AiJobs.generateStructured`;
+- `apps/service/src/database-worker.ts` connects the combined job to `AiJobs.generateStructured`;
   the broker rechecks Slack liveness before dispatch and records provider usage. The
   `conversation-http.ts` permit, contract, and SDK select strict decoders for
   legacy and opt-in readers; both keep last-known permitted content during a hold.
   `conversation-clock.ts` advances emitted-worker job timing, not Slack liveness.
   The development-only `grouping-inputs` fixture accepts explicit `normalizedMarkdown`
   and supplies the paired write through CommonRecords; without it, fixture messages are
-  legacy-only. Generation and lifecycle fixtures that need short-property release must
+  legacy-only. Generation and lifecycle fixtures that need current details release must
   supply pairs on both intake and text edits.
   Live replies by the bound viewer still publish placement in their intake
   transaction during a history import so the reply check can see them.
 - `packages/conversations/src/generated/recipe.test.ts` tests wire bounds and
   validation. `conversations.test.ts` covers fake-clock coalescing, staleness, access
   and search. `apps/service/src/sources/source-generated.int.test.ts` checks the emitted
-  Slack-to-broker-to-API path. Its metadata-only rename checks both guarded
+  Slack-to-broker-to-API path. Its metadata-only rename checks guarded
   generated recipe commits and requires the structural row clock and Lifecycle
   evidence commit count to stay unchanged.
   See the [operating notes](conversations.md#generated-properties).
@@ -1157,8 +1161,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
   and bounded seed jobs. `source-changes.ts` identifies rows touched by CommonRecords changes.
   `inputs.ts` admits current support; `outcome-job.ts` publishes fenced background model work
   using the bounded `recipe.ts` prompt and saved prior-witness selector.
-  `first-evidence-gate.ts` owns the source-open wait and row deadline;
-  migration 0036 stores a nullable private gate record alongside the topology.
+  The outcome job tests the generated-aim dependency at capture and before send, separately
+  from the source-open fence. Migration 0036's old timer column remains unread; 0051 does not
+  convert it. The current outcome explanation exposes verdict, witnesses and evidence version.
+  For recipe v3, `status.ts` strips an echoed top-level `reason` at provider-answer ingress
+  only. The stored/read schema stays strict; witness shape and citation checks still apply.
   `projection.ts` maps readable Properties slots to detail. `status.ts`, `state.ts`, and
   `eligibility.ts` are pure rules; eligibility is not called by production.
 - Conversations `visibility/replay.ts` reports visible cohort moves separately from ordinary
@@ -1594,3 +1601,39 @@ job and foreground replay reconcile generated work from that suffix. The separat
   and allocates its scripted vector revision after the migrated history.
   Experiment 9's parser and recipe live under `packages/embeddings/src/archive/experiment9/`.
   The rehearsal's `compare-structure.mjs` compares ordered source membership, not local IDs.
+
+## Ready AI scheduling (#88)
+
+- `apps/service/src/ai-order.ts` composes the rank/settlement overlay and uses
+  the same hold mask for Settings. It reads the saved latest message time; the
+  structural-unit place is the member message's place. Settings checks authorized
+  wait addresses without loading ranks. Grouping carriers use existing key
+  indexes; a waiting grouping retry contributes only when due within the grace
+  window. No hold verdict is cached.
+- `packages/jobs/src/ready-model-work.ts` is the narrow worker hook.
+  `worker.ts` retains lane arbitration and replay turns. A send recheck reads
+  slim due candidates plus ask debounce from `queue.ts` and sees unsent
+  preparations across all connections to honor dependencies, without giving
+  another destination a place in the current connection's queue. On a
+  conversation send the overlay can omit owners with strictly lower rank even
+  after borrowing; a grouping judge can still borrow from any applicable owner.
+- `apps/service/src/ai-check-retry.ts` ranks due retries. On a healthy
+  destination, unclaimed releases may queue behind other work without
+  owning the batch. The destination limiter bounds concurrent sends and
+  session health still guards a one-send recovery trial in the writer.
+- `packages/conversations/src/ai-order.ts` owns live-trigger transfers and persisted
+  message times with projected membership. `grouping/writer.ts` owns channel
+  coverage, restart seed, and progress resets via judgment and serving-vector publication.
+  `schema/ai-order.ts` declares the three ordering tables in migration 0051.
+- `packages/conversations/src/generated/jobs.ts` wakes the outcome dependency
+  when a details commit terminates with access rejection or supersession; a
+  stale result with a successor still cannot satisfy the current aim.
+- `packages/attention/src/policy/unstructured/recipe.ts` sends an empty list
+  when there are no admitted topic memberships, even if assignment is pending.
+  It recognizes saved results that used the old null form without relaxing
+  checks on real memberships, asks, access, or the route. #88 can admit
+  attention before topic assignment settles; null-to-empty was causing a
+  second question for unchanged content.
+- `packages/conversations/src/grouping/evaluation.ts` normalizes the private
+  archive's timestamped, attributed excerpt objects (as well as legacy strings)
+  for both prompt versions and ignores underscore-prefixed label metadata.

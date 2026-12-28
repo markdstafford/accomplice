@@ -59,7 +59,7 @@ test('an account whose program is missing sends nothing until the owner checks i
   const folders = s.outside().folders;
   const missing = { kind: 'incompatible', reason: 'version-unsupported' };
   s.shows(id, missing as SessionObservation);
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   expect(s.connection(id)).toMatchObject({
     reason: 'version-unsupported',
@@ -112,7 +112,7 @@ test('an account that is out of reach is retried, and only a trial under way is 
     await answers.promise;
     return claude(...call);
   };
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   expect(s.connection(id).health).toEqual({
     ...retrying,
@@ -140,7 +140,7 @@ test.each([
   async (status, code, reason, health) => {
     const { s, id } = await one('api');
     s.answers.api = answer(status, code);
-    s.ask('summary', 'one');
+    s.ask('properties', 'one');
     await s.turn();
     expect(s.connection(id)).toMatchObject({ reason, health });
   },
@@ -151,7 +151,7 @@ test('an API provider that cannot be reached or refuses everything is retried', 
   s.answers.api = () => {
     throw new TypeError('synthetic network failure');
   };
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   expect(s.connection(id)).toMatchObject({
     reason: 'not-responding',
@@ -196,7 +196,7 @@ test('a storage stop is retried and never hides one the owner has to end', async
 test('a storage stop never hides a rejected key', async () => {
   const { s, id } = await one('api');
   s.answers.api = answer(401);
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   s.dispatch.runtime.failClosed(id);
   expect(s.connection(id)).toMatchObject({
@@ -228,7 +228,7 @@ async function refusedKey() {
   await s.turn();
   const { api } = s.answers;
   s.answers.api = answer(401);
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   expect(s.connection(id).reason).toBe('key-rejected');
   const replace = () =>
@@ -280,7 +280,7 @@ test('a new key that the provider accepts ends the stop while its test waits', a
 
   // With AI off the test never runs, and the new key is still not rejected.
   s.answers.api = answer(401);
-  s.ask('summary', 'two');
+  s.ask('properties', 'two');
   await s.turn();
   await s.configure({ enabled: false });
   expect(s.connection(id).reason).toBe('key-rejected');
@@ -387,7 +387,7 @@ test('Try now tests an API provider at once, but not before it allows', async ()
   const { s, id } = await one('api');
   const { api } = s.answers;
   s.answers.api = answer(503);
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   expect(s.probes).toHaveLength(0);
   // The provider still fails, so the next test waits longer than the last.
@@ -405,7 +405,7 @@ test('Try now tests an API provider at once, but not before it allows', async ()
   expect(s.published).toEqual(['one']);
 
   s.answers.api = answer(429, undefined, { 'retry-after': '3600' });
-  s.ask('summary', 'two');
+  s.ask('properties', 'two');
   await s.turn();
   const floor = s.connection(id).nextCheckAtMs;
   expect(floor).toBeGreaterThan(Date.now() + 3_000_000);
@@ -420,7 +420,7 @@ test('a stop follows its latest failed test, and so does Try now', async () => {
   const { s, id } = await one('api');
   const { api } = s.answers;
   s.answers.api = answer(503);
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   await s.act(id, 'recheck');
   await s.turn();
@@ -448,7 +448,7 @@ test('a check held by a rejected request recovers after its stop changes', async
   const { s, id } = await one('api');
   const { api } = s.answers;
   s.answers.api = answer(408);
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   expect(s.connection(id).reason).toBe('provider-rejected');
   s.answers.api = answer(503);
@@ -464,7 +464,7 @@ test('Try now never tests a provider that limits requests, however short its del
   const { s, id } = await one('api');
   const { api } = s.answers;
   s.answers.api = answer(429, undefined, { 'retry-after': '5' });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   const { nextCheckAtMs } = s.connection(id);
   s.answers.api = api;
@@ -482,7 +482,7 @@ test('Try now never tests a provider that limits requests, however short its del
 test('Try now sends nothing while AI is off', async () => {
   const { s, id } = await one('api');
   s.answers.api = answer(503);
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   const sent = s.sent.length;
   await s.configure({ enabled: false });
@@ -497,7 +497,7 @@ test('Try now during an outage keeps what was verified before', async () => {
   s.answers.models = () => new Response('{}', { status: 503 });
   expect((await s.act(id, 'recheck')).status).toBe(200);
   expect(s.connection(id).health).toBeNull();
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   expect(s.published).toEqual(['one']);
 });
@@ -518,7 +518,7 @@ test('Try now does not end a review', async () => {
     reason: 'review-required',
     review: { call: 'held', ready: true },
   });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn(60_000);
   expect(s.sent).toEqual([]);
 });

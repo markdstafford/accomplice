@@ -267,10 +267,10 @@ test('turning AI off after a call is inspected stops it before it is sent', asyn
         attemptId: 'fixture-attempt',
         lastTriggerSeq: 1,
       },
-      task: 'conversation-summary',
-      recipe: 'summary',
+      task: 'conversation-properties',
+      recipe: 'properties',
       revisionId: db.read(
-        (read) => resolveCheck(read, 'summary').selected!.revision.id,
+        (read) => resolveCheck(read, 'properties').selected!.revision.id,
       ),
       inference: { kind: 'language', prompt: 'Synthetic', jsonSchema: {} },
     };
@@ -304,7 +304,7 @@ test('turning AI off after a call is inspected stops it before it is sent', asyn
     );
     expect(result).toEqual({
       status: 'blocked',
-      reason: 'needs-setup:check:summary',
+      reason: 'needs-setup:check:properties',
     });
     expect(db.read((read) => read.all(sql`SELECT id FROM ai_usage`))).toEqual(
       [],

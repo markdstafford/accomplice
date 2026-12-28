@@ -358,6 +358,7 @@ type ReferenceTarget = Pick<
 type MessageGroupingChange = {
   identityAnchor?: RecordIdentity;
   replyContentChanged?: boolean;
+  liveCreateSequence?: number;
   messageInputChanged?: boolean;
   authorKindChanged?: RecordIdentity;
   groupingPlaceChanged?: boolean;
@@ -878,6 +879,7 @@ export class CommonRecords {
     authoritative = true,
     // Internal write outcome for exact originals; never part of MessageRecord.
     onOriginalAdmitted?: (id: string) => void,
+    liveSequence?: number,
   ) {
     return this.#atomic(tx, () => {
       const { body, ...legacy } = input;
@@ -1180,6 +1182,12 @@ export class CommonRecords {
           getPlaceAccess(tx.db, msg.place, viewer)?.visible === true,
           inferred,
           {
+            ...(!prior &&
+              !deleted &&
+              msg.sourceVersion.kind === 'original' &&
+              liveSequence !== undefined && {
+                liveCreateSequence: liveSequence,
+              }),
             replyContentChanged:
               !prior ||
               (msg.sourceVersion.kind === 'edited' && prior.text !== row.text),

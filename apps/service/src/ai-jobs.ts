@@ -101,6 +101,7 @@ type Observed = {
 export type BeginCall = { request: DispatchIdentity; observed: Observed };
 type Unusable =
   | { status: 'recheck' }
+  | { status: 'order-changed' }
   | { status: 'credential-unavailable'; credential?: CredentialVersion }
   | { status: 'restricted' }
   | { status: 'blocked'; reason: string }
@@ -550,6 +551,12 @@ export class AiDispatchWriter {
       // The last question: everything below spends the place it finds.
       if (!daily.hasRoom(tx.db, now))
         return { status: 'blocked', reason: dailyLimitWait };
+      if (
+        !request.probe &&
+        !request.maintenance &&
+        !this.jobs.modelTurn(tx.db, request.job, 'ai:' + connection.id)
+      )
+        return { status: 'order-changed' };
       if (probe) endpoints.beginProbe(tx, probe, now, request);
       const admission = this.runtime.reserve(tx, state.request, target);
       const { basis } = state.request;
@@ -565,6 +572,7 @@ export class AiDispatchWriter {
       startCall(tx.db, usageOf(request, target), now);
       this.database.afterCommit(tx, () => {
         state.admission = admission;
+        this.jobs.modelSent(request.job);
       });
       return { status: 'dispatch' };
     });
@@ -729,7 +737,7 @@ export class AiJobs {
     request: DispatchIdentity,
     outcome: string,
     failure?: FailureDiagnostics,
-    invalid?: InvalidOutputReason,
+    invalid?: InvalidOutputReason | 'invalid-citations',
   ) {
     if (!this.log) return;
     this.database.afterCommit(tx, () =>
@@ -749,13 +757,7 @@ export class AiJobs {
   }
 
   #destination(connectionId: string) {
-    const destination = 'ai:' + connectionId;
-    this.jobs.ensureDestination(destination, {
-      burst: 2,
-      ratePerSecond: 2,
-      maxInFlight: 2,
-    });
-    return destination;
+    return aiDestination(this.jobs, connectionId);
   }
 
   generateStructured<T>(
@@ -783,8 +785,10 @@ export class AiJobs {
         if (body === null) return;
         try {
           const result = schema.safeParse(JSON.parse(body));
-          if (result.success && validate(result.data))
-            return { value: result.data };
+          if (result.success)
+            return validate(result.data)
+              ? { value: result.data }
+              : { citations: false as const };
         } catch {
           /* Invalid JSON never leaves this boundary. */
         }
@@ -798,7 +802,9 @@ export class AiJobs {
     ctx: JobContext,
     recipe: Recipe,
     inference: Inference,
-    parse: (body: string | null) => { value: T } | undefined,
+    parse: (
+      body: string | null,
+    ) => { value: T } | { citations: false } | undefined,
     guards: AiGuards,
     payload: unknown,
     repairs: number,
@@ -919,6 +925,7 @@ export class AiJobs {
           async (signal) => {
             let parsed: { value: T } | undefined;
             let invalidReason: InvalidOutputReason | undefined;
+            let invalidCitations = false;
             let settledReason: string | undefined;
             const request: CallRequest = {
               ...identity,
@@ -940,7 +947,11 @@ export class AiJobs {
                 if (result.status === 'response') {
                   invalidReason =
                     result.diagnostics?.invalidOutputReason ?? undefined;
-                  if (!invalidReason) parsed = parse(result.body);
+                  if (!invalidReason) {
+                    const answer = parse(result.body);
+                    if (answer && 'value' in answer) parsed = answer;
+                    else invalidCitations = answer?.citations === false;
+                  }
                   if (!parsed && !invalidReason)
                     invalidReason =
                       result.body !== null && !result.body.trim()
@@ -976,7 +987,7 @@ export class AiJobs {
                             ? 'success'
                             : 'invalid-output',
                     settled.failure,
-                    invalidReason,
+                    invalidCitations ? 'invalid-citations' : invalidReason,
                   );
                 });
               },
@@ -1005,6 +1016,8 @@ export class AiJobs {
           if (!(error instanceof DestinationWaitElapsed)) throw error;
           return { status: 'capacity-deferred', until: error.until } as const;
         });
+      if (response.status === 'order-changed')
+        return defer(this.dispatch.workNow() + 250);
       if (response.status === 'capacity-deferred')
         return { kind: 'deferred', until: response.until } as const;
       if (response.status === 'recheck') {
@@ -1084,4 +1097,14 @@ export class AiJobs {
       return false;
     }
   }
+}
+
+export function aiDestination(jobs: Jobs, connectionId: string) {
+  const destination = 'ai:' + connectionId;
+  jobs.ensureDestination(destination, {
+    burst: 2,
+    ratePerSecond: 2,
+    maxInFlight: 2,
+  });
+  return destination;
 }

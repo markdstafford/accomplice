@@ -1022,6 +1022,7 @@ export class SlackIntake {
     state: LiveState,
     event: OrdinaryEvent,
     now: number,
+    live = true,
   ) {
     const sourceId = record.id;
     if (event.kind === 'refresh-thread') {
@@ -1075,7 +1076,17 @@ export class SlackIntake {
           if (msg.sourceVersion.kind === 'deleted')
             msg.sourceVersion.revision = event.revision;
           delete msg.reactions;
-          this.records.message(tx, msg, now, viewer, false);
+          this.records.message(
+            tx,
+            msg,
+            now,
+            viewer,
+            false,
+            undefined,
+            live && event.message.subtype !== 'message_changed'
+              ? sequence
+              : undefined,
+          );
         }
         break;
       }
@@ -1482,7 +1493,14 @@ export class SlackIntake {
                     sequence: reserveObservation(tx, sourceId),
                   });
               }
-              this.#apply(tx, record, working, event, now);
+              this.#apply(
+                tx,
+                record,
+                working,
+                event,
+                now,
+                row.gapRunId === null,
+              );
             }
           }
           working = getLive(tx.db, sourceId)!;

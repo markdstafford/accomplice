@@ -52,32 +52,65 @@ const side = z
       .optional(),
     span: z.tuple([instant, instant]).optional(),
     started_at: instant.optional(),
+    started: instant.optional(),
     last_activity_at: instant.optional(),
+    last: instant.optional(),
     participants: z.array(participant),
     count: z.int().nonnegative().optional(),
     message_count: z.int().nonnegative().optional(),
     n: z.int().nonnegative().optional(),
-    excerpt: text.optional(),
+    excerpt: z
+      .union([
+        text,
+        z
+          .array(
+            z.union([
+              text,
+              z.object({
+                iso: z.iso.datetime({ offset: true }).transform(Date.parse),
+                text,
+                who: z.string(),
+              }),
+            ]),
+          )
+          .min(1),
+      ])
+      .optional(),
     preview: text.optional(),
     text: text.optional(),
   })
   .transform((v, ctx) => {
     const place = v.places ?? (v.place === undefined ? undefined : [v.place]);
-    const start = v.span?.[0] ?? v.started_at,
-      end = v.span?.[1] ?? v.last_activity_at;
+    const start = v.span?.[0] ?? v.started_at ?? v.started,
+      end = v.span?.[1] ?? v.last_activity_at ?? v.last;
     const excerpt = v.excerpt ?? v.preview ?? v.text;
     const count = v.count ?? v.message_count ?? v.n;
+    const missing = !place?.length
+      ? 'place'
+      : start === undefined
+        ? 'started'
+        : end === undefined || start > end
+          ? 'last'
+          : excerpt === undefined
+            ? 'excerpt'
+            : count === undefined
+              ? 'message_count'
+              : undefined;
+    if (missing)
+      ctx.addIssue({
+        code: 'custom',
+        path: [missing],
+        message: 'Invalid side metadata',
+      });
     if (
       !place ||
       start === undefined ||
       end === undefined ||
-      start > end ||
       excerpt === undefined ||
-      count === undefined
-    ) {
-      ctx.addIssue({ code: 'custom', message: 'Invalid side metadata' });
+      count === undefined ||
+      missing
+    )
       return z.NEVER;
-    }
     return {
       places: place.map((p) => (typeof p === 'string' ? p : p.name)),
       title: v.title,
@@ -150,8 +183,9 @@ export class EvalInputError extends Error {
       | 'case.model_relation'
       | 'case.label'
       | 'case.guards',
+    detail?: string,
   ) {
-    super('Invalid or missing ' + field);
+    super('Invalid or missing ' + field + (detail ? ' (' + detail + ')' : ''));
   }
 }
 const fields = new Set([
@@ -172,10 +206,18 @@ const archive = z.union([
 export function normalizeGroupingArchive(value: unknown, labels: unknown = {}) {
   const parsed = archive.safeParse(value);
   if (!parsed.success || !parsed.data.length) throw new EvalInputError('cases');
-  const owner = z.record(z.string(), label).safeParse(labels);
+  const owner = z
+    .record(z.string(), z.unknown())
+    .transform((entries) =>
+      Object.fromEntries(
+        Object.entries(entries).filter(([key]) => !key.startsWith('_')),
+      ),
+    )
+    .pipe(z.record(z.string(), label))
+    .safeParse(labels);
   if (!owner.success) throw new EvalInputError('grouping_labels.json');
   const ids = new Set<string>();
-  return parsed.data.map((item) => {
+  const cases = parsed.data.map((item, index) => {
     const result = fixture.safeParse(item);
     if (!result.success) {
       const field = result.error.issues[0]?.path[0];
@@ -185,6 +227,15 @@ export function normalizeGroupingArchive(value: unknown, labels: unknown = {}) {
               typeof EvalInputError
             >[0])
           : 'cases',
+        'case ' +
+          (typeof item === 'object' &&
+          item &&
+          'id' in item &&
+          typeof item.id === 'string'
+            ? item.id
+            : String(index + 1)) +
+          ', ' +
+          result.error.issues[0]?.path.join('.'),
       );
     }
     const input = result.data;
@@ -198,7 +249,14 @@ export function normalizeGroupingArchive(value: unknown, labels: unknown = {}) {
       participants,
       start,
       end,
-      messages: [{ id, text: title + '\n' + excerpt }],
+      messages: Array.isArray(excerpt)
+        ? excerpt.map((entry, i) => ({
+            id: id.replace(/1$/u, String(i + 1)),
+            ...(typeof entry === 'string'
+              ? { text: i === 0 ? title + '\n' + entry : entry }
+              : { text: entry.text, participant: entry.who, time: entry.iso }),
+          }))
+        : [{ id, text: title + '\n' + excerpt }],
     });
     const left = promptSide(input.a, 'left-1');
     const right = promptSide(input.b, 'right-1');
@@ -293,6 +351,7 @@ export function normalizeGroupingArchive(value: unknown, labels: unknown = {}) {
           (p) => p.kind === 'unknown',
         ));
     return {
+      id: input.id,
       input: {
         left,
         right,
@@ -324,6 +383,9 @@ export function normalizeGroupingArchive(value: unknown, labels: unknown = {}) {
       archived: archived ? canonical(archived) : undefined,
     };
   });
+  if (Object.keys(owner.data).some((id) => !ids.has(id)))
+    throw new EvalInputError('grouping_labels.json');
+  return cases;
 }
 type Cases = ReturnType<typeof normalizeGroupingArchive>;
 type Prediction =

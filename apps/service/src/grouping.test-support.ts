@@ -15,7 +15,7 @@ export type OutcomeTurn = {
 };
 
 export type GeneratedTurn = {
-  task: 'conversation-summary' | 'conversation-properties';
+  task: 'conversation-properties';
   places: { id: string; kind: string }[];
   participants: { id: string; kind: string }[];
   messages: (
@@ -146,26 +146,24 @@ export function groupingTransport(
               reason: 'No confirmation',
             },
       );
-    const task =
-      /^Conversation task (conversation-summary|conversation-properties),/.exec(
-        prompt,
-      )?.[1];
+    const task = /^Conversation task (conversation-properties),/.exec(
+      prompt,
+    )?.[1];
     if (task && generated)
       return reply(
         await generated({ ...JSON.parse(prompt.split('\n').at(-1)!), task }),
       );
-    if (prompt.startsWith('Conversation task conversation-summary'))
-      return reply({ summary: 'Fixture' });
     if (prompt.startsWith('Conversation task conversation-properties'))
       return reply({
         title: 'Fixture',
+        summary: 'Fixture',
         state: 'Open',
         outcome: null,
         mover: [],
         progress: null,
       });
     let turn: ModelTurn;
-    if (prompt.startsWith('grouping-pair:v2')) {
+    if (prompt.startsWith('grouping-pair:v3')) {
       const messages = (lines: string) =>
         lines
           .split('\n')
@@ -173,7 +171,7 @@ export function groupingTransport(
           .map((line) => JSON.parse(line) as ShownMessage);
       const [left, right] = prompt.split('\nSIDE A\n')[1]!.split('\nSIDE B\n');
       turn = { kind: 'pair', left: messages(left!), right: messages(right!) };
-    } else if (prompt.startsWith('grouping-split:v2')) {
+    } else if (prompt.startsWith('grouping-split:v3')) {
       turn = {
         kind: 'split',
         messages: JSON.parse(

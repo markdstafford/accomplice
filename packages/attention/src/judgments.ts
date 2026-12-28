@@ -88,6 +88,7 @@ import {
   captureAskBases,
   digest,
   fingerprint,
+  matchesFingerprint,
   modelMatches,
   prompt,
   recipeInput,
@@ -189,11 +190,12 @@ const sameInput = (
   signals: ItemSignals,
 ) =>
   !result.stale &&
-  result.fingerprint ===
-    ruleFingerprint(
-      result.routeGeneration + ':' + result.routeIdentity,
-      signals,
-    );
+  matchesFingerprint(
+    defaultPolicy,
+    result.routeGeneration + ':' + result.routeIdentity,
+    signals,
+    result.fingerprint,
+  );
 const awaitingSetup = 'waiting for AI setup';
 
 const askStamp = (value: ConversationAsks) => ({

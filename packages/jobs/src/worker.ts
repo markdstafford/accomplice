@@ -8,7 +8,13 @@ import {
   Destinations,
   DestinationWaitElapsed,
   type DestinationLimits,
+  type DestinationReservation,
 } from './destinations.js';
+import {
+  compareModelRank,
+  type ModelRank,
+  type ReadyModelWork,
+} from './ready-model-work.js';
 import { due, Queue, type Claim, type Row } from './queue.js';
 import { priorityClasses, workerTuning, type Tuning } from './tuning.js';
 import {
@@ -26,6 +32,10 @@ import {
 type Lane = 'shared' | 'live';
 interface Active {
   claim: Claim;
+  reservation?: { name: string; permit: DestinationReservation };
+  ranked?: true;
+  destination?: string;
+  handedOff?: true;
   admission: Lane;
   slot: Lane | undefined;
   abort: AbortController;
@@ -80,6 +90,7 @@ export class Jobs {
   #reserveBackground?: (
     candidate: Readonly<{ type: string; key: string }>,
   ) => 'replay' | 'work' | undefined;
+  #modelWork?: ReadyModelWork;
   #backgroundTurns = 0;
   #reservedBatch = 0;
   #reservedRemaining = 0;
@@ -131,6 +142,95 @@ export class Jobs {
   ensureDestination(name: string, limits: DestinationLimits): void {
     this.#destinations.ensure(name, limits);
   }
+  orderModelWork(policy: ReadyModelWork): void {
+    if (this.#state !== 'new' || this.#modelWork)
+      throw new Error('Model ordering registration is closed');
+    this.#modelWork = policy;
+    if (policy.retire)
+      this.#queue.modelRetired = (tx, row) => policy.retire!(tx, row);
+  }
+
+  readonly #wakeForModelWork = () => this.#arm(this.#clock.now());
+
+  /** A committed readiness change can affect a pending row without unblocking it. */
+  wakeModelWork(tx: DatabaseTransaction): void {
+    if (this.#modelWork)
+      this.#queue.database.afterCommit(tx, this.#wakeForModelWork);
+  }
+
+  #destinationReadiness() {
+    const ready = new Map<string, boolean>();
+    return (destination: string) => {
+      let available = ready.get(destination);
+      if (available === undefined) {
+        available =
+          this.#destinations.readyAt(destination) <= this.#clock.now();
+        ready.set(destination, available);
+      }
+      return available;
+    };
+  }
+
+  #unsent() {
+    return [...this.#active.values()].filter(
+      ({ completed, handedOff, abort }) =>
+        !completed && !handedOff && !abort.signal.aborted,
+    );
+  }
+
+  /** Read current contenders just before a provider send, without advancing clocks. */
+  modelTurn(
+    db: ReadDatabase,
+    job: JobContext['job'],
+    destination: string,
+  ): boolean {
+    const active = this.#active.get(job.key);
+    if (!active || !this.#modelWork) return true;
+    if (!active.ranked) return !this.#modelWork.optedIn?.(active.claim);
+    const now = this.#clock.now();
+    const destinationReady = this.#destinationReadiness();
+    const rows = this.#modelWork.sendDebounceTypes
+      ? this.#queue.sendCandidates(db, now, this.#modelWork.sendDebounceTypes)
+      : this.#queue.candidates(db);
+    const unsent = this.#unsent().filter((other) => other !== active);
+    const preparing = unsent
+      .filter((other) => other.destination === destination)
+      .map(({ claim }) => claim);
+    const { ranks } = this.#modelWork.snapshot(
+      db,
+      [...rows, ...unsent.map(({ claim }) => claim), active.claim],
+      now,
+      destinationReady,
+      { id: job.id },
+    );
+    const own = ranks.get(job.id);
+    if (!own || own.destination !== destination) return false;
+    return ![
+      ...rows.filter((row) => !this.#active.has(row.key)),
+      ...preparing,
+    ].some((row) => {
+      if (due(row) > now) return false;
+      const other = ranks.get(row.id);
+      // The current reservation can yield to a same-destination contender.
+      // It can't make room on a different, busy connection.
+      return (
+        !!other &&
+        (other.destination === destination ||
+          (other.address === own.address &&
+            (!other.destination || destinationReady(other.destination)))) &&
+        (compareModelRank(other, own) ||
+          due(row) - due(active.claim) ||
+          row.id - job.id) < 0
+      );
+    });
+  }
+
+  modelSent(job: JobContext['job']): void {
+    const active = this.#active.get(job.key);
+    if (active?.claim.currentAttemptId === job.attemptId)
+      active.handedOff = true;
+  }
+
   ownsAttempt(tx: DatabaseTransaction, identity: JobContext['job']): boolean {
     return this.isCurrentAttempt(tx.db, identity);
   }
@@ -357,7 +457,10 @@ export class Jobs {
     if (this.#state === 'failed') return;
     this.#state = 'failed';
     this.#cancelWake?.();
-    for (const active of this.#active.values()) active.abort.abort(canceled);
+    for (const active of this.#active.values()) {
+      active.reservation?.permit.release();
+      active.abort.abort(canceled);
+    }
     this.#log({ event: 'worker', outcome: 'failed' });
     const error = new Error('Job worker failed');
     this.#rejectStop?.(error);
@@ -373,6 +476,7 @@ export class Jobs {
     if (recover && !active.completed)
       this.#queue.expire(active.claim, now, true);
     active.abortBy = now + this.tuning.abortGraceMs;
+    active.reservation?.permit.release();
     active.abort.abort(canceled);
     // An already-runnable continuation need not reacquire a slot just to unwind.
     active.runnableAt = undefined;
@@ -418,6 +522,10 @@ export class Jobs {
       next = Math.min(next, active.renewAt, active.claim.leaseExpiresAt);
     }
     if (this.#state === 'stopping' && !this.#active.size) {
+      const policy = this.#queue.database.read((db) =>
+        this.#modelWork?.snapshot(db, [], now),
+      );
+      policy?.checkpoint?.();
       this.#state = 'stopped';
       this.#cancelWake?.();
       this.#log({ event: 'worker', outcome: 'stopped' });
@@ -429,11 +537,32 @@ export class Jobs {
       this.#state === 'running' && !this.#holding
         ? this.#queue.candidates()
         : [];
+    const policy =
+      this.#state === 'running' && !this.#holding && this.#modelWork
+        ? this.#queue.database.read((db) =>
+            this.#modelWork!.snapshot(
+              db,
+              [...rows, ...this.#unsent().map(({ claim }) => claim)],
+              now,
+              this.#destinationReadiness(),
+            ),
+          )
+        : undefined;
+    policy?.checkpoint?.();
+    next = Math.min(next, policy?.checkpointAt ?? Infinity);
     // Each pump is bounded by currently free slots; jobs started here yield before finalization.
     for (const lane of ['shared', 'live'] as const) {
       while (this.#freeSlots(lane) > 0) {
         now = this.#clock.now();
-        const candidates: Candidate[] = [];
+        let candidates: Candidate[] = [];
+        const bookkeeping: Candidate[] = [];
+        const capacity = new Map<string, number>();
+        let shared = 0,
+          live = 0;
+        for (const active of this.#active.values()) {
+          if (active.admission === 'shared') shared++;
+          else live++;
+        }
         for (const active of this.#active.values()) {
           if (
             active.runnableAt !== undefined &&
@@ -451,12 +580,36 @@ export class Jobs {
             (lane === 'live' && row.priorityClass !== 'live')
           )
             continue;
-          const admission = this.#admission(row);
+          const admission =
+            shared < this.tuning.sharedAdmission
+              ? 'shared'
+              : row.priorityClass === 'live' && live < this.tuning.liveAdmission
+                ? 'live'
+                : undefined;
           if (!admission) continue;
           const at = due(row);
-          if (at <= now) candidates.push({ row, at, admission });
-          else next = Math.min(next, at);
+          const rank = policy?.ranks.get(row.id);
+          if (rank === null) continue;
+          let destinationAt = 0;
+          if (rank?.destination) {
+            const cached = capacity.get(rank.destination);
+            destinationAt =
+              cached ?? this.#destinations.readyAt(rank.destination);
+            if (cached === undefined)
+              capacity.set(rank.destination, destinationAt);
+          }
+          const readyAt = Math.max(at, destinationAt);
+          if (readyAt <= now) {
+            // Disabled/held/unconfigured work may record why it cannot run,
+            // but it is not a ready model bid and must not borrow ordinary age.
+            const pick =
+              !rank && this.#modelWork?.optedIn?.(row)
+                ? bookkeeping
+                : candidates;
+            pick.push({ row, at, admission });
+          } else next = Math.min(next, readyAt);
         }
+        if (!candidates.length) candidates = bookkeeping;
         const score = ({ row, at }: Candidate) =>
           priorityClasses.indexOf(row.priorityClass) * this.tuning.bandWidth +
           row.basePriority +
@@ -467,6 +620,7 @@ export class Jobs {
         let first = candidates[0];
         if (!first) break;
         let yieldToReplay = false;
+        let reservedPick = false;
         if (
           first.row.priorityClass === 'background' &&
           this.#reserveBackground &&
@@ -477,6 +631,7 @@ export class Jobs {
           );
           if (this.#reservedRemaining && work) {
             first = work;
+            reservedPick = true;
             this.#reservedRemaining--;
           } else {
             this.#reservedRemaining = 0;
@@ -487,11 +642,32 @@ export class Jobs {
               );
               if (replay || work) {
                 first = (replay ?? work)!;
+                reservedPick = true;
                 this.#backgroundTurns = 0;
                 this.#reservedRemaining =
                   this.#reservedBatch - (replay ? 0 : 1);
                 yieldToReplay = !!replay;
               }
+            }
+          }
+        }
+        // Legacy head wins the place; only then choose the model work for it.
+        const ranked = (candidate: Candidate) =>
+          candidate.active
+            ? undefined
+            : (policy?.ranks.get(candidate.row.id) ?? undefined);
+        if (!reservedPick && ranked(first)) {
+          let best: ModelRank = ranked(first)!;
+          for (const candidate of candidates) {
+            const rank = ranked(candidate);
+            if (
+              rank &&
+              (compareModelRank(rank, best) ||
+                candidate.at - first.at ||
+                candidate.row.id - first.row.id) < 0
+            ) {
+              first = candidate;
+              best = rank;
             }
           }
         }
@@ -501,11 +677,19 @@ export class Jobs {
           first.active.cycle!.resume();
           first.active.cycle = undefined;
         } else {
+          const name = ranked(first)?.destination;
+          const permit =
+            name &&
+            this.#destinations.reserve(name, () =>
+              this.#arm(this.#clock.now()),
+            );
+          if (name && !permit) break;
           const active = this.#launch(
             first.row.id,
             now,
             lane,
             first.admission!,
+            permit && name ? { name, permit } : undefined,
           );
           next = Math.min(
             next,
@@ -529,25 +713,27 @@ export class Jobs {
     );
   }
 
-  #admission(row: Row): Lane | undefined {
-    const active = [...this.#active.values()];
-    if (
-      active.filter((job) => job.admission === 'shared').length <
-      this.tuning.sharedAdmission
-    )
-      return 'shared';
-    if (
-      row.priorityClass === 'live' &&
-      active.filter((job) => job.admission === 'live').length <
-        this.tuning.liveAdmission
-    )
-      return 'live';
-  }
-
-  #launch(id: number, now: number, slot: Lane, admission: Lane): Active {
-    const claim = this.#queue.claim(id, now);
+  #launch(
+    id: number,
+    now: number,
+    slot: Lane,
+    admission: Lane,
+    reservation?: Active['reservation'],
+  ): Active {
+    let claim: Claim;
+    try {
+      claim = this.#queue.claim(id, now);
+    } catch (error) {
+      reservation?.permit.release();
+      throw error;
+    }
     const active: Active = {
       claim,
+      ...(reservation && {
+        reservation,
+        destination: reservation.name,
+        ranked: true as const,
+      }),
       admission,
       slot,
       abort: new AbortController(),
@@ -594,6 +780,28 @@ export class Jobs {
       : undefined;
     if (grantBy !== undefined && grantBy <= now)
       throw new DestinationWaitElapsed(now + 1000);
+    if (!active.ranked && this.#modelWork?.optedIn?.(active.claim))
+      throw new DestinationWaitElapsed(now + 1000);
+    let permit: DestinationReservation | undefined;
+    if (active.ranked) {
+      const saved = active.reservation;
+      delete active.reservation;
+      if (saved?.name === destination) permit = saved.permit;
+      else if (saved) {
+        saved.permit.release();
+        throw new DestinationWaitElapsed(now + 1);
+      } else
+        permit = this.#destinations.reserve(destination, () =>
+          this.#arm(this.#clock.now()),
+        );
+      if (!permit)
+        throw new DestinationWaitElapsed(
+          Math.max(
+            now + 1,
+            Math.min(now + 1000, this.#destinations.readyAt(destination)),
+          ),
+        );
+    }
     if (!active.cycle) {
       let resume!: () => void;
       const promise = new Promise<void>((resolve) => {
@@ -626,16 +834,15 @@ export class Jobs {
       ? undefined
       : this.#clock.timer(this.tuning.destinationMs, expire);
     try {
-      return await this.#destinations.call(
-        destination,
-        signal,
-        (activeSignal) => {
-          if (timing) cancel = this.#clock.timer(timing.guardMs, expire);
-          return fn(activeSignal);
-        },
-        grantBy,
-      );
+      const call = (activeSignal: AbortSignal) => {
+        if (timing) cancel = this.#clock.timer(timing.guardMs, expire);
+        return fn(activeSignal);
+      };
+      return await (permit
+        ? permit.call(signal, call)
+        : this.#destinations.call(destination, signal, call, grantBy));
     } finally {
+      permit?.release();
       cancel?.();
       active.calls--;
       if (!active.calls) {
@@ -737,6 +944,8 @@ export class Jobs {
     }
     // An unwinding handler may have detached I/O. Cancellation resumes handler code
     // but does not release its local key gate until those calls actually settle.
+    active.reservation?.permit.release();
+    delete active.reservation;
     const cycle = active.cycle;
     if (cycle) {
       await cycle.settled;

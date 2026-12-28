@@ -1853,3 +1853,116 @@ test('terminal wake retention preserves a wake racing an older claim and prunes 
   await h.clock.to();
   await stopped;
 });
+
+test('the best ready model age competes with ordinary work but the live model check takes its place', async () => {
+  const { jobs, clock, queue, events, define } = harness({
+    tuning: { sharedSlots: 1, agingStepMs: 10 },
+  });
+  const finish: JobType<Payload>['handler'] = (ctx) => {
+    ctx.commitIfCurrent(noDomainGuards, () => {});
+  };
+  define(finish, {
+    type: 'fixture',
+    priorityClass: 'background',
+    debounceMs: 0,
+    maxWaitMs: 0,
+  });
+  define(finish, {
+    type: 'other',
+    priorityClass: 'normal',
+    debounceMs: 0,
+    maxWaitMs: 0,
+  });
+  define(finish, {
+    type: 'normal',
+    priorityClass: 'live',
+    debounceMs: 0,
+    maxWaitMs: 0,
+  });
+  jobs.orderModelWork({
+    snapshot: (_db, rows) => ({
+      ranks: new Map(
+        rows
+          .filter(({ type }) => type === 'fixture')
+          .map(({ id, key }) => [
+            id,
+            {
+              address: key,
+              live: Number(key.endsWith('new')),
+              latest: null,
+              step: 1,
+            },
+          ]),
+      ),
+    }),
+  });
+  queue(1, 'fixture', 'aged');
+  await clock.to(1250);
+  queue(1, 'fixture', 'new');
+  queue(1, 'other', 'ordinary-1');
+  queue(1, 'other', 'ordinary-2');
+  queue(1, 'normal', 'urgent');
+  jobs.start();
+  await clock.to();
+  // Legacy scores at this instant: urgent 30, aged AI 25, ordinary
+  // 10, new AI 0. Replacing the model head must not weaken that bid.
+  expect(events.filter((e) => e.event === 'claim').map((e) => e.key)).toEqual([
+    'normal:urgent',
+    'fixture:new',
+    'fixture:aged',
+    'other:ordinary-1',
+    'other:ordinary-2',
+  ]);
+  const stopped = jobs.stop();
+  await clock.to();
+  await stopped;
+});
+
+test('a saturated model destination leaves only its in-flight check admitted', async () => {
+  const { jobs, clock, queue, rows, define } = harness({
+    tuning: { sharedSlots: 1, sharedAdmission: 2 },
+  });
+  const limits = { burst: 1, ratePerSecond: 1, maxInFlight: 1 };
+  jobs.defineDestination('stalled', limits);
+  jobs.defineDestination('healthy', limits);
+  const hold = gate();
+  const sends: string[] = [];
+  define(
+    async (ctx, input) => {
+      const name = input.version ? 'healthy' : 'stalled';
+      await ctx.call(name, () => {
+        sends.push(name);
+        return name === 'stalled' ? hold.promise : undefined;
+      });
+      ctx.commitIfCurrent(noDomainGuards, () => {});
+    },
+    { debounceMs: 0, maxWaitMs: 0 },
+  );
+  jobs.orderModelWork({
+    snapshot: (_db, rows) => ({
+      ranks: new Map(
+        rows.map(({ id, key }) => [
+          id,
+          {
+            address: key,
+            live: 0,
+            latest: key.endsWith('healthy') ? 1 : 2,
+            step: 1,
+            destination: key.endsWith('healthy') ? 'healthy' : 'stalled',
+          },
+        ]),
+      ),
+    }),
+  });
+  for (let i = 0; i < 10; i++) queue(0, 'fixture', 'stalled-' + i);
+  queue(1, 'fixture', 'healthy');
+  jobs.start();
+  await clock.to();
+  expect(sends).toEqual(['stalled', 'healthy']);
+  expect(rows().filter((row) => row.state === 'pending')).toHaveLength(9);
+  expect(rows().filter((row) => row.attempts > 0)).toHaveLength(2);
+  hold.release();
+  const stopped = jobs.stop();
+  await clock.to();
+  await stopped;
+});

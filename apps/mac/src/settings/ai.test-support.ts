@@ -55,7 +55,7 @@ const incompleteChecks: RouteOutput<'listAiIncompleteChecks'> = {
     {
       id: 'check-1',
       conversation: conversation(1, 'Plan the garden party'),
-      check: 'summary',
+      check: 'details',
       reason: 'input-too-long',
       condition: 'stopped',
       retryAtMs: null,
@@ -93,7 +93,7 @@ const heldChecks: RouteOutput<'listAiIncompleteChecks'> = {
     {
       id: 'check-1',
       conversation: conversation(1, 'Plan the garden party'),
-      check: 'summary',
+      check: 'details',
       reason: 'daily-limit',
       condition: 'daily-limit',
       retryAtMs: null,
@@ -174,10 +174,11 @@ export function createAiFixture(
     resetAtMs: startOfTomorrow(),
     localDate: new Intl.DateTimeFormat('en-CA').format(),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    checksPerConversation: 7,
+    checksPerConversation: 6,
   };
   const waiting = {
     conversations: undefined as number | undefined,
+    grouping: undefined as boolean | undefined,
     checks: new Map<string, number>(),
   };
   const embedding: { status: AiEmbeddingsProgress } = {
@@ -372,7 +373,7 @@ export function createAiFixture(
     else {
       chooseArea(['grouping'], choose('Grouping', openai, 'luna'));
       chooseArea(
-        ['details', 'summary', 'outcome'],
+        ['details', 'outcome'],
         choose('Summaries', anthropic, claude[1]!),
       );
       chooseArea(['topics'], choose('Topics', openrouter, 'kimi-k3.1'));
@@ -429,10 +430,7 @@ export function createAiFixture(
     const second = subscription(accounts.second);
     settings.main = choose('Main', first, claude[0]!);
     settings.enabled = true;
-    chooseArea(
-      ['details', 'summary', 'outcome'],
-      choose('Summaries', second, claude[1]!),
-    );
+    chooseArea(['details', 'outcome'], choose('Summaries', second, claude[1]!));
     second.reason = 'sign-in-required';
     waiting.checks.set(second.id, 52);
     waiting.conversations = 1250;
@@ -658,6 +656,9 @@ export function createAiFixture(
             ...(query.get('detail') === 'settings' &&
               waiting.conversations !== undefined && {
                 waitingConversations: waiting.conversations,
+                ...(waiting.grouping !== undefined && {
+                  waitingForGrouping: waiting.grouping,
+                }),
               }),
           };
         case 'endpoints':

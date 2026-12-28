@@ -295,7 +295,7 @@ test('imports both bodies and evidence through the common writer', async () => {
     `SELECT type, count(*) AS count FROM jobs WHERE type IN (
       'lifecycle.evidence', 'attention.asks.generate', 'attention.unstructured',
       'attention.unstructured.background', 'conversations.conversation-properties',
-      'conversations.conversation-summary', 'embed'
+      'embed'
     ) OR blocked_reason LIKE 'needs-setup:route:%'
       OR blocked_reason = 'embedding-storage-starting'
     GROUP BY type ORDER BY type`,

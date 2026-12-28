@@ -84,7 +84,10 @@ const releasableCarrier = sql`EXISTS (
 )`;
 
 const limits: RetryReason[] = ['rate-limited', 'quota'];
-/** Met a limit, and has a place on the retry schedule. Others go first. */
+/**
+ * Met a limit and has moved along the retry schedule, for that or for earlier
+ * sends without an answer. Others go first.
+ */
 const heldBack = (row: Row) =>
   row.phase > 0 && row.reason !== null && limits.includes(row.reason);
 const isHeldBack = and(
@@ -94,6 +97,10 @@ const isHeldBack = and(
 /** Its wait comes from the schedule. An answer takes far less than this. */
 const scheduled = (row: Row) =>
   heldBack(row) && row.dueAt !== null && row.dueAt - row.sentAt >= hour;
+const isScheduled = and(
+  isHeldBack,
+  sql`${aiCheckRetry.dueAt} - ${aiCheckRetry.sentAt} >= ${hour}`,
+)!;
 
 const hasSavedSend = (row: Row) =>
   row.phase > 0 || row.sentAt > 0 || row.mode === 'next-day';
@@ -210,6 +217,8 @@ export class AiCheckRetries {
       !row ||
       row.basis !== basis?.id ||
       row.binding !== binding ||
+      // Parked behind the pause, so no limit has refused it yet.
+      row.sentAt === 0 ||
       row.reason === null ||
       !limits.includes(row.reason)
     )
@@ -218,16 +227,20 @@ export class AiCheckRetries {
     if (works(row)) return 'proven';
   }
 
-  /** Ask the checks that a limit held back as soon as the connection can. */
+  /**
+   * Ask the checks that a limit held back as soon as the connection can. Their
+   * schedule starts over, or each release would double the wait of those that
+   * are refused again. A check on its way for another reason keeps its place.
+   */
   retryLimited(tx: DatabaseTransaction, destination: string) {
     tx.db
       .update(aiCheckRetry)
-      .set({ dueAt: sql`${aiCheckRetry.sentAt}` })
+      .set({ phase: 0, dueAt: sql`${aiCheckRetry.sentAt}` })
       .where(
         and(
           eq(aiCheckRetry.destination, destination),
           eq(aiCheckRetry.state, 'waiting'),
-          isHeldBack,
+          isScheduled,
         ),
       )
       .run();
@@ -721,7 +734,7 @@ export class AiCheckRetries {
       // The limit was about the old model or key. The new one may answer now.
       const retry =
         selected !== undefined &&
-        heldBack(row) &&
+        scheduled(row) &&
         (selected.revision.id !== row.revision || binding !== row.binding);
       if (next === row.destination && !retry) continue;
       this.#save(tx, {
@@ -732,6 +745,7 @@ export class AiCheckRetries {
           binding,
           generation: 0,
         }),
+        phase: retry ? 0 : row.phase,
         dueAt: retry ? row.sentAt : row.dueAt,
         state: row.state === 'released' ? 'waiting' : row.state,
         batch: false,

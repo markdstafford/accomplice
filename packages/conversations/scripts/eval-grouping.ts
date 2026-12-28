@@ -59,6 +59,11 @@ try {
   );
   for (const { cohort, approach, band, stats } of report.rows)
     console.log(cohort, approach, band, JSON.stringify(stats.matrix));
+  const held = report.skipped.heldDailyLimit;
+  if (held)
+    console.log(
+      `Daily limit reached: ${held} cases were not asked. Run this again after the limit resets or is raised.`,
+    );
   console.log('Unscored or incomplete inputs:', JSON.stringify(report.skipped));
   const output = join(lab, 'grouping-eval-report.json');
   const temp = output + '.' + randomUUID() + '.tmp';

@@ -226,3 +226,47 @@ test('a Claude account answers too, and a lost send is not repeated in the next 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('the daily limit holds the rest, and a later run with room asks them', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'grouping-daily-'));
+  const account = canonicalDirectory(home);
+  mkdirSync(account, { recursive: true, mode: 0o700 });
+  const filename = join(account, 'accomplice.sqlite');
+  const limit = (value: number) => {
+    const db = new ApplicationDatabase(filename);
+    db.migrate();
+    if (!db.read((tx) => resolveCheck(tx, 'grouping-pair').selected))
+      chooseModel(db);
+    db.transaction((tx) =>
+      tx.db.run(
+        sql`UPDATE ai_language_settings SET daily_check_limit = ${value}`,
+      ),
+    );
+    db.close();
+  };
+  let calls = 0;
+  const run = (repairs: boolean) =>
+    runGroupingMaintenance([input, input, { ...input, admitted: [] }], {
+      accountHome: home,
+      env: {},
+      fetch: scriptedGrouping(() => calls++, repairs),
+      wait: async () => {},
+    });
+  const held = 'held_daily_limit';
+  try {
+    limit(1);
+    // The first answer cannot be read, and the second try is refused.
+    expect(await run(true)).toEqual([held, held, held]);
+    expect(calls).toBe(1);
+    limit(2);
+    expect(await run(false)).toEqual(['same', held, held]);
+    expect(calls).toBe(2);
+    expect(await run(false)).toEqual([held, held, held]);
+    expect(calls).toBe(2);
+    limit(4);
+    expect(await run(false)).toEqual(['same', 'same', 'failed']);
+    expect(calls).toBe(4);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

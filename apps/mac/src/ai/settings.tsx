@@ -21,6 +21,7 @@ import {
   power,
   useChoices,
 } from './choices.js';
+import { DailyLimitField } from './daily-limit-field.js';
 import { SimilarTextStatus } from './embedding-status.js';
 import { IncompleteChecks } from './incomplete-checks.js';
 import type { Profile } from './labels.js';
@@ -41,7 +42,7 @@ import {
   type Area,
 } from './providers.js';
 import { Usage } from './usage.js';
-import { useAi, type AiData } from './use-ai.js';
+import { useAi, type AiData, type Refresh } from './use-ai.js';
 
 /** The local model that finds related messages. It works without a provider. */
 function SupportingModels({
@@ -112,7 +113,7 @@ function Page({
   client: RestClient;
   data: AiData;
   catalog: Parameters<typeof ProviderList>[0]['catalog'];
-  refresh: () => Promise<unknown>;
+  refresh: Refresh;
   reportBusy: ((busy: boolean) => void) | undefined;
   children: ReactNode;
 }) {
@@ -210,7 +211,7 @@ function Page({
         checked={enabled}
         disabled={!mainProfile}
         onCheckedChange={(next) => {
-          if (!saving) void choices.setEnabled(next);
+          if (notes[power]?.kind !== 'pending') void choices.setEnabled(next);
         }}
       />
       {messages[power] && <p role="status">{messages[power]}</p>}
@@ -221,7 +222,9 @@ function Page({
           {/* The count changes too often to be announced. */}
           <span role="status">
             {enabled
-              ? 'AI is on.'
+              ? data.dailyLimit.reached
+                ? 'AI is paused until the daily limit resets.'
+                : 'AI is on.'
               : 'AI is off. Nothing is sent to your providers.'}
           </span>
           {enabled && waitingConversations(data.waitingConversations)}
@@ -278,6 +281,13 @@ function Page({
           )}
         </div>
       )}
+      <SettingsHeading title="Daily limit" />
+      <DailyLimitField
+        data={data}
+        choices={choices}
+        disabled={!connected}
+        status
+      />
       <SettingsHeading title="Providers" />
       <ProviderList
         providers={providers}

@@ -422,7 +422,7 @@ by private workspace manifests. This is inferred package metadata, not a configu
   keeps the last good answer. `problems.ts` puts it together with the connections' `health` (its own
   30-second read, or Settings' newer one) into the toolbar's list, the banner, and the dismissed keys in
   `localStorage`. A key names a provider, a held request or a source, and goes only when a good read
-  shows that it works again or is gone. Such a stop is one problem however its reason changes.
+  shows that it works again or is gone. The daily limit is one more line, never a banner; its key is the day. Such a stop is one problem however its reason changes.
   `content-state.tsx` `emptyState` picks an empty view's message from `importing`, `ai/readiness.ts`
   (from `GET /v1/ai/configuration`, read only while To do is empty) and whether the view had items this session.
   Unknown stays blank; a failed read keeps the last answer, or the ordinary message if there was none.
@@ -877,6 +877,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `apps/service/src/ai-connection-health.ts` picks how a connection's health works:
   `ai-endpoint-health.ts` for API keys, `ai-session-health.ts` over
   `packages/ai/src/sessions.ts` for accounts.
+- `apps/service/src/ai-daily-limit.ts` counts today's checks, refuses the one too many, wakes what waited
+  and works out the average per conversation. `ai-daily-limit.test.ts` covers counting, waits and wakes,
+  `ai-daily-reads.test.ts` what Settings and Incomplete checks say. See [daily limit](ai.md#daily-limit).
 - `apps/service/src/ai-runtime.ts` joins health, ledger and saved waits for the writer. It separately schedules `ai.timeout.diagnostic` for first
   API timeouts. `ai-check-retry.ts` owns saved slots, the scoped batch drain
   and producer-owned rebinding of interrupted AI carriers (migration 0047).
@@ -921,11 +924,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   several at once and permits, `ai-connection-stops.test.ts` what a stopped one reports, key hints and
   Try now, `ai-account-health.test.ts` one account's health and recovery,
   `ai-upgrade.test.ts` the work that waited in the release before. `ai-sequences.test.ts` runs random
-  events, restarts and crashes from fixed seeds. After any change to retries, pauses or sends, run a
+  events, restarts and crashes from fixed seeds, with and without a changing daily limit. After any change to retries, pauses or sends, run a
   few hundred more with `SEQUENCES`, as its header shows, and give each mistake its own named test.
   `ai-process.int.test.ts` uses it to check shared pauses and probe backoff at
   1,000 parked keys and streak recovery after five distinct bare 400s. The
-  private fixture clock changes scheduling, not usage timestamps or Slack access.
+  private fixture clock changes scheduling and when a check counts as sent, not Slack access.
 - `packages/contract/src/ai/` defines wire schemas; the SDK projects methods
   from the catalog. Credential writes do not automatically retry a lost
   response; replay requires the original action key and re-entered key.
@@ -941,7 +944,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   disconnect does. `provider-list.tsx` draws the entries, their inline editors and the action a banner
   shares with its entry; `connect-form.tsx` connects a company or an address; `model-field.tsx`
   searches the models of every connection. `choices.tsx` saves the choices and draws the main model,
-  for Settings and first run alike. `readiness.ts` says from the configuration what an empty To do needs:
+  for Settings and first run alike. A save waits for the one before it and runs whatever became of that,
+  because leaving the limit's field saves it as the next button is pressed. Only turning AI on does not follow a limit that failed. `daily-limit.ts` has the words and
+  the number format of the limit, `daily-limit-field.tsx` the field. `readiness.ts` says from the configuration what an empty To do needs:
   a main model, AI turned on, or a model that works.
   `settings/ai.test-support.ts` is the stateful fixture behind both the tests and the screenshots.
   Usage uses the shared data table. Queries share the app TanStack cache; password fields never feed React state or mutation

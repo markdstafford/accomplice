@@ -371,11 +371,15 @@ export function SettingsTextField({
   label,
   feedback,
   multiline,
+  help = [],
+  children,
   ...input
 }: Pick<
   React.InputHTMLAttributes<HTMLInputElement>,
   | 'onBlur'
   | 'onChange'
+  | 'onKeyDown'
+  | 'inputMode'
   | 'value'
   | 'disabled'
   | 'maxLength'
@@ -386,8 +390,17 @@ export function SettingsTextField({
   label: string;
   feedback?: FeedbackSlot;
   multiline?: boolean;
+  /** What to know about the field, a line each. Read out with the field. */
+  help?: readonly string[];
+  /** What the field has come to, below its help. */
+  children?: ReactNode;
 }) {
   const id = useId();
+  const described = {
+    ...input,
+    'aria-describedby':
+      help.map((_, index) => id + '-help-' + index).join(' ') || undefined,
+  };
   return (
     <div className="ac-ui-settings-field">
       <label htmlFor={id}>{label}</label>
@@ -397,11 +410,21 @@ export function SettingsTextField({
             id={id}
             className="ac-ui-input ac-ui-settings-textarea"
             rows={3}
-            {...(input as React.TextareaHTMLAttributes<HTMLTextAreaElement>)}
+            {...(described as React.TextareaHTMLAttributes<HTMLTextAreaElement>)}
           />
         ) : (
-          <input id={id} className="ac-ui-input" {...input} />
+          <input id={id} className="ac-ui-input" {...described} />
         )}
+        {help.map((line, index) => (
+          <p
+            key={index}
+            id={id + '-help-' + index}
+            className="ac-ui-form-message"
+          >
+            {line}
+          </p>
+        ))}
+        {children}
       </SettingsControl>
     </div>
   );

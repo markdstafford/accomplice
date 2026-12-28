@@ -88,6 +88,8 @@ const aiIncompleteReason = z.enum([
   'session',
   'send-unknown',
   'attempts-used-up',
+  /** Not asked yet, only for want of room today. */
+  'daily-limit',
 ]);
 const aiIncompleteStatus = z.strictObject({
   reason: aiIncompleteReason,
@@ -96,6 +98,8 @@ const aiIncompleteStatus = z.strictObject({
     'dated',
     'diagnostic',
     'provider',
+    /** Today's checks are used up. */
+    'daily-limit',
     /** The owner has to review an earlier send on the connection. */
     'review',
     'stopped',
@@ -300,10 +304,13 @@ export const aiReadiness = z.union([
 export const aiConnectionsQuery = z.strictObject({
   detail: z.literal('settings').optional(),
 });
+export const aiDailyCheckLimit = z.int().min(1).max(999_999_999);
 export const aiConfiguration = z.strictObject({
   version,
   enabled: z.boolean(),
   mainProfileId: id.nullable(),
+  /** Checks that all providers together may be asked in one local day. */
+  dailyCheckLimit: aiDailyCheckLimit,
   checks: z.array(
     readiness.extend({
       ...aiCheckStep.shape,
@@ -327,6 +334,7 @@ export const updateConfigurationBody = z.strictObject({
   /** The model every following check uses. Null clears it and turns AI off. */
   mainProfileId: id.nullable().optional(),
   enabled: z.boolean().optional(),
+  dailyCheckLimit: aiDailyCheckLimit.optional(),
   /** A null profile makes the step follow the main model. */
   checks: z
     .array(aiCheckStep.extend({ profileId: id.nullable() }))
@@ -408,7 +416,22 @@ export const aiConnection = z.strictObject({
     })
     .nullable(),
 });
+/** Today's checks on all connections together. */
+const aiDailyLimit = z.strictObject({
+  /** AI is on. */
+  enabled: z.boolean(),
+  used: z.int().min(0),
+  limit: aiDailyCheckLimit,
+  reached: z.boolean(),
+  resetAtMs: time,
+  /** The date that `used` is for, in this time zone. */
+  localDate: z.iso.date(),
+  timeZone: z.string().min(1).max(128),
+  /** How many checks one conversation takes on average. */
+  checksPerConversation: z.number().positive(),
+});
 export const aiConnections = aiItems(aiConnection).extend({
+  dailyLimit: aiDailyLimit,
   /** Only for `detail=settings`. Missing when it could not be counted. */
   waitingConversations: time.optional(),
 });

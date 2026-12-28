@@ -579,13 +579,21 @@ export const checkRoutes = (db: AiReader) =>
 export type Choice = { check: string; step: string; profileId: string | null };
 export function saveChoices(
   db: AiWriter,
-  value: { main: string | null; enabled: boolean; choices: readonly Choice[] },
+  value: {
+    main: string | null;
+    enabled: boolean;
+    dailyCheckLimit?: number;
+    choices: readonly Choice[];
+  },
 ) {
   const settings = languageSettingsRow(db);
   db.update(aiLanguageSettings)
     .set({
       mainProfileId: value.main,
       enabled: value.enabled,
+      ...(value.dailyCheckLimit && {
+        dailyCheckLimit: value.dailyCheckLimit,
+      }),
       version: settings.version + 1,
     })
     .run();

@@ -11,7 +11,7 @@ import {
   type SessionAccount,
   type SessionObservation,
 } from '@accomplice/ai';
-import { Jobs } from '@accomplice/jobs';
+import { Jobs, type JobEvent } from '@accomplice/jobs';
 import { ApplicationDatabase, SecretMetadata } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -242,6 +242,7 @@ export function aiService({
     Date.now,
     (tx) => db.afterCommit(tx, () => http.scheduleChecks()),
   );
+  const logged: JobEvent[] = [];
   const reports: [string, string | undefined][] = [];
   const writer = new AiWriter(
     db,
@@ -299,6 +300,7 @@ export function aiService({
     jobs,
     localSender(db, dispatch, adapters, permits),
     dispatch,
+    (event) => logged.push(event),
   );
   jobs.defineJobType({
     type,
@@ -415,6 +417,7 @@ export function aiService({
       api,
     }),
     reports,
+    logged,
     permits,
     dispatch,
     sent,
@@ -549,6 +552,7 @@ export function aiService({
     turn: (ms = 1000) => vi.advanceTimersByTimeAsync(ms),
     async close() {
       void http.close();
+      dispatch.runtime.daily.stop();
       const stop = jobs.stop();
       await vi.advanceTimersByTimeAsync(jobs.tuning.drainMs + 1);
       await stop;

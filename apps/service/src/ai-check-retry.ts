@@ -466,6 +466,18 @@ export class AiCheckRetries {
     );
   }
 
+  /**
+   * The day is full, so it was not sent after all. Its place in the batch is
+   * free again. What it waited for before, and what is owed, stay as they are.
+   */
+  waitForDay(tx: DatabaseTransaction, basis: Basis) {
+    const row = this.basis(tx.db, basis);
+    if (row?.state === 'released')
+      this.#save(tx, { ...row, state: 'waiting', batch: false });
+    else if (row?.state === 'inline' && row.batch)
+      this.#save(tx, { ...row, batch: false });
+  }
+
   /** It may not be asked again. Say why, and give its place to the next check. */
   spent(tx: DatabaseTransaction, basis: Basis, reason: RetryReason) {
     const row = this.basis(tx.db, basis);

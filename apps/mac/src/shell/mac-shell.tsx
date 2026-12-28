@@ -81,9 +81,11 @@ function ProblemList({
   openPage: (page: ProblemPage) => void;
 }) {
   return (['Sources', 'AI'] as const).map((page) => {
-    const listed = problems.filter((problem) => problem.page === page);
+    const here = problems.filter((problem) => problem.page === page);
+    const listed = here.filter(({ always }) => !always);
+    const always = here.filter(({ always }) => always);
     return (
-      listed.length > 0 && (
+      here.length > 0 && (
         <PopoverSection key={page} title={page}>
           {listed.slice(0, mostListed).map(({ key, text }) => (
             <p key={key}>{text}</p>
@@ -91,6 +93,9 @@ function ProblemList({
           {listed.length > mostListed && (
             <p>+{listed.length - mostListed} more</p>
           )}
+          {always.map(({ key, text }) => (
+            <p key={key}>{text}</p>
+          ))}
           <Button onClick={() => openPage(page)}>{pageLabel[page]}</Button>
         </PopoverSection>
       )

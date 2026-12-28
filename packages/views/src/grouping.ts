@@ -62,18 +62,36 @@ export function groupingDateChanged(now: number, zone: string) {
   return (at: number) => date(at).day !== capturedDay;
 }
 
+/** The first instant after `low` that passes, given that `high` does. */
+function firstInstant(
+  low: number,
+  high: number,
+  passes: (time: number) => boolean,
+) {
+  while (high - low > 1) {
+    const mid = Math.floor((high + low) / 2);
+    if (passes(mid)) high = mid;
+    else low = mid;
+  }
+  return high;
+}
+
 export function nextLocalDay(now: number, zone: string): number {
   const date = calendar(zone);
   const current = date(now).day;
   // Search for the first change in local date, not an elapsed 24 hours.
-  let low = now;
-  let high = now + 2 * dayMs;
-  while (high - low > 1) {
-    const mid = Math.floor((high + low) / 2);
-    if (date(mid).day > current) high = mid;
-    else low = mid;
-  }
-  return high;
+  return firstInstant(now, now + 2 * dayMs, (time) => date(time).day > current);
+}
+
+/** The local date at `now`, from its first real instant to the next date's. */
+export function localDay(now: number, zone: string) {
+  const date = calendar(zone);
+  const { day } = date(now);
+  return {
+    date: new Date(day * dayMs).toISOString().slice(0, 10),
+    start: firstInstant(now - 2 * dayMs, now, (time) => date(time).day >= day),
+    end: nextLocalDay(now, zone),
+  };
 }
 
 function periodFor(now: number, zone: string) {

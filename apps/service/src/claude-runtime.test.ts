@@ -631,7 +631,12 @@ test.each([
       return child;
     });
     try {
-      const otherRuntime = installedClaude(directory, directory);
+      const otherRuntime = installedClaude(
+        directory,
+        directory,
+        undefined,
+        null,
+      );
       await new ClaudeFolders(directory).create('usual');
       const append = vi.fn(claudeDiagnosticAppender(() => fd));
       expect(
@@ -712,7 +717,12 @@ test('a folder stays until the last session that uses it has ended', async () =>
   try {
     const folders = new ClaudeFolders(directory);
     await folders.create('usual');
-    const { prepare, logins } = installedClaude(directory, directory);
+    const { prepare, logins } = installedClaude(
+      directory,
+      directory,
+      undefined,
+      null,
+    );
     const { signal } = new AbortController();
     const session = await prepare(
       'usual',

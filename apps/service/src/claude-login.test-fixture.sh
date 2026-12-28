@@ -1,8 +1,10 @@
 #!/bin/sh
 # A fake Claude Code. Someone signs in when a test writes an email to `browser`.
 config=${CLAUDE_CONFIG_DIR:?}
+[ -z "${DISABLE_AUTOUPDATER+x}${DISABLE_UPDATES+x}${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC+x}" ] || exit 68
+[ -d "$config" ] || exit 67
 case "$*" in
-  --version) printf '%s\n' '2.1.328 (Claude Code)' ;;
+  --version) printf '%s\n' '12.10.1000 (Claude Code)' ;;
   'auth login --claudeai')
     [ ! -e "$HOME/stubborn" ] || trap '' TERM
     printf '%s' "$$" > "$config/pid"

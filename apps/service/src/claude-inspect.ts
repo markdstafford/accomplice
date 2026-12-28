@@ -21,6 +21,11 @@ import {
   type ClaudeInitCheckCode,
 } from './claude-diagnostics.js';
 import { claudeAnswerCutoff } from './claude-deadline.js';
+import {
+  fixtureHomebrewCandidate,
+  resolveClaudeExecutable,
+  type ClaudeExecutable,
+} from './claude-installation.js';
 import type {
   ClaudeCompletion,
   ClaudeInput,
@@ -68,7 +73,7 @@ function contradictsPlan(plan: string, label: string | null | undefined) {
   );
 }
 const sameEmail = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-// The pinned CLI supplies this guard even in safe mode. The control
+// Claude Code can supply this guard even in safe mode. The control
 // response attests its source. The turn's init event only promises name/path.
 const guardSource = z.literal('cc-plugin-sec-default@builtin');
 const guard = z.strictObject({
@@ -78,17 +83,26 @@ const guard = z.strictObject({
 });
 const emptyList = z.array(z.unknown()).max(0);
 const pluginStatus = z.object({
+  held: z.literal(false).optional(),
   plugins: z.array(guard.extend({ source: guardSource })).max(1),
   commands: emptyList,
   mcpServers: emptyList,
   error_count: z.literal(0),
 });
-const skillStatus = z.object({ skills: emptyList });
+// Unknown fields pass, here and above: a newer Claude Code may add some.
+const skillStatus = z.object({
+  held: z.literal(false).optional(),
+  skills: emptyList,
+});
 
+const modelId = z
+  .string()
+  .min(1)
+  .refine((id) => id.trim() === id);
 const modelInfo = z.array(
   z.object({
-    value: z.string(),
-    resolvedModel: z.string().optional(),
+    value: modelId,
+    resolvedModel: modelId.optional(),
   }),
 );
 const success = z.object({
@@ -124,7 +138,15 @@ const event = z
   .passthrough();
 const count = (n: unknown): number | null =>
   typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
-const versionOutput = claudeRuntime.code + ' (Claude Code)';
+const minimum = claudeRuntime.minimumCode.split('.').map(BigInt);
+
+function meetsMinimum(version: string): boolean {
+  const parts = version.split('.').map(BigInt);
+  for (const [i, part] of minimum.entries()) {
+    if (parts[i] !== part) return parts[i]! > part;
+  }
+  return true;
+}
 /** A conservative limit for every model, not a claim about its window. */
 export const claudeContextBytes = 256 * 1024;
 const envelope = 4096; // Reserve framing beyond the whole UTF-8 prompt and fixed system instruction.
@@ -154,20 +176,19 @@ type Session = AsyncIterable<unknown> & {
   setModel(model: string): Promise<void>;
   close(): void;
 };
-export type Launch = {
-  executable: string;
+type LaunchContext = {
   cwd: string;
   env: Record<string, string>;
   signal: AbortSignal;
 };
+export type Launch = LaunchContext & ClaudeExecutable;
 type Query = (input: {
   prompt: AsyncIterable<UserTurn>;
   options: Record<string, unknown>;
 }) => Session;
 /** Only injected by tests. Installed composition supplies neither commands nor environment. */
 export interface ClaudeBoundary {
-  /** Undefined only when the program is not there. */
-  version(launch: Launch): Promise<string | undefined>;
+  version(launch: Launch): Promise<string>;
   account(launch: Launch): Promise<unknown>;
   sdk(): Promise<{ version: string; query: Query }>;
   spawn(launch: Launch, args: readonly string[]): unknown;
@@ -201,10 +222,6 @@ export const installedBoundary: ClaudeBoundary = {
     ).every(Boolean);
   },
   async version({ executable, cwd, env, signal }) {
-    if (await absence(executable)) return;
-    const info = await lstat(executable);
-    if (!info.isFile() || info.mode & 0o022)
-      throw new Error('Unsupported Claude executable');
     return (
       await runFile(executable, ['--version'], {
         cwd,
@@ -267,7 +284,10 @@ function wait<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> {
     const abort = () => reject(signal.reason);
     signal.addEventListener('abort', abort, { once: true });
     void Promise.resolve()
-      .then(fn)
+      .then(() => {
+        signal.throwIfAborted();
+        return fn();
+      })
       .then(resolve, reject)
       .finally(() => signal.removeEventListener('abort', abort));
   });
@@ -332,20 +352,12 @@ export function claudeLaunch(
   cwd: string,
   signal: AbortSignal,
   settings: Record<string, string> = {},
-): Launch {
+): LaunchContext {
   const { username } = userInfo();
   if (!username?.trim()) throw new Error('No username');
   // Without a folder, Claude Code would use this Mac's usual sign-in.
   if (!config) throw new Error('No private folder');
   return {
-    executable: join(
-      home,
-      '.local',
-      'share',
-      'claude',
-      'versions',
-      claudeRuntime.code,
-    ),
     cwd,
     env: {
       HOME: home,
@@ -354,31 +366,60 @@ export function claudeLaunch(
       TMPDIR: cwd,
       CLAUDE_CONFIG_DIR: config,
       DISABLE_TELEMETRY: '1',
-      DISABLE_AUTOUPDATER: '1',
       ...settings,
     },
     signal,
   };
 }
-/** Why this Mac's Claude Code must not run, or undefined. */
+/** Check the installed program without asking the SDK to resolve it. */
 export async function checkInstallation(
-  launch: Launch,
+  context: LaunchContext,
   boundary: ClaudeBoundary,
-): Promise<PauseReason | undefined> {
-  const { signal, env } = launch;
+  homebrew?: string | null,
+): Promise<
+  | { kind: 'ready'; launch: Launch; version: string }
+  | { kind: 'incompatible'; reason: PauseReason }
+> {
+  const { signal, env } = context;
   if (
     boundary.isolated &&
     !(await wait(() => boundary.isolated!(env.HOME!), signal))
   )
-    return 'isolation-unverified';
-  if ((await wait(() => boundary.version(launch), signal)) !== versionOutput)
-    return 'version-unsupported';
+    return { kind: 'incompatible', reason: 'isolation-unverified' };
+  const selected = await wait(
+    () => resolveClaudeExecutable(env.HOME!, signal, homebrew),
+    signal,
+  );
+  signal.throwIfAborted();
+  if (!selected) return { kind: 'incompatible', reason: 'version-unsupported' };
+  const launch = { ...context, ...selected };
+  const output = await invoke(launch, () => boundary.version(launch));
+  signal.throwIfAborted();
+  const version = /^(\d+\.\d+\.\d+) \(Claude Code\)$/.exec(output)?.[1];
+  if (!version) throw new Error('Unrecognized Claude Code version');
+  if (!meetsMinimum(version))
+    return { kind: 'incompatible', reason: 'version-unsupported' };
+  return { kind: 'ready', launch, version };
 }
-/** Sign this folder out, and prove it. */
-export async function signOutOf(launch: Launch, boundary: ClaudeBoundary) {
-  if (await checkInstallation(launch, boundary)) return false;
-  await wait(() => boundary.signOut(launch), launch.signal);
-  return signedOut(await wait(() => boundary.account(launch), launch.signal));
+
+function invoke<T>(launch: Launch, run: () => Promise<T>): Promise<T> {
+  return wait(() => {
+    launch.assertCurrent();
+    return run();
+  }, launch.signal);
+}
+
+/** Sign this folder out, and prove it with the same executable. */
+export async function signOutOf(
+  context: LaunchContext,
+  boundary: ClaudeBoundary,
+  homebrew?: string | null,
+) {
+  const installation = await checkInstallation(context, boundary, homebrew);
+  if (installation.kind !== 'ready') return false;
+  const { launch } = installation;
+  await invoke(launch, () => boundary.signOut(launch));
+  return signedOut(await invoke(launch, () => boundary.account(launch)));
 }
 const signedOut = (status: unknown) =>
   z.object({ loggedIn: z.literal(false) }).safeParse(status).success;
@@ -397,6 +438,7 @@ async function terminal(
   session: Session,
   model: string,
   guards: number,
+  version: string,
   signal: AbortSignal,
   handed: () => boolean,
 ): Promise<ClaudeCompletion> {
@@ -433,7 +475,7 @@ async function terminal(
         const init = z
           .object({
             session_id: z.string().min(1),
-            claude_code_version: z.literal(claudeRuntime.code),
+            claude_code_version: z.literal(version),
             model: z.literal(model),
             apiKeySource: z.enum(['none', 'oauth']),
             tools: z.array(z.unknown()).max(0),
@@ -556,7 +598,7 @@ async function terminal(
           ...(resetsAtMs !== undefined && { resetsAtMs }),
         };
 
-      // Only the pinned CLI's typed terminal reason classifies a length
+      // Only the CLI's typed terminal reason classifies a length
       // rejection. Neither assistant content nor the errors array is evidence.
       if (
         streams === 0 &&
@@ -621,6 +663,7 @@ export async function checkedClaudeSession(
   signal: AbortSignal,
   expected?: ExpectedSession,
   boundary: ClaudeBoundary = installedBoundary,
+  homebrew?: string | null,
 ): Promise<ClaudeSession> {
   const incompatible = (reason: PauseReason) =>
     ({ kind: 'incompatible', reason }) as const;
@@ -633,6 +676,7 @@ export async function checkedClaudeSession(
   const prompt = Promise.withResolvers<{
     text: string;
     expiry: number;
+    signal: AbortSignal;
   } | null>();
   let handedOff = false;
   let closed = false;
@@ -651,7 +695,7 @@ export async function checkedClaudeSession(
   };
   try {
     const limit = expected?.limit ?? 4096;
-    const launch = claudeLaunch(home, config, cwd, stop, {
+    const context = claudeLaunch(home, config, cwd, stop, {
       CLAUDE_AGENT_SDK_CLIENT_APP: 'Accomplice',
       CLAUDE_AGENT_SDK_VERSION: claudeRuntime.sdk,
       CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
@@ -661,22 +705,29 @@ export async function checkedClaudeSession(
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       DISABLE_COMPACT: '1',
     });
+    const installation = await checkInstallation(context, boundary, homebrew);
+    if (installation.kind !== 'ready') return installation;
+    const { launch, version } = installation;
     const { executable, env } = launch;
-    const unusable = await checkInstallation(launch, boundary);
-    if (unusable) return incompatible(unusable);
-    const status = await wait(() => boundary.account(launch), stop);
+    const status = await invoke(launch, () => boundary.account(launch));
     if (signedOut(status)) return incompatible('sign-in-required');
     const signedIn = cliAccount.safeParse(status);
     if (!signedIn.success) return incompatible('account-unverified');
     const cli = signedIn.data;
     const sdk = await wait(() => boundary.sdk(), stop);
-    if (sdk.version !== claudeRuntime.sdk)
-      return incompatible('version-unsupported');
+    if (sdk.version !== claudeRuntime.sdk) return unavailable;
     let spawned = false;
     const checked = sdk.query({
       prompt: (async function* () {
         const input = await prompt.promise;
-        if (input && !stop.aborted && input.expiry > Date.now()) {
+        if (input && !input.signal.aborted && input.expiry > Date.now()) {
+          try {
+            launch.assertCurrent();
+          } catch {
+            // End even if the SDK would otherwise wait for a first turn.
+            abort.abort();
+            return;
+          }
           handedOff = true;
           yield {
             type: 'user',
@@ -704,6 +755,7 @@ export async function checkedClaudeSession(
             )
           )
             throw new Error('Unexpected Claude process');
+          launch.assertCurrent();
           spawned = true;
           return boundary.spawn(launch, args);
         },
@@ -824,10 +876,22 @@ export async function checkedClaudeSession(
           AbortSignal.timeout(Math.max(0, answerBy - Date.now())),
         ]);
         try {
-          prompt.resolve({ text: input.prompt, expiry: answerBy });
+          launch.assertCurrent();
+          prompt.resolve({
+            text: input.prompt,
+            expiry: answerBy,
+            signal: done,
+          });
           return await wait(
             () =>
-              terminal(checked, expected.model, guards, done, () => handedOff),
+              terminal(
+                checked,
+                expected.model,
+                guards,
+                version,
+                done,
+                () => handedOff,
+              ),
             done,
           );
         } catch {
@@ -923,6 +987,14 @@ if (process.argv[2] === '--private-claude-worker' && process.send) {
   const config = process.env.CLAUDE_CONFIG_DIR!;
   const temp = process.cwd();
   serveClaudeWorker((signal, expected) =>
-    checkedClaudeSession(home, config, temp, signal, expected),
+    checkedClaudeSession(
+      home,
+      config,
+      temp,
+      signal,
+      expected,
+      installedBoundary,
+      fixtureHomebrewCandidate(process.argv[3]),
+    ),
   );
 }

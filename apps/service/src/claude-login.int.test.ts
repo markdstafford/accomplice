@@ -8,13 +8,14 @@ import {
   mkdtemp,
   readdir,
   realpath,
+  readFile,
   rm,
   writeFile,
 } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { ClaudeFolders } from './claude-folders.js';
 import { waitFor } from './wait-for.test-support.js';
 
@@ -27,18 +28,25 @@ let folders: ClaudeFolders;
 beforeEach(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'claude-login-')));
   folders = new ClaudeFolders(home);
-  const versions = join(home, '.local/share/claude/versions');
-  await mkdir(versions, { recursive: true });
-  const executable = join(versions, '2.1.328');
+  const bin = join(home, '.local/bin');
+  await mkdir(bin, { recursive: true });
+  const executable = join(bin, 'claude');
+  vi.stubEnv('DISABLE_AUTOUPDATER', '1');
+  vi.stubEnv('DISABLE_UPDATES', '1');
+  vi.stubEnv('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '1');
   await copyFile(
     new URL('./claude-login.test-fixture.sh', import.meta.url),
     executable,
   );
   await chmod(executable, 0o700);
 });
-afterEach(() => rm(home, { recursive: true, force: true }));
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(home, { recursive: true, force: true });
+});
 
-const logins = () => installedClaude(home, home).logins;
+const logins = () =>
+  installedClaude(home, home, undefined, join(home, 'brew-claude')).logins;
 const never = () => new AbortController().signal;
 const soon = () => Date.now() + 300_000;
 const wait = <T>(description: string, read: () => T | undefined) =>
@@ -84,6 +92,14 @@ test('two accounts sign in at once, and signing one out leaves the other', async
   await signedInAs(a, 'a@example.test');
   expect(await Promise.all(both)).toEqual([true, true]);
   expect((await service.list()).sort()).toEqual([a, b].sort());
+
+  const launcher = join(home, '.local/bin/claude');
+  const updated = join(home, 'brew-claude');
+  const script = await readFile(launcher, 'utf8');
+  await writeFile(updated, script.replace('12.10.1000', '13.0.1'), {
+    mode: 0o700,
+  });
+  await rm(launcher);
 
   // While Claude cannot sign out, the folder that names the sign-in is kept.
   await writeFile(join(home, 'offline'), '');

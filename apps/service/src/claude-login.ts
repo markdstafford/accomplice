@@ -9,13 +9,16 @@ import {
   installedBoundary,
   type Launch,
 } from './claude-inspect.js';
+import { fixtureHomebrewCandidate } from './claude-installation.js';
 
 /** The pipe that `ClaudeFolders` watches, after stdio and the IPC channel. */
 const runningFd = 4;
 const patienceMs = 500;
 
 /** Resolves only after the sign-in has ended. */
-function login({ executable, cwd, env, signal }: Launch): Promise<boolean> {
+function login(launch: Launch): Promise<boolean> {
+  const { executable, cwd, env, signal } = launch;
+  launch.assertCurrent();
   return new Promise((resolve) => {
     // Its output can hold an address with a code, so nothing reads it.
     const child = spawn(executable, ['auth', 'login', '--claudeai'], {
@@ -49,14 +52,19 @@ if (process.argv[2] === '--private-claude-login' && process.send) {
   );
   let signedIn = false;
   try {
-    const launch = claudeLaunch(
+    const context = claudeLaunch(
       process.env.HOME!,
       process.env.CLAUDE_CONFIG_DIR!,
       process.cwd(),
       stop.signal,
     );
-    if (!(await checkInstallation(launch, installedBoundary)))
-      signedIn = await login(launch);
+    const installation = await checkInstallation(
+      context,
+      installedBoundary,
+      fixtureHomebrewCandidate(process.argv[4]),
+    );
+    if (installation.kind === 'ready')
+      signedIn = await login(installation.launch);
   } catch {
     // The parent hears that no one signed in.
   }

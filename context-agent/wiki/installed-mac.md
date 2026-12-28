@@ -278,3 +278,17 @@ scratch fixtures in the installed app to fake an owner acceptance result.
 
 Record the OS version and sanitized outcomes. CI can prove binary and core readiness checks,
 not the owner's Gatekeeper, GUI login supervision, Keychain or Login Items experience.
+
+## Claude Code
+
+Accomplice uses the current service user's installed Claude Code, not a bundled copy. It checks
+`~/.local/bin/claude` first and `/opt/homebrew/bin/claude` only if the first is missing or dangling.
+The minimum is 2.1.328; there is no maximum or promise that later releases work. Normal Claude
+Code use or standalone sign-in/out can update it. Checked AI sessions restrict nonessential
+traffic; don't rely on them to update. An unsafe launcher can require repairing the installation.
+
+Before enabling AI, the operator runs one owner-approved, signed-in **Check connection** outside
+automation. It sends no prompt and checks the real SDK handshake and current isolation evidence.
+If sign-in predates the CLI update, it can also check account reuse. It does not prove a live send
+will work or qualify future releases. If it stops, leave AI off and report the stop. Updating
+Accomplice may not help if managed settings deny the check or no compatibility fix exists yet.

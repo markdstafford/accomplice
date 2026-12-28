@@ -1552,7 +1552,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   flow over `aiService()`), `claude-folders.test.ts`, and `claude-login.int.test.ts` (the real helper
   over a fake `claude` in `claude-login.test-fixture.sh`).
 - `apps/service/src/claude-inspect.ts` runs the pinned SDK in a private process and validates the
-  CLI identity, exact model selection, options and terminal result. It checks the
+  CLI account, exact model selection, options and terminal result. `claude-installation.ts`
+  resolves the ordered installed launchers, retries one absence gap, and binds each operation
+  to the same real executable and identity. The worker compares init's version to its own probe.
+  It checks the
   built-in Team guard and empty skill list before prompt handoff and again on init. Preflight shares one isolated
   launch descriptor with OS-derived `USER` across both installed child-launch methods
   (`execFile` and the SDK spawn callback). `claude-runtime.ts` forks and
@@ -1562,8 +1565,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   even if diagnostic projection fails. `claude-diagnostics.ts` owns the allowlist, exact-shape
   validation shared by worker and parent, and private file projection.
 - `claude-inspect.test.ts` composes installed version, account and spawn methods with a fake
-  SDK and disposable `claude-inspect.test-fixture.sh` at the pinned versions path. The shell
-  fixture checks the actual child environments without invoking Claude or passing a prompt.
+  SDK and disposable `claude-inspect.test-fixture.sh` reached through a temporary home's
+  launcher. The shell fixture checks child environments without invoking Claude or passing a
+  prompt. `claude-installation.test.ts` checks the single recheck with a fake clock.
   `claude-runtime.test.ts` redirects the fork to `claude-private-worker.test-support.mjs` to
   exercise the real private IPC handler with a synthetic seat. `ai-process.int.test.ts`
   exercises emitted adapter and writer settlement with the production appender; the separate

@@ -8,7 +8,8 @@ superseded_by: null
 **Decision:** Each attempt to sign in gets a new folder under `claude-sign-ins` in the service data,
 passed to Claude Code as `CLAUDE_CONFIG_DIR`. Accepting the attempt makes its folder the account's.
 Everything on disk that the database no longer names is signed out with Claude's own `auth logout`
-and then removed.
+and then removed. Logout and its confirmation use the same resolved executable for each attempt;
+a later retry resolves the current installation again.
 
 **Rationale:**
 - Claude Code names its Keychain entry after the folder's path. A folder is therefore never moved or

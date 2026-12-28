@@ -544,8 +544,16 @@ export function createAiFixture(
         connection.signIn = null;
         // What only waits for the provider has ended by now.
         if (!ownerActs.has(connection.reason)) connection.reason = null;
-        if (connection.reason === 'connection-unchecked')
+        if (
+          connection.reason === 'connection-unchecked' ||
+          connection.reason === 'version-unsupported' ||
+          connection.reason === 'isolation-unverified'
+        ) {
           connection.reason = null;
+          delete connection.requiredVersion;
+        }
+        if (connection.reason === 'review-required' && connection.review)
+          connection.review.ready = true;
         break;
       case 'replace-key': {
         connection.state = 'active';

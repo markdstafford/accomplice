@@ -148,9 +148,7 @@ export const versionText = (
 ) =>
   kind !== 'claude-subscription'
     ? 'This program version is not supported.'
-    : requiredVersion
-      ? `Accomplice needs Claude Code ${requiredVersion}. Install that version, then ${next}.`
-      : `Accomplice needs a different version of Claude Code. Install the version it needs, then ${next}.`;
+    : `Accomplice needs Claude Code ${requiredVersion ?? '2.1.328'} or later. Install or update it, then ${next}.`;
 
 export const heldRequest =
   'A request may have been sent. Accomplice is keeping this check for review.';
@@ -210,14 +208,18 @@ export function providerStop(
       );
     case 'version-unsupported':
       return attention(
-        'Version not supported',
+        connection.kind === 'claude-subscription'
+          ? 'Claude Code needed'
+          : 'Version not supported',
         versionText(connection, 'choose Check connection'),
         'check',
       );
     case 'isolation-unverified':
       return attention(
         "Can't send safely",
-        'This connection cannot safely send this check.',
+        connection.kind === 'claude-subscription'
+          ? "Accomplice can't confirm that Claude Code is safe to use. This can happen after Claude Code updates. Update Accomplice, then choose Check connection."
+          : 'This connection cannot safely send this check.',
         'check',
       );
     case 'connection-unchecked':

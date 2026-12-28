@@ -1,4 +1,10 @@
-import { blocked, Jobs, type JobEvent } from '@accomplice/jobs';
+import {
+  blocked,
+  Jobs,
+  modelInputKey,
+  modelInputWait,
+  type JobEvent,
+} from '@accomplice/jobs';
 import { Properties, readMaterialEvidence } from '@accomplice/properties';
 import {
   CommonRecords,
@@ -59,6 +65,8 @@ import {
   conversationPropertyRows,
 } from './schema/conversations.js';
 import { grouped } from './units/partition.js';
+import { componentOf } from './identity/grouping.js';
+import { aiGroupingChannels, aiOrderClock } from './schema/ai-order.js';
 import * as partitioning from './units/partition.js';
 import * as extension from './units/extension.js';
 import * as groupingInputs from './grouping/inputs.js';
@@ -89,6 +97,7 @@ const now = () => 1_000_000;
 const cleanup: (() => void)[] = [];
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   for (const close of cleanup.splice(0).reverse()) close();
 });
 
@@ -2019,6 +2028,494 @@ const edits = (
   markup: { ...row.markup!, text },
 });
 
+const channelFrontiers = (f: ReturnType<typeof fixture>) =>
+  f.db.read((db) =>
+    db
+      .select()
+      .from(aiGroupingChannels)
+      .orderBy(aiGroupingChannels.place)
+      .all(),
+  );
+const groupingClock = (f: ReturnType<typeof fixture>) =>
+  f.db.read((db) => db.select().from(aiOrderClock).get()!);
+const groupingType = (name: string) => 'conversations.grouping.' + name;
+function groupingCarriers(f: ReturnType<typeof fixture>, type: string) {
+  return f.db.read((db) =>
+    db.all<{ id: number; payload: string; state: string }>(sql`
+      SELECT id, payload, state FROM jobs WHERE type = ${groupingType(type)}
+        AND state IN ('pending', 'running', 'blocked') ORDER BY id
+    `),
+  );
+}
+
+function timedGrouping(
+  judge: GroupingJudge,
+  log?: (event: JobEvent) => void,
+  file = ':memory:',
+  bind = true,
+  generated?: GeneratedOptions,
+) {
+  const f = fixture(
+    file,
+    bind,
+    true,
+    () => Date.now(),
+    judge,
+    undefined,
+    undefined,
+    generated,
+    {
+      options: {
+        random: () => 0,
+        ...(log && { log }),
+        clock: {
+          now: () => Date.now(),
+          timer(ms, task) {
+            const id = setTimeout(task, ms);
+            return () => clearTimeout(id);
+          },
+        },
+      },
+    },
+  );
+  f.db.transaction((tx) => {
+    for (const name of ['groupingQuietMs', 'groupingMaxWaitMs'])
+      expect(
+        f.config.putInTransaction(tx, 'conversations', name, 5, Date.now()).ok,
+      ).toBe(true);
+  });
+  return f;
+}
+function groupingTime() {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(5_000_000_000);
+}
+async function stopGrouping(f: ReturnType<typeof fixture>) {
+  const stopped = f.jobs.stop();
+  await vi.advanceTimersByTimeAsync(50);
+  await stopped;
+}
+
+test('an unfinished grouping seed resumes its exact page after restart; a settled restart needs no seed', async () => {
+  groupingTime();
+  const dir = mkdtempSync(join(tmpdir(), 'grouping-seed-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'db');
+  const noCall = vi.fn(async () => ({ kind: 'finished' as const }));
+  let saved: ReturnType<typeof groupingCarriers> = [];
+  const first = timedGrouping(
+    noCall,
+    (event) => {
+      if (event.event !== 'commit' || event.type !== groupingType('seed'))
+        return;
+      const [next] = groupingCarriers(first, 'seed');
+      if (!next || !JSON.parse(next.payload).before) return;
+      saved = [next];
+      void first.jobs.stop();
+    },
+    file,
+  );
+  first.channel('PAGED');
+  for (let i = 1; i <= 33; i++)
+    first.write(message('PAGED', `${i * 3000}.000000`));
+  first.jobs.start();
+  try {
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(saved).toHaveLength(1);
+    expect(JSON.parse(saved[0]!.payload)).toMatchObject({ before: 6_000_000 });
+    expect(groupingClock(first).seeded).toBe(false);
+  } finally {
+    await stopGrouping(first);
+  }
+  cleanup.pop()!();
+
+  const resumedClaims: (number | undefined)[] = [];
+  const second = timedGrouping(
+    noCall,
+    (event) => {
+      if (event.event === 'claim' && event.type === groupingType('seed'))
+        resumedClaims.push(event.jobId);
+    },
+    file,
+    false,
+  );
+  second.jobs.start();
+  let covered: ReturnType<typeof channelFrontiers>;
+  try {
+    expect(groupingCarriers(second, 'seed')).toEqual(saved);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(resumedClaims).toEqual([saved[0]!.id]);
+    expect(groupingClock(second).seeded).toBe(true);
+    expect(groupingCarriers(second, 'seed')).toEqual([]);
+    covered = channelFrontiers(second);
+    expect(covered).toEqual([
+      {
+        source: 'test-source',
+        place: 'PAGED',
+        inputFrontier: 33,
+        coveredFrontier: 33,
+      },
+    ]);
+  } finally {
+    await stopGrouping(second);
+  }
+  cleanup.pop()!();
+
+  const third = timedGrouping(
+    noCall,
+    (event) => {
+      if (event.event === 'claim' && event.type === groupingType('seed'))
+        resumedClaims.push(event.jobId);
+    },
+    file,
+    false,
+  );
+  third.jobs.start();
+  try {
+    expect(groupingCarriers(third, 'seed')).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(resumedClaims).toEqual([saved[0]!.id]);
+    expect(channelFrontiers(third)).toEqual(covered);
+    expect(noCall).not.toHaveBeenCalled();
+
+    third.db.transaction((tx) => {
+      const key = 'referenceWindowMs';
+      expect(
+        third.config.putInTransaction(
+          tx,
+          'conversations',
+          key,
+          60_000,
+          Date.now(),
+        ).ok,
+      ).toBe(true);
+      third.conversations.tuningChanged(tx, key);
+    });
+    expect(groupingClock(third).seeded).toBe(false);
+    expect(groupingCarriers(third, 'seed')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(groupingClock(third).seeded).toBe(true);
+    expect(channelFrontiers(third)).toEqual(covered);
+  } finally {
+    await stopGrouping(third);
+  }
+});
+
+test('refresh, scope, and reference-removal pages commit their remaining obligations', async () => {
+  groupingTime();
+  const refresh: {
+    frontiers: ReturnType<typeof channelFrontiers>;
+    pending: number;
+  }[] = [];
+  const scope: unknown[] = [];
+  const removed: unknown[] = [];
+  const noCall = vi.fn(async () => ({ kind: 'finished' as const }));
+  const f = timedGrouping(noCall, (event) => {
+    if (event.event !== 'commit' || event.outcome !== 'committed-current')
+      return;
+    if (event.type === groupingType('refresh')) {
+      refresh.push({
+        frontiers: channelFrontiers(f),
+        pending: groupingCarriers(f, 'refresh').length,
+      });
+    } else if (event.type === groupingType('scope')) {
+      const committed = f.db.read((db) =>
+        db.get<{ payload: string }>(
+          sql`SELECT payload FROM jobs WHERE id = ${event.jobId}`,
+        ),
+      );
+      const input = JSON.parse(committed!.payload);
+      if (input.place || input.dependency) return;
+      const pages = groupingCarriers(f, 'scope').map(({ payload }) =>
+        JSON.parse(payload),
+      );
+      const broad = pages.find((page) => !page.place && !page.dependency);
+      scope.push(broad ?? null);
+    } else if (event.type === groupingType('reference-removed')) {
+      const [next] = groupingCarriers(f, 'reference-removed');
+      removed.push(next ? JSON.parse(next.payload) : null);
+    }
+  });
+  function shared(place: string, time: number) {
+    const row = message(place, `${time}.000000`);
+    return {
+      ...row,
+      markup: {
+        ...row.markup!,
+        references: [
+          {
+            namespace: 'linear' as const,
+            identifier: 'SHARED-1',
+            position: 0,
+            label: null,
+            resolution: 'unresolved' as const,
+            nativeEvent: null,
+          },
+        ],
+      },
+    };
+  }
+  f.db.transaction((tx) =>
+    expect(
+      f.config.putInTransaction(
+        tx,
+        'conversations',
+        'referenceWindowMs',
+        1_000,
+        Date.now(),
+      ).ok,
+    ).toBe(true),
+  );
+  f.channel('A');
+  f.channel('B');
+  const a = Array.from({ length: 33 }, (_, i) =>
+    f.write(shared('A', (i + 1) * 3000)),
+  );
+  f.write(shared('B', 102_000));
+  expect(channelFrontiers(f)).toEqual([
+    {
+      source: 'test-source',
+      place: 'A',
+      inputFrontier: 33,
+      coveredFrontier: 0,
+    },
+    { source: 'test-source', place: 'B', inputFrontier: 1, coveredFrontier: 0 },
+  ]);
+  f.jobs.start();
+  try {
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(refresh.map(({ pending }) => pending)).toEqual([1, 1, 0]);
+    expect(refresh[0]!.frontiers).toMatchObject([
+      { place: 'A', coveredFrontier: 0 },
+      { place: 'B', coveredFrontier: 1 },
+    ]);
+    expect(refresh[1]!.frontiers).toEqual(refresh[0]!.frontiers);
+    expect(refresh[2]!.frontiers).toMatchObject([
+      { place: 'A', coveredFrontier: 33 },
+      { place: 'B', coveredFrontier: 1 },
+    ]);
+
+    f.db.transaction((tx) =>
+      f.conversations.grouping!.accessChanged(
+        tx,
+        { sourceId: 'test-source' },
+        true,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(scope).toEqual([
+      expect.objectContaining({ source: 'test-source', before: 9_000_000 }),
+      null,
+    ]);
+    expect(groupingCarriers(f, 'scope')).toEqual([]);
+
+    f.write(
+      edits(
+        message('B', '102000.000000'),
+        'Removed the shared citation',
+        '102100.000000',
+      ),
+    );
+    expect(groupingCarriers(f, 'reference-removed')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(removed).toEqual([
+      {
+        namespace: 'linear',
+        identifier: 'SHARED-1',
+        after: { id: a.sort()[31], position: 0 },
+      },
+      null,
+    ]);
+    expect(groupingCarriers(f, 'reference-removed')).toEqual([]);
+    expect(noCall).not.toHaveBeenCalled();
+  } finally {
+    await stopGrouping(f);
+  }
+});
+
+test('joining across channels commits the replacement split with the join', async () => {
+  groupingTime();
+  const calls: string[] = [];
+  const joined: { owner: string; carriers: unknown[] }[] = [];
+  const f = timedGrouping(
+    scripted((prompt, ids) => {
+      const pair = prompt.startsWith('grouping-pair');
+      calls.push(pair ? 'pair' : 'split');
+      return pair
+        ? same(ids)
+        : { segments: [{ messageIds: ids, outcome: 'Rollout' }] };
+    }),
+    (event) => {
+      if (event.event !== 'commit' || event.type !== groupingType('judge'))
+        return;
+      if (!calls.includes('split') && f.conversation(a) === f.conversation(b))
+        joined.push({
+          owner: f.conversation(a),
+          carriers: groupingCarriers(f, 'judge').map(({ payload }) =>
+            JSON.parse(payload),
+          ),
+        });
+    },
+  );
+  f.channel('A');
+  f.channel('B');
+  const a = f.write(message('A', '1.000000'));
+  f.write(message('A', '2.000000', '1.000000'));
+  f.write(message('A', '3.000000', '1.000000'));
+  const b = f.write(citing('B', '4.000000', 'A/1.000000'));
+  f.write(message('B', '5.000000', '4.000000'));
+  f.write(message('B', '6.000000', '4.000000'));
+  expect(f.conversation(a)).not.toBe(f.conversation(b));
+  f.jobs.start();
+  try {
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls).toEqual(['pair', 'split']);
+    expect(joined[0]).toEqual({
+      owner: f.conversation(a),
+      carriers: [{ kind: 'split', conversation: f.conversation(a) }],
+    });
+    expect(groupingCarriers(f, 'judge')).toEqual([]);
+  } finally {
+    await stopGrouping(f);
+  }
+});
+
+test('a new message on a finished outcome holds the channel through intake, refresh, and its required check', async () => {
+  groupingTime();
+  const checked: string[][] = [];
+  const refreshed: {
+    frontiers: ReturnType<typeof channelFrontiers>;
+    judges: unknown[];
+  }[] = [];
+  const f = timedGrouping(
+    scripted((_prompt, ids) => {
+      checked.push(ids);
+      return { segments: [{ messageIds: ids, outcome: 'Rollout' }] };
+    }),
+    (event) => {
+      if (event.event === 'commit' && event.type === groupingType('refresh'))
+        refreshed.push({
+          frontiers: channelFrontiers(f),
+          judges: groupingCarriers(f, 'judge').map(({ payload }) =>
+            JSON.parse(payload),
+          ),
+        });
+    },
+    ':memory:',
+    true,
+    inertGeneration,
+  );
+  f.channel('A');
+  const root = f.write(message('A', '1.000000'));
+  const owner = f.conversation(root);
+  // Stand in for Lifecycle's finished-outcome gate at the writer observer seam.
+  f.conversations.observeProjection({
+    admitNewMessages(tx, messages) {
+      for (const id of messages)
+        if (componentOf(tx.db, id) === owner)
+          f.conversations.reconsiderAfterOutcome(tx, owner, [id]);
+    },
+    seed() {},
+    reconcile() {},
+    project: () => ({}),
+    wakeSource() {},
+  });
+  f.jobs.start();
+  try {
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(checked).toHaveLength(0);
+    const [before] = channelFrontiers(f);
+    expect(before).toMatchObject({ inputFrontier: 1, coveredFrontier: 1 });
+
+    // Keep the real recheck pending until after the refresh so we can observe
+    // the same obligation on either side of advancing the input frontier.
+    f.db.transaction((tx) => {
+      for (const key of ['groupingQuietMs', 'groupingMaxWaitMs'])
+        expect(
+          f.config.putInTransaction(tx, 'conversations', key, 500, Date.now())
+            .ok,
+        ).toBe(true);
+    });
+    const late = f.write(message('A', '2.000000', '1.000000'));
+    expect(channelFrontiers(f)).toEqual([{ ...before, inputFrontier: 2 }]);
+    const obligation = { kind: 'split', conversation: owner };
+    expect(
+      groupingCarriers(f, 'judge').map(({ payload }) => JSON.parse(payload)),
+    ).toEqual([obligation]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(checked).toHaveLength(0);
+    expect(refreshed.at(-1)).toEqual({
+      frontiers: [{ ...before, inputFrontier: 2, coveredFrontier: 2 }],
+      judges: [obligation],
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(checked).toHaveLength(1);
+    expect(groupingCarriers(f, 'judge')).toEqual([]);
+    expect(
+      f.db.read((db) => db.select().from(groupingAfterOutcome).all()),
+    ).toEqual([{ message: late, checked: true }]);
+  } finally {
+    await stopGrouping(f);
+  }
+});
+
+test.each(['timeout', 'unusable', 'no-change'] as const)(
+  'the grouping writer records judge progress only for a saved usable answer (%s)',
+  async (answer) => {
+    groupingTime();
+    const readClock: ReturnType<typeof groupingClock>[] = [];
+    const respond = scripted(() => ({
+      relation: 'neither',
+      confidence: 'high',
+      supportingMessageIds: [],
+    }));
+    const f = timedGrouping(async (...args) => {
+      readClock.push(groupingClock(f));
+      if (answer === 'timeout') throw new Error('fixture timeout');
+      if (answer === 'unusable')
+        return blocked(modelInputWait(modelInputKey(args[0].job.key)));
+      return respond(...args);
+    });
+    f.channel('A');
+    f.channel('B');
+    const a = f.write(message('A', '1.000000'));
+    const b = f.write(citing('B', '2.000000', 'A/1.000000'));
+    f.db.transaction((tx) =>
+      tx.db.run(
+        sql`UPDATE ai_order_clock SET judge_ms = 5000, vector_ms = 9000 WHERE id = 1`,
+      ),
+    );
+    const before = groupingClock(f);
+    f.jobs.start();
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(readClock[0]).toMatchObject({ judgeMs: 5000, judgeProgress: 0 });
+      const after = groupingClock(f);
+      expect(after).toMatchObject({
+        judgeMs: answer === 'no-change' ? 0 : before.judgeMs,
+        judgeProgress: answer === 'no-change' ? 1 : 0,
+        vectorMs: before.vectorMs,
+        vectorProgress: 0,
+      });
+      expect(f.conversation(a)).not.toBe(f.conversation(b));
+      expect(
+        f.db.read((db) => db.select().from(groupingJudgments).all()),
+      ).toHaveLength(answer === 'no-change' ? 1 : 0);
+      if (answer === 'timeout')
+        expect(groupingCarriers(f, 'judge')).toEqual([
+          expect.objectContaining({ state: 'pending' }),
+        ]);
+      else if (answer === 'unusable')
+        expect(groupingCarriers(f, 'judge')).toEqual([
+          expect.objectContaining({ state: 'blocked' }),
+        ]);
+      else expect(groupingCarriers(f, 'judge')).toEqual([]);
+    } finally {
+      await stopGrouping(f);
+    }
+  },
+);
+
 test('model joins cited slices, suppresses stale proof on an uncited edit, then reuses shared identity', async () => {
   let dispatched = 0;
   let release: (() => void) | undefined;
@@ -2389,6 +2886,14 @@ test('vector publication resumes the 72-hour, 0.65 similarity obligation without
     {
       changed: () => ++position,
       compare: (db, a, b) => {
+        if (
+          db.get(sql`
+          SELECT 1 FROM conversation_grouping_parts p
+          JOIN conversation_units u ON u.id = p.unit_id
+          WHERE p.id IN (${a}, ${b}) AND u.place_id = 'UNRELATED'
+        `)
+        )
+          return { status: 'none' };
         if (!ready) return { status: 'pending' };
         const support = [...new Set([a, b])].map((id) => {
           const anchor = db
@@ -2436,13 +2941,16 @@ test('vector publication resumes the 72-hour, 0.65 similarity obligation without
   );
   f.channel('A');
   f.channel('B');
+  f.channel('UNRELATED');
   const author = identity('person');
   const a = f.write({ ...message('A', '1.000000'), author });
   const b = f.write({ ...message('B', '259201.000000'), author });
+  const unrelated = f.write(message('UNRELATED', '2.000000'));
   f.jobs.start();
   try {
     await vi.waitFor(() =>
-      expect(similarityStates(f)).toEqual([
+      expect(similarityStates(f).sort()).toEqual([
+        'none',
         'pending_vectors',
         'pending_vectors',
       ]),
@@ -2451,14 +2959,32 @@ test('vector publication resumes the 72-hour, 0.65 similarity obligation without
     // Each unit holds its own obligation; no pair exists until a vector does.
     expect(pairWorks(f)).toEqual([]);
     expect(dispatched).toBe(0);
+    f.db.transaction((tx) =>
+      tx.db.run(
+        sql`UPDATE ai_order_clock SET vector_ms = 5000, judge_ms = 9000 WHERE id = 1`,
+      ),
+    );
+    const publish = (anchor: string) =>
+      f.db.transaction((tx) => {
+        const row = tx.db
+          .select()
+          .from(groupingParts)
+          .where(eq(groupingParts.anchor, anchor))
+          .get()!;
+        f.conversations.grouping!.vectorChanged(tx, row.id);
+      });
+    publish(unrelated);
+    expect(groupingClock(f)).toMatchObject({
+      vectorMs: 5000,
+      vectorProgress: 0,
+    });
     ready = true;
-    f.db.transaction((tx) => {
-      const row = tx.db
-        .select()
-        .from(groupingParts)
-        .where(eq(groupingParts.anchor, a))
-        .get()!;
-      f.conversations.grouping!.vectorChanged(tx, row.id);
+    publish(a);
+    expect(groupingClock(f)).toMatchObject({
+      vectorMs: 0,
+      vectorProgress: 1,
+      judgeMs: 9000,
+      judgeProgress: 0,
     });
     await vi.waitFor(() =>
       expect(f.read(f.address(b))).toMatchObject({
@@ -3782,6 +4308,19 @@ test('an unsupported partial partition keeps its window pending until the eviden
     expect(f.read(saved)).toMatchObject({
       row: { visibleMessageIds: [...history, ...fresh], links: [] },
     });
+    expect(
+      f.db.read((db) =>
+        db
+          .select()
+          .from(groupingWork)
+          .where(eq(groupingWork.kind, 'split'))
+          .all(),
+      ),
+    ).toEqual([expect.objectContaining({ state: 'dirty' })]);
+    expect(groupingCarriers(f, 'judge')).toEqual([]);
+    const [frontier] = channelFrontiers(f);
+    expect(frontier).toMatchObject({ place: 'LONG' });
+    expect(frontier!.coveredFrontier).toBe(frontier!.inputFrontier);
 
     f.db.transaction((tx) => f.conversations.grouping!.seed(tx));
     await groupingIdle(f);

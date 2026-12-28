@@ -486,7 +486,7 @@ export function aiOrderPolicy(
       }
     },
     optedIn: ({ type }) => !!stepOf(type) || type === grouping + 'judge',
-    snapshot(db, rows, now) {
+    snapshot(db, rows, now, destinationReady) {
       const ranks = new Map<number, ModelRank | null>();
       const binding = currentConversationBinding(db);
       if (!binding) {
@@ -560,32 +560,41 @@ export function aiOrderPolicy(
       let frontMask = 0;
       let frontCohort = 0;
       let nextDue = Infinity;
-      const heads = new Map<string, number>();
-      for (const { row, address, recipe, step } of checks) {
-        if (step === 1 && recipe === 'ask-generation' && row.notBefore <= now)
-          heads.set(address, 1);
-        if (row.state === 'running')
-          heads.set(address, Math.min(heads.get(address) ?? Infinity, step));
-      }
+      const running = new Map<string, number>();
+      const asks = new Map<string, Check>();
       const destinations = new Set<string>();
+      for (const check of checks) {
+        const { row, address, recipe, step, destination } = check;
+        if (!destinations.has(destination)) {
+          ensure(destination.slice(3));
+          destinations.add(destination);
+        }
+        if (recipe === 'ask-generation' && row.notBefore <= now) {
+          asks.set(address, check);
+          // Debounce can end even when the destination is still full.
+          if (row.runAfter > now) nextDue = Math.min(nextDue, row.runAfter);
+        }
+        if (row.state === 'running')
+          running.set(
+            address,
+            Math.min(running.get(address) ?? Infinity, step),
+          );
+      }
       for (const check of checks) {
         const { row, address } = check;
         const owner = owners.get(address);
         if (!owner) continue;
         const rank = withRank(check, owner);
-        destinations.add(check.destination);
         const mask = owner.channels.reduce(
           (bits, place) => bits | (places.get(place ?? '') ?? 0),
           0,
         );
         const waiting = effective(mask, owner.frontMs, clocks);
-        const previousStep = heads.get(rank.address);
+        const ask = asks.get(address);
+        const runningStep = running.get(address) ?? Infinity;
         if (waiting) {
           ranks.set(row.id, null);
-          if (
-            row.state !== 'running' &&
-            (previousStep === undefined || rank.step <= previousStep)
-          ) {
+          if (row.state !== 'running' && rank.step <= (ask ? 1 : runningStep)) {
             if (due(row) <= now) {
               if (!front || compareModelRank(rank, front) < 0) {
                 front = rank;
@@ -604,13 +613,22 @@ export function aiOrderPolicy(
               }
             } else nextDue = Math.min(nextDue, due(row));
           }
-        } else if (
-          previousStep !== undefined &&
-          rank.step > previousStep &&
-          (rank.step === 3 || rank.step === 4 || rank.step === 2)
-        ) {
-          ranks.set(row.id, null);
-        } else ranks.set(row.id, rank);
+        } else {
+          // Attention consumes asks. Details and outcome only owe asks a turn:
+          // honor debounce, but don't wait on a due ask's busy *other* connection.
+          const askTurn =
+            ask &&
+            (rank.step === 2 ||
+              due(ask.row) > now ||
+              ask.destination === check.destination ||
+              !destinationReady ||
+              destinationReady(ask.destination));
+          const held =
+            rank.step >= 2 &&
+            rank.step <= 4 &&
+            (rank.step > runningStep || askTurn);
+          ranks.set(row.id, held ? null : rank);
+        }
       }
       const inherited = new Map<number, ModelRank>();
       for (const fact of facts) {
@@ -640,7 +658,10 @@ export function aiOrderPolicy(
           const choice = routes.get(judgeRecipe(JSON.parse(row.payload)))!;
           if (!choice.ready) continue;
           const connection = choice.connection!;
-          destinations.add('ai:' + connection);
+          if (!destinations.has('ai:' + connection)) {
+            ensure(connection);
+            destinations.add('ai:' + connection);
+          }
           ranks.set(row.id, {
             live: parent?.live ?? -1,
             latest: parent?.latest ?? null,
@@ -654,7 +675,6 @@ export function aiOrderPolicy(
         }
       }
 
-      for (const destination of destinations) ensure(destination.slice(3));
       const frontAddress = front?.address ?? null;
       const frontMs = front ? owners.get(front.address)!.frontMs : 0;
       const changed =

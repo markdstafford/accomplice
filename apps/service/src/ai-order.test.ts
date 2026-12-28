@@ -91,6 +91,111 @@ function candidates(db: ApplicationDatabase) {
 }
 
 const close: (() => void | Promise<void>)[] = [];
+function worker(db: ApplicationDatabase, claims: string[] = []) {
+  const jobs = new Jobs(db, {
+    clock: {
+      now: () => Date.now(),
+      timer(ms, cb) {
+        const timer = setTimeout(cb, ms);
+        return () => clearTimeout(timer);
+      },
+    },
+    log: (event) => {
+      if (event.event === 'claim' && event.type) claims.push(event.type);
+    },
+    onFatal: () => {
+      throw new Error('test worker failed');
+    },
+  });
+  close.push(async () => {
+    const stopped = jobs.stop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await stopped;
+  });
+  return jobs;
+}
+
+function fakeChecks(
+  db: ApplicationDatabase,
+  jobs: Jobs,
+  onSend: (request: Parameters<CallPort>[0]) => void,
+) {
+  const dispatch = new AiDispatchWriter(
+    db,
+    jobs,
+    unblockCheck(jobs),
+    undefined,
+    () => Date.now(),
+  );
+  const model: CallPort = async (request) => {
+    const choice = dispatch.inspect(request);
+    if (choice.status !== 'inspect') {
+      if (choice.status === 'dispatch') throw new Error('unexpected inspect');
+      return choice;
+    }
+    const { connection } = choice.value;
+    const ready = dispatch.begin({
+      request,
+      observed: {
+        binding: connection.binding,
+        generation: connection.generation,
+        keyPresent: true,
+      },
+    });
+    if (ready.status !== 'dispatch') {
+      if (ready.status === 'inspect') throw new Error('unexpected begin');
+      return ready;
+    }
+    onSend(request);
+    return {
+      status: 'response',
+      body: '{"ok":true}',
+      finishedAtMs: Date.now(),
+      tokens: { input: 1, output: 1, cacheRead: null, cacheWrite: null },
+      delivery: { handoff: 'confirmed' },
+    };
+  };
+  const ai = new AiJobs(db, jobs, model, dispatch);
+  jobs.orderModelWork(
+    aiOrderPolicy(db, dispatch.runtime, (id) => aiDestination(jobs, id)),
+  );
+  const current = {
+    accessIntact: () => true,
+    notSuperseded: () => true,
+    inputsUnchanged: () => true,
+  };
+  const payload = z.object({
+    address: z.string().optional(),
+    kind: z.string().optional(),
+    parts: z.array(z.string()).optional(),
+  });
+  function register(type: string, recipe: Recipe) {
+    jobs.defineJobType({
+      type,
+      payload,
+      priorityClass: 'background',
+      retry: { kind: 'never' },
+      onLeaseExpired: 'dead',
+      debounceMs: 0,
+      maxWaitMs: 0,
+      async handler(ctx, input) {
+        const result = await ai.generateStructured(
+          ctx,
+          recipe,
+          'Fixture command.',
+          z.strictObject({ ok: z.literal(true) }),
+          current,
+          input,
+        );
+        if (result.kind === 'blocked' || result.kind === 'deferred')
+          return result;
+        if (result.kind === 'result') ctx.commitIfCurrent(current, () => {});
+      },
+    });
+  }
+  return { dispatch, register };
+}
+
 function fixture() {
   const db = new ApplicationDatabase(':memory:');
   close.push(() => db.close());
@@ -222,23 +327,7 @@ test.each(['enable', 'raise', 'reset'] as const)(
     vi.setSystemTime(now);
     const { db, setup } = fixture();
     setup.configure({ enabled: false });
-    const jobs = new Jobs(db, {
-      clock: {
-        now: () => Date.now(),
-        timer(ms, cb) {
-          const timer = setTimeout(cb, ms);
-          return () => clearTimeout(timer);
-        },
-      },
-      onFatal: () => {
-        throw new Error('test worker failed');
-      },
-    });
-    close.push(async () => {
-      const stopped = jobs.stop();
-      await vi.advanceTimersByTimeAsync(5_000);
-      await stopped;
-    });
+    const jobs = worker(db);
     const destination = setup.connection('scripted').id;
     jobs.defineDestination('ai:' + destination, {
       burst: 1,
@@ -246,59 +335,6 @@ test.each(['enable', 'raise', 'reset'] as const)(
       maxInFlight: 1,
     });
     const sends: string[] = [];
-    const dispatch = new AiDispatchWriter(
-      db,
-      jobs,
-      unblockCheck(jobs),
-      undefined,
-      () => Date.now(),
-    );
-    const model: CallPort = async (request) => {
-      const choice = dispatch.inspect(request);
-      if (choice.status !== 'inspect') {
-        if (choice.status === 'dispatch') throw new Error('unexpected inspect');
-        return choice;
-      }
-      const { connection } = choice.value;
-      const ready = dispatch.begin({
-        request,
-        observed: {
-          binding: connection.binding,
-          generation: connection.generation,
-          keyPresent: true,
-        },
-      });
-      if (ready.status !== 'dispatch') {
-        if (ready.status === 'inspect') throw new Error('unexpected begin');
-        return ready;
-      }
-      sends.push(
-        request.recipe === 'grouping-pair'
-          ? 'judge'
-          : request.owner?.address + ':' + recipes.indexOf(request.recipe!),
-      );
-      return {
-        status: 'response',
-        body: '{"ok":true}',
-        finishedAtMs: Date.now(),
-        tokens: { input: 1, output: 1, cacheRead: null, cacheWrite: null },
-        delivery: { handoff: 'confirmed' },
-      };
-    };
-    const ai = new AiJobs(db, jobs, model, dispatch);
-    jobs.orderModelWork(
-      aiOrderPolicy(db, dispatch.runtime, (id) => aiDestination(jobs, id)),
-    );
-    const current = {
-      accessIntact: () => true,
-      notSuperseded: () => true,
-      inputsUnchanged: () => true,
-    };
-    const payload = z.object({
-      address: z.string().optional(),
-      kind: z.string().optional(),
-      parts: z.array(z.string()).optional(),
-    });
     const types = [judge, asks, attention, details, outcome];
     const recipes: Recipe[] = [
       'grouping-pair',
@@ -307,29 +343,14 @@ test.each(['enable', 'raise', 'reset'] as const)(
       'properties',
       'outcome-evidence',
     ];
-    for (const type of types)
-      jobs.defineJobType({
-        type,
-        payload,
-        priorityClass: 'background',
-        retry: { kind: 'never' },
-        onLeaseExpired: 'dead',
-        debounceMs: 0,
-        maxWaitMs: 0,
-        async handler(ctx, input) {
-          const result = await ai.generateStructured(
-            ctx,
-            recipes[types.indexOf(type)]!,
-            'Fixture command.',
-            z.strictObject({ ok: z.literal(true) }),
-            current,
-            input,
-          );
-          if (result.kind === 'blocked' || result.kind === 'deferred')
-            return result;
-          if (result.kind === 'result') ctx.commitIfCurrent(current, () => {});
-        },
-      });
+    const { dispatch, register } = fakeChecks(db, jobs, (request) =>
+      sends.push(
+        request.recipe === 'grouping-pair'
+          ? 'judge'
+          : request.owner?.address + ':' + recipes.indexOf(request.recipe!),
+      ),
+    );
+    types.forEach((type, i) => register(type, recipes[i]!));
     // The fixture's source records can seed other types; only these synthetic
     // handoff carriers belong to the scheduling trace.
     db.transaction((tx) => {
@@ -366,6 +387,95 @@ test.each(['enable', 'raise', 'reset'] as const)(
       ...[2, 1].flatMap((i) =>
         [1, 2, 3, 4].map((step) => address(i) + ':' + step),
       ),
+    ]);
+  },
+);
+
+test.each([
+  [attention, 'unstructured-rules'],
+  [asks, 'ask-generation'],
+] as const)(
+  'details sends once while %s on the same conversation waits for a full destination',
+  async (earlier, recipe) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(now);
+    const { db, setup } = fixture();
+    setup.connect('stalled', 'other-model', {
+      baseAddress: 'http://127.0.0.1:9998/v1',
+    });
+    setup.configure({ checks: { [recipe]: 'stalled' } });
+    const claims: string[] = [];
+    const checkClaims = () =>
+      claims.filter((type) => [asks, attention, details].includes(type));
+    const sends: (Recipe | undefined)[] = [];
+    const jobs = worker(db, claims);
+    const { register } = fakeChecks(db, jobs, ({ recipe }) =>
+      sends.push(recipe),
+    );
+    register(earlier, recipe);
+    register(details, 'properties');
+    if (earlier === asks) register(attention, 'unstructured-rules');
+
+    const destination = aiDestination(jobs, setup.connection('stalled').id);
+    const release = Promise.withResolvers<void>();
+    const occupying = 'fixture.occupy-destination';
+    let occupied = 0;
+    jobs.defineJobType({
+      type: occupying,
+      payload: z.strictObject({}),
+      priorityClass: 'normal',
+      retry: { kind: 'never' },
+      onLeaseExpired: 'dead',
+      debounceMs: 0,
+      maxWaitMs: 0,
+      async handler(ctx) {
+        await ctx.call(destination, async () => {
+          occupied++;
+          await release.promise;
+        });
+      },
+    });
+    db.transaction((tx) => {
+      tx.db.run(sql`DELETE FROM jobs`);
+      conversation(tx, 1);
+      for (let i = 0; i < 2; i++)
+        jobs.enqueue(tx, {
+          type: occupying,
+          key: occupying + ':' + i,
+          payload: {},
+        });
+    });
+    jobs.start();
+    try {
+      await vi.advanceTimersByTimeAsync(50);
+      expect(occupied).toBe(2);
+      db.transaction((tx) => {
+        for (const type of earlier === asks
+          ? [asks, attention, details]
+          : [attention, details])
+          pending(tx, type, { address: address(1) });
+        if (earlier === asks)
+          tx.db.run(
+            sql`UPDATE jobs SET run_after = ${now + 1000} WHERE type = ${asks}`,
+          );
+        jobs.wakeModelWork(tx);
+      });
+      if (earlier === asks) {
+        await vi.advanceTimersByTimeAsync(500);
+        expect(sends).toEqual([]);
+        expect(checkClaims()).toEqual([]);
+      }
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sends).toEqual(['properties']);
+      expect(checkClaims()).toEqual([details]);
+    } finally {
+      release.resolve();
+    }
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sends).toEqual([
+      'properties',
+      recipe,
+      ...(earlier === asks ? ['unstructured-rules'] : []),
     ]);
   },
 );

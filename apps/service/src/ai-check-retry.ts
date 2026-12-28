@@ -875,7 +875,7 @@ export class AiCheckRetries {
       const dueCheck = tx.db.get(sql`SELECT 1 FROM ai_check_retry WHERE
         destination = ${destination} AND state = 'waiting' AND due_at <= ${now}
         AND recipe IS NOT NULL LIMIT 1`);
-      const order = dueCheck && retryGroupingOrder(tx.db, now);
+      const order = dueCheck ? retryGroupingOrder(tx.db, now) : undefined;
       const rankedGrouping =
         order && order.ranks.size
           ? JSON.stringify(Object.fromEntries(order.ranks))

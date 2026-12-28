@@ -158,6 +158,19 @@ export class Jobs {
       this.#queue.database.afterCommit(tx, this.#wakeForModelWork);
   }
 
+  #destinationReadiness() {
+    const ready = new Map<string, boolean>();
+    return (destination: string) => {
+      let available = ready.get(destination);
+      if (available === undefined) {
+        available =
+          this.#destinations.readyAt(destination) <= this.#clock.now();
+        ready.set(destination, available);
+      }
+      return available;
+    };
+  }
+
   /** Read current contenders just before a provider send, without advancing clocks. */
   modelTurn(
     db: ReadDatabase,
@@ -168,6 +181,7 @@ export class Jobs {
     if (!active || !this.#modelWork) return true;
     if (!active.ranked) return !this.#modelWork.optedIn?.(active.claim);
     const now = this.#clock.now();
+    const destinationReady = this.#destinationReadiness();
     const rows = this.#queue.candidates(db);
     const preparing = [...this.#active.values()]
       .filter(
@@ -183,6 +197,7 @@ export class Jobs {
       db,
       [...rows, ...preparing, active.claim],
       now,
+      destinationReady,
     );
     const own = ranks.get(job.id);
     if (!own || own.destination !== destination) return false;
@@ -192,9 +207,13 @@ export class Jobs {
     ].some((row) => {
       if (due(row) > now) return false;
       const other = ranks.get(row.id);
+      // The current reservation can yield to a same-destination contender.
+      // It can't make room on a different, busy connection.
       return (
         !!other &&
-        (other.destination === destination || other.address === own.address) &&
+        (other.destination === destination ||
+          (other.address === own.address &&
+            (!other.destination || destinationReady(other.destination)))) &&
         (compareModelRank(other, own) ||
           due(row) - due(active.claim) ||
           row.id - job.id) < 0
@@ -531,6 +550,7 @@ export class Jobs {
                   .map(({ claim }) => claim),
               ],
               now,
+              this.#destinationReadiness(),
             ),
           )
         : undefined;

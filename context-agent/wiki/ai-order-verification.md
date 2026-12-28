@@ -59,3 +59,12 @@ With the existing installed packages, direct unit runs passed for Jobs (40), Con
 (105 passed, one skipped), Slack (97), Contract (29), the focused service suites (59), and
 Mac AI Settings (38). Direct TypeScript, generated OpenAPI, and Drizzle snapshot checks
 also passed. These checks are not a substitute for the verifier's unrun groups.
+
+The follow-up runs the real send permit with two occupied places on one provider and
+one shared conversation. Details sends on the healthy provider in one claim, including
+when the stalled check is an ask that first gets its normal debounce turn. Attention
+still waits for the ask. Direct reruns passed Jobs (40), Conversations (112 passed,
+one skipped), focused service (58), and type checks for those three projects. The new
+writer cases cover seed restart, channel coverage and paged work, join and outcome
+follow-ups, and judge/vector progress. `pnpm verify` hit the same store lock and local
+packaging limits.

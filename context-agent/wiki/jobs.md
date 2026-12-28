@@ -247,3 +247,10 @@ an unused reservation on no-op, abort, changed route or a lost claim. The runnin
 released during provider work and reacquired for publication as before. The send permit
 checks current ranked contenders before accepting the handoff. A lost turn defers without
 retaining an attempt or spending a daily place.
+
+The final turn still compares same-destination contenders against the reserved place.
+On a different destination, a pending same-conversation check competes only if that
+destination can reserve now. The service applies that same rule to a due ask's turn
+before details and outcome. It wakes at the end of ordinary ask debounce even when the
+ask's destination is full. Attention's ask dependency and grouping clocks do not use
+momentary limiter capacity.

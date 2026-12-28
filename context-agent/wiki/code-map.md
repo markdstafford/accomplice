@@ -1599,8 +1599,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `apps/service/src/ai-order.ts` composes the batched rank/settlement overlay and
   uses its predicate for the Settings grouping count. `ai-jobs.ts` checks the final
   turn inside the guarded send permit; `ai-check-retry.ts` ranks eligible due retries.
+  The overlay uses worker-supplied limiter readiness for due ask ordering across
+  destinations, independently of attention's ask dependency and grouping clocks.
 - `packages/jobs/src/ready-model-work.ts` is the narrow worker hook.
-  `worker.ts` retains lane arbitration and replay turns; `destinations.ts`
+  `worker.ts` retains lane arbitration and replay turns, and excludes pending
+  checks on full sibling destinations from the final turn. `destinations.ts`
   exposes a non-waiting reservation on the existing limiter.
 - `packages/conversations/src/ai-order.ts` owns live-trigger transfers and persisted
   message times with projected membership. `grouping/writer.ts` owns channel

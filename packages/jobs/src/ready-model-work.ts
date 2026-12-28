@@ -31,6 +31,9 @@ export interface ReadyModelWork {
     db: ReadDatabase,
     candidates: readonly ModelCandidate[],
     now: number,
+    // A dispatch snapshot can distinguish a due cross-destination contender
+    // from one that cannot reserve its connection. Clock readiness ignores this.
+    destinationReady?: (destination: string) => boolean,
   ): {
     ranks: ReadonlyMap<number, ModelRank | null>;
     checkpointAt?: number;

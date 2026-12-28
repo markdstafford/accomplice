@@ -611,3 +611,8 @@ priority, like the other grouping maintenance jobs.
 The writer resets judge elapsed time only when it saves a usable judgment, including
 no-change. The existing serving-vector publication hook resets vector elapsed time when
 grouping is waiting for that part. Resetting a clock is not a new grouping obligation.
+
+`conversations.test.ts` observes these facts at real writer commits: partial pages retain
+their remaining carrier, a join commits its split before clearing the pair, and intake
+after a finished outcome retains the required check as coverage advances. Its restart
+fixture reopens SQLite on the saved seed cursor and verifies no reseed after completion.

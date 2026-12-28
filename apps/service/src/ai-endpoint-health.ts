@@ -53,7 +53,7 @@ type Runtime = typeof aiEndpointRuntime.$inferSelect;
 type Operation = Runtime['operation'];
 const probeType = 'ai.endpoint.probe';
 const probeKey = (id: string) => probeType + ':' + id;
-const diagnosticType = 'ai.timeout.diagnostic';
+export const diagnosticType = 'ai.timeout.diagnostic';
 const diagnosticKey = (id: string) => diagnosticType + ':' + id;
 export const rejectionCapacityWait = (id: string, operation: Operation) =>
   'ai-rejection-capacity:' + id + ':' + operation;

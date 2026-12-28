@@ -230,7 +230,9 @@ test.each([
     const s = (service = aiService());
     s.answers.models = answer;
     await expect(provider(s, 'One', 'first')).rejects.toThrow(code);
-    expect(s.writer.read({ kind: 'connections' }).body).toEqual({ items: [] });
+    expect(s.writer.read({ kind: 'connections' }).body).toMatchObject({
+      items: [],
+    });
   },
 );
 

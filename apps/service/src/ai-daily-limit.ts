@@ -44,6 +44,30 @@ export function dailyCheckStatus(db: ReadDatabase, now: number) {
   };
 }
 
+/** What a conversation takes on average, until there is enough to go by. */
+export const usualChecksPerConversation = 7;
+const enough = { days: 7, conversations: 50 };
+const detailsJob = 'conversations.conversation-properties:';
+/**
+ * The checks that a conversation took lately. Every one that is finished gets
+ * a details check, so those say how many there were.
+ */
+export function checksPerConversation(db: ReadDatabase, now: number) {
+  const recent = countedSends(now - enough.days * 86_400_000, now);
+  const { sends, conversations } = db.get<{
+    sends: number;
+    conversations: number;
+  }>(sql`SELECT
+    (SELECT count(*) FROM ${recent}) AS sends,
+    (SELECT count(DISTINCT (SELECT j.key FROM jobs j WHERE j.id = u.job_id
+        AND j.key LIKE ${detailsJob + '%'})) FROM ${recent}
+      AND u.task = 'conversation-properties' AND u.outcome = 'success'
+    ) AS conversations`)!;
+  return conversations < enough.conversations
+    ? usualChecksPerConversation
+    : sends / conversations;
+}
+
 export type DailyCheckStatus = ReturnType<typeof dailyCheckStatus>;
 
 /** Work waits here until the day has room again. No attempt is spent. */

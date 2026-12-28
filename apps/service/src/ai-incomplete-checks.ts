@@ -20,6 +20,8 @@ import {
   retryExecutionExhausted,
   retryStopCurrent,
 } from './ai-check-retry.js';
+import { dailyCheckStatus, dailyLimitWait } from './ai-daily-limit.js';
+import { diagnosticType } from './ai-endpoint-health.js';
 import { readCheckTitle } from './view-rest.js';
 import {
   blockedCheck,
@@ -77,6 +79,7 @@ type Saved = {
   providerPaused: 0 | 1;
   review: 0 | 1;
   saving: 0 | 1;
+  day: 0 | 1;
   setup: 'setup' | 'off' | null;
 };
 const checkpoint = (row: Saved): Anchor => [
@@ -126,10 +129,17 @@ const waitingCheck = sql`(
   ((j.state IN ('pending', 'running', 'blocked') AND j.last_trigger_seq = r.trigger)
     OR ${retryCanRebind} OR ${retryCoalesced}) AND r.state IN ('waiting', 'released'))`;
 
+const forDay = (job: SQL) =>
+  sql`(${job}.state = 'blocked' AND ${job}.blocked_reason = ${dailyLimitWait})`;
+/** Asked within its own job, which waits for the day to have room. */
+const heldForDay = sql`(r.state = 'inline' AND j.last_trigger_seq = r.trigger
+  AND ${forDay(sql`j`)})`;
+
 /**
  * How many checks wait for each connection, and how many conversations have
  * one. A step counts for the connection it is set to use now. Work that has
  * no saved check yet, because its step has no model, is counted by its job.
+ * A check that only waits for the day waits for no connection.
  */
 export function countWaiting(db: ReadDatabase) {
   const checks = new Map<string, number>();
@@ -138,21 +148,22 @@ export function countWaiting(db: ReadDatabase) {
   const rows = db.all<{
     key: string;
     saved: 0 | 1;
+    day: 0 | 1;
     recipe: Recipe;
     address: string | null;
   }>(sql`
-    SELECT r.logical_key AS key, 1 AS saved, r.recipe AS recipe, r.address AS address
+    SELECT r.logical_key AS key, 1 AS saved, r.state = 'inline' AS day, r.recipe AS recipe, r.address AS address
     FROM ai_check_retry r
     LEFT JOIN jobs j ON j.id = r.job_id
     LEFT JOIN conversation_projected_rows c
       ON c.viewer = r.viewer AND c.address = r.address
     WHERE r.recipe IS NOT NULL
       AND r.viewer = ${binding.viewer} AND r.source = ${binding.sourceId}
-      AND ${waitingCheck}
+      AND (${waitingCheck} OR ${heldForDay})
       AND CASE WHEN r.address IS NULL THEN ${provenEvidence}
         ELSE c.address IS NOT NULL AND ${visibleConversation(sql`r.source`)} END
     UNION ALL
-    SELECT j.key, 0, substr(j.blocked_reason, ${blockedCheckPrefix.length + 1}), c.address
+    SELECT j.key, 0, 0, substr(j.blocked_reason, ${blockedCheckPrefix.length + 1}), c.address
     -- CROSS keeps the few blocked jobs outside. The other way round, SQLite
     -- reads all of them again for every conversation.
     FROM jobs j
@@ -170,8 +181,9 @@ export function countWaiting(db: ReadDatabase) {
   );
   const seen = new Set<string>();
   const conversations = new Set<string>();
-  for (const { key, saved, recipe, address } of rows) {
+  for (const { key, saved, day, recipe, address } of rows) {
     if (address) conversations.add(address);
+    if (day) continue;
     const check = saved ? key : logicalKeyFor(key);
     if (seen.has(check)) continue;
     seen.add(check);
@@ -224,6 +236,7 @@ export function readIncompleteChecks(
   )`;
   const live = sql`(
     ${waitingCheck}
+    OR ${heldForDay}
     OR ${retryStopCurrent}
     OR (r.state = 'sending' AND ${storage})
     OR ${exhausted}
@@ -240,11 +253,25 @@ export function readIncompleteChecks(
       AND json_extract(c.pause, '$.reason') = 'review-required'))`;
   const diagnosticPending = sql`EXISTS(SELECT 1 FROM ai_timeout_diagnostics d
     WHERE d.id = r.diagnostic AND d.state <> 'completed')`;
+  const { enabled, reached, resetAtMs } = dailyCheckStatus(db, now);
+  // A check that is due after the day ends does not wait for that. One behind
+  // the test of a timeout waits for the test, which may itself wait for the day.
+  const day =
+    enabled && reached
+      ? sql`(r.recipe IS NOT NULL AND CASE WHEN ${diagnosticPending}
+          THEN EXISTS(SELECT 1 FROM jobs d
+            WHERE d.key = ${diagnosticType + ':'} || r.diagnostic AND ${forDay(sql`d`)})
+          ELSE coalesce(r.due_at, 0) <= ${resetAtMs} END)`
+      : sql`0`;
+  // It was not asked yet, so what is saved here is not a failure.
+  const unasked = sql`(r.sent_at = 0 AND ((${heldForDay} AND r.reason = 'attempts-used-up')
+    OR (r.reason = 'needs-setup' AND ${setup} IS NULL AND ${day})))`;
   const reason = sql`CASE
     WHEN r.state = 'stopped' THEN r.reason
     WHEN ${exhausted} THEN 'attempts-used-up'
     WHEN ${saving} THEN 'storage'
     WHEN ${setup} = 'setup' AND coalesce(r.reason, '') <> 'send-unknown' THEN 'needs-setup'
+    WHEN ${unasked} THEN 'daily-limit'
     ELSE r.reason END`;
   const rows = db.all<Saved>(sql`
     WITH authorized AS (
@@ -256,7 +283,7 @@ export function readIncompleteChecks(
         r.check_kind AS checkKind, ${reason} AS reason, r.due_at AS retryAtMs,
         ${diagnosticPending} AS diagnosticPending, ${providerPaused} AS providerPaused,
         ${review} AS review,
-        ${saving} AS saving, ${setup} AS setup
+        ${saving} AS saving, ${day} AS day, ${setup} AS setup
       FROM ai_check_retry r
       JOIN conversation_projected_rows c ON c.viewer = r.viewer AND c.address = r.address
       LEFT JOIN jobs j ON j.id = r.job_id
@@ -282,6 +309,7 @@ export function readIncompleteChecks(
       | 'review'
       | 'provider'
       | 'diagnostic'
+      | 'daily-limit'
       | 'eligible'
       | 'setup'
       | 'off'
@@ -296,6 +324,7 @@ export function readIncompleteChecks(
           WHEN ${review} THEN 'review'
           WHEN ${setup} IS NOT NULL THEN ${setup}
           WHEN ${providerPaused} THEN 'provider'
+          WHEN ${day} THEN 'daily-limit'
           WHEN ${diagnosticPending} THEN 'diagnostic' ELSE 'eligible' END AS gate,
         r.due_at AS due
       FROM ai_check_retry r
@@ -325,11 +354,13 @@ export function readIncompleteChecks(
                   ? row.setup
                   : row.providerPaused
                     ? 'provider'
-                    : row.diagnosticPending
-                      ? 'diagnostic'
-                      : row.retryAtMs !== null && row.retryAtMs > now
-                        ? 'dated'
-                        : 'soon';
+                    : row.day
+                      ? 'daily-limit'
+                      : row.diagnosticPending
+                        ? 'diagnostic'
+                        : row.retryAtMs !== null && row.retryAtMs > now
+                          ? 'dated'
+                          : 'soon';
         return {
           id: row.basis,
           conversation: { id, label: readCheckTitle(db, id) || 'Conversation' },

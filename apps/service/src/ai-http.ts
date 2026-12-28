@@ -41,6 +41,10 @@ import type { AiRead } from './ai-writer.js';
 import type { Input } from './http-contract.js';
 import type { PublicationPermit } from './live/permit.js';
 import type { ManagedSecrets } from './managed-secrets.js';
+import {
+  checksPerConversation,
+  usualChecksPerConversation,
+} from './ai-daily-limit.js';
 import { countWaiting, readIncompleteChecks } from './ai-incomplete-checks.js';
 import type { FastifyReply } from 'fastify';
 
@@ -50,6 +54,8 @@ export class AiHttp {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
   #delay = 1_000;
+  #checksPerConversation = usualChecksPerConversation;
+  #estimatedAt = -Infinity;
 
   readonly #checks = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #looking = new Set<string>();
@@ -116,6 +122,7 @@ export class AiHttp {
   start() {
     this.scheduleChecks();
     this.#signIns.follow();
+    void this.#estimate();
   }
   /**
    * Look at each signed-in account when its time comes, while AI is on. The
@@ -301,7 +308,35 @@ export class AiHttp {
         throw error;
       }
     }
-    return this.db.aiRead(query);
+    const reply = await this.db.aiRead(query);
+    if (query.kind !== 'connections' || reply.status !== 200) return reply;
+    void this.#estimate();
+    const body = reply.body as { dailyLimit: object };
+    const { dailyLimit } = body;
+    const checksPerConversation = this.#checksPerConversation;
+    return {
+      ...reply,
+      body: { ...body, dailyLimit: { ...dailyLimit, checksPerConversation } },
+    };
+  }
+  /** Reads a week of checks, so once an hour and never for a page. */
+  async #estimate() {
+    const now = Date.now();
+    // A clock that was set back starts over too.
+    if (this.#closed || Math.abs(now - this.#estimatedAt) < 3_600_000) return;
+    this.#estimatedAt = now;
+    const read = () => {
+      if (this.#closed) return;
+      this.#checksPerConversation = this.reader.readCommitted((db) =>
+        checksPerConversation(db, now),
+      );
+    };
+    try {
+      await null;
+      await (this.permit ? this.permit.run(read) : read());
+    } catch {
+      // The last one still serves, and the next hour tries again.
+    }
   }
   /** The connections for Settings, with how much work is waiting. */
   async connectionsForSettings() {
@@ -315,10 +350,11 @@ export class AiHttp {
       // The page says less without the counts, but it still works.
       return reply;
     }
-    const { items } = reply.body as { items: { id: string }[] };
+    const { items, ...rest } = reply.body as { items: { id: string }[] };
     return {
       ...reply,
       body: {
+        ...rest,
         items: items.map((item) => ({
           ...item,
           waitingChecks: waiting.checks.get(item.id) ?? 0,

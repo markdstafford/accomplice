@@ -221,11 +221,11 @@ Use forced clocks and synchronization events, never sleeps. Use fabricated data,
       - [x] Held and unprocessed cases preserve position and report separately from failures, with no further requests; a later invocation with room can ask.
     - **Dependencies**: Admit every model send at the writer
 - [ ] **Story: Show and edit the limit without misreporting provider health**
-  - [ ] **Task: Publish quota status, estimate, and waiting reads**
+  - [x] **Task: Publish quota status, estimate, and waiting reads**
     - **Description**: Extend existing replies, project held rows, and compute the cached estimate away from polling reads.
     - **Acceptance criteria**:
-      - [ ] Both connection reads expose the same quota snapshot and Settings counts an authorized quota-held first-time conversation once.
-      - [ ] First-time and retry rows preserve wording inputs and precedence; the history threshold and estimate are deterministic under a forced clock.
+      - [x] Both connection reads expose the same quota snapshot and Settings counts an authorized quota-held first-time conversation once.
+      - [x] First-time and retry rows preserve wording inputs and precedence; the history threshold and estimate are deterministic under a forced clock.
     - **Dependencies**: Preserve check, retry, and probe obligations
   - [ ] **Task: Add the shared field to Settings and first run**
     - **Description**: Extend `SettingsTextField`, its lab specimens and documentation. Wire the field through the existing save, feedback and refresh behavior.

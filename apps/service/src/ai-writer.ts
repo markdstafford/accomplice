@@ -44,6 +44,7 @@ import {
 import type { Jobs } from '@accomplice/jobs';
 import { errorReply } from './actions.js';
 import type { ConnectionObservation } from './ai-broker.js';
+import { dailyCheckStatus } from './ai-daily-limit.js';
 import type { AiRuntime } from './ai-runtime.js';
 
 export type AiEditRequest = {
@@ -154,17 +155,16 @@ export class AiWriter {
         return { status: 200, body: this.runtime?.storageDestinations() ?? [] };
       return {
         status: 200,
-        body: this.database.readCommitted((db) =>
-          read.kind === 'embeddings-status'
-            ? this.embeddingsStatus(db)
-            : read.kind === 'usage'
-              ? readUsage(db, read)
-              : readConfiguration(
-                  db,
-                  read,
-                  (id) => this.runtime?.storageSince(id),
-                  (id) =>
-                    !!db.get(sql`
+        body: this.database.readCommitted((db) => {
+          if (read.kind === 'embeddings-status')
+            return this.embeddingsStatus(db);
+          if (read.kind === 'usage') return readUsage(db, read);
+          const body = readConfiguration(
+            db,
+            read,
+            (id) => this.runtime?.storageSince(id),
+            (id) =>
+              !!db.get(sql`
                       SELECT 1 FROM ai_connections c
                       LEFT JOIN ai_endpoint_runtime e
                         ON e.endpoint_id = c.endpoint_id AND e.state = 'ready'
@@ -179,8 +179,17 @@ export class AiWriter {
                           json_extract(c.availability, '$.recoveredAt')) IS NOT NULL
                       LIMIT 1
                     `),
+          );
+          return read.kind === 'connections'
+            ? {
+                ...(body as object),
+                dailyLimit: dailyCheckStatus(
+                  db,
+                  this.runtime?.now() ?? Date.now(),
                 ),
-        ),
+              }
+            : body;
+        }),
       };
     } catch (error) {
       return this.#configurationError(error);

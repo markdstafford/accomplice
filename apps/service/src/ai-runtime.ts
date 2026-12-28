@@ -116,7 +116,7 @@ export class AiRuntime {
   constructor(
     private readonly jobs: Jobs,
     database: ApplicationDatabase,
-    private readonly now = Date.now,
+    readonly now = Date.now,
     /** A caller in this process still waits for this send. */
     private readonly owned: (callId: string) => boolean = () => false,
     connectionsChanged: (tx: DatabaseTransaction) => void = () => {},

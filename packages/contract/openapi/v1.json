@@ -21316,6 +21316,57 @@
               "additionalProperties": false
             }
           },
+          "dailyLimit": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "used": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 999999999
+              },
+              "reached": {
+                "type": "boolean"
+              },
+              "resetAtMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "localDate": {
+                "type": "string",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+              },
+              "timeZone": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "checksPerConversation": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "enabled",
+              "used",
+              "limit",
+              "reached",
+              "resetAtMs",
+              "localDate",
+              "timeZone",
+              "checksPerConversation"
+            ],
+            "additionalProperties": false
+          },
           "waitingConversations": {
             "type": "integer",
             "minimum": 0,
@@ -21323,7 +21374,8 @@
           }
         },
         "required": [
-          "items"
+          "items",
+          "dailyLimit"
         ],
         "additionalProperties": false
       },
@@ -23342,6 +23394,11 @@
               }
             ]
           },
+          "dailyCheckLimit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999
+          },
           "checks": {
             "type": "array",
             "items": {
@@ -23536,6 +23593,7 @@
           "version",
           "enabled",
           "mainProfileId",
+          "dailyCheckLimit",
           "checks"
         ],
         "additionalProperties": false
@@ -23719,6 +23777,11 @@
               }
             ]
           },
+          "dailyCheckLimit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999
+          },
           "checks": {
             "type": "array",
             "items": {
@@ -23913,6 +23976,7 @@
           "version",
           "enabled",
           "mainProfileId",
+          "dailyCheckLimit",
           "checks"
         ],
         "additionalProperties": false
@@ -24177,6 +24241,11 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "dailyCheckLimit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999
           },
           "checks": {
             "maxItems": 10,
@@ -26824,7 +26893,8 @@
                     "truncated",
                     "session",
                     "send-unknown",
-                    "attempts-used-up"
+                    "attempts-used-up",
+                    "daily-limit"
                   ]
                 },
                 "condition": {
@@ -26834,6 +26904,7 @@
                     "dated",
                     "diagnostic",
                     "provider",
+                    "daily-limit",
                     "review",
                     "stopped",
                     "storage",
@@ -26937,7 +27008,8 @@
                     "truncated",
                     "session",
                     "send-unknown",
-                    "attempts-used-up"
+                    "attempts-used-up",
+                    "daily-limit"
                   ]
                 },
                 "condition": {
@@ -26947,6 +27019,7 @@
                     "dated",
                     "diagnostic",
                     "provider",
+                    "daily-limit",
                     "review",
                     "stopped",
                     "storage",

@@ -1,9 +1,9 @@
 import { sql } from 'drizzle-orm';
-import { randomUUID } from 'node:crypto';
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
+import { record, setZone } from './ai-daily-limit.test-support.js';
 import { countedSends, dailyCheckStatus } from './ai-daily-limit.js';
 import {
   aiService,
@@ -30,38 +30,6 @@ async function one(options: Parameters<typeof aiService>[0] = {}) {
   await s.configure({ main: await s.profile(id, 'api-model'), enabled: true });
   return { s, id };
 }
-/** What the database says about sends, without making any. */
-function record(
-  s: AiService,
-  count: number,
-  {
-    at = Date.now(),
-    task = 'grouping-judge',
-    handoff = 'confirmed',
-    ledger = true,
-  }: {
-    at?: number;
-    task?: string;
-    handoff?: 'confirmed' | 'not-sent' | 'indeterminate' | null;
-    ledger?: boolean;
-  } = {},
-) {
-  s.db.transaction((tx) => {
-    for (let n = 0; n < count; n++) {
-      const id = randomUUID();
-      tx.db.run(sql`INSERT INTO ai_usage
-        (id, attempt_kind, attempt_id, task, profile_revision_id, started_at_ms, outcome, cost_kind)
-        SELECT ${id}, 'maintenance', 'made-up', ${task}, id, ${at}, 'success', 'unknown'
-        FROM ai_profile_revisions LIMIT 1`);
-      if (ledger)
-        tx.db.run(sql`INSERT INTO ai_subscription_calls
-          (id, connection_id, binding, generation, basis, input, recipe, handoff, status)
-          SELECT ${id}, id, active_binding, 1, ${id}, ${id}, 'grouping-pair', ${handoff},
-            ${handoff === null ? 'possible' : 'settled'}
-          FROM ai_connections LIMIT 1`);
-    }
-  });
-}
 const status = (s: AiService, now = Date.now()) =>
   s.db.read((db) => dailyCheckStatus(db, now));
 const saved = (s: AiService) =>
@@ -69,13 +37,6 @@ const saved = (s: AiService) =>
     version: number;
     dailyCheckLimit: number;
   };
-function setZone(s: AiService, zone: string) {
-  s.db.transaction((tx) =>
-    tx.db.run(sql`INSERT OR REPLACE INTO config_records
-      (namespace, key, value_json, revision, updated_at_ms)
-      VALUES ('ui', 'timeZone', ${JSON.stringify(zone)}, 1, 1)`),
-  );
-}
 
 test('the limit starts at 1,000 and only whole numbers in its range are saved', async () => {
   const { s } = await one();

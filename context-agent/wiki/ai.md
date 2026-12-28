@@ -241,7 +241,7 @@ One number for all connections, `daily_check_limit` on `ai_language_settings`. S
   or how the last one ended. The rules are in `packages/ai/src/sign-ins.ts`.
 - `installedClaude` is also what `runGroupingMaintenance` and `attention:evaluate` use. They read the
   folders of the same data directory and never sign in or out.
-- Read from the pinned program: `auth status --json` exits 1 when signed out and still prints JSON.
+- Read from the installed program: `auth status --json` exits 1 when signed out and still prints JSON.
   It names a plan only as `pro`, `max`, `team` or `enterprise`, gives null for a free account, and
   adds `apiKeySource` when a key could be used. The SDK's label is `Claude` and a display name the
   server chooses, such as `Team Premium` or `Max 20x`; without one it is `Claude Pro`, `Claude Max`,
@@ -253,23 +253,36 @@ One number for all connections, `daily_check_limit` on `ai_language_settings`. S
   SDK session's named account and organization, requires the exact selected model to be acknowledged,
   checks MCP status, and yields one prompt on that same session. It also verifies terminal session,
   model and completion evidence. A denied check yields nothing. SDK 0.3.346 is a pinned service
-  dependency; the SDK's bundled executable and unused MCP peer are excluded. The separate published
-  Code executable is checked at `~/.local/share/claude/versions/2.1.328`. That pair is the only
-  supported one. If it is not there the account stops with `version-unsupported`, like any other
-  version, and the reply names the version to install in `requiredVersion` (from `requiredVersions` in
-  `packages/ai/src/claude.ts`). Nothing looks at it again until the owner uses Check connection or signs in again. A
-  program that is there but fails, hangs or is stopped is `unavailable` and is retried. A sign-in
-  that fails is followed by a look, so it can say the same. A sign-out without the program keeps the
-  folder and is tried again. The models come from the account's own list, by resolved name.
+  dependency; the SDK's bundled executable and unused MCP peer are excluded. Resolve the native
+  launcher at `~/.local/bin/claude`, then `/opt/homebrew/bin/claude` if absent or dangling. If both
+  are absent, repeat once after 500 ms within the operation's deadline. Do not search PATH or
+  version directories. `claude-installation.ts` retains the real path and file identity; it must
+  remain a regular executable without group/other write access before each launch and prompt
+  handoff. A launcher retarget does not change an open session. A selected file that disappears
+  or changes before handoff yields no prompt; a new attempt resolves afresh.
+- A missing, unsafe or below-minimum executable stops with `version-unsupported`;
+  `requiredVersion` names the minimum (2.1.328) from `packages/ai/src/claude.ts`. A probe
+  that fails, hangs, is cancelled or returns unrecognized output remains `unavailable`. Init
+  must report exactly the version from that session's successful probe. A contradiction after
+  possible handoff keeps the review hold. The pinned SDK declares CLI 2.1.346; no upper version
+  is set, but a version meeting the minimum does not establish compatibility.
+- Check connection resolves again and can release waiting work, but not a review hold. There is no
+  version watcher or restart on an update. Updates don't change account identity, the binding,
+  saved choices or results. The private folder is
+  reused; real cross-version reuse remains unverified. Logout resolves afresh on each attempt
+  and confirms with the same file. Failed cleanup retains the folder for backoff and restart.
+  The models come from the account's own list, by resolved name.
 - The [guard decision](../decisions/claude-builtin-guard.md) pins
   `cc-plugin-sec-default` at path `builtin`. Inspect and prepare require its exact
   `cc-plugin-sec-default@builtin` source, no other plugins, no reload errors or held
   result, and empty commands, skills and MCP lists before handing off. Other plans may
   show that guard or an empty list. Init repeats the name/path check, needs the same number
-  of plugins, and rejects a conflicting source. Keep options invocation-local
-  and requalify the fixed plugin IDs on CLI upgrades.
+  of plugins, and rejects a conflicting source. Keep options invocation-local. New built-ins
+  block, never extend the allowlist.
 - Sign-in detection (#122) adds only OS-derived `USER` to the shared allowlisted
   environment for every Claude command and the SDK-spawned process (`claudeLaunch`).
+  Neither updater flag is passed. Checked version, auth status and SDK launches set
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`; standalone sign-in and sign-out do not.
   A failed or blank OS lookup stops before starting either. The private worker's launch
   environment adds only the folder. The session's label does not replace matching the first-party email and organization, or the no-key
   check. The binding still uses the CLI organization ID. See
@@ -284,6 +297,8 @@ One number for all connections, `daily_check_limit` on `ai_language_settings`. S
 - Verification uses synthetic adapter and writer fixtures, never owner sign-in, live requests,
   real Slack data, or rollout. See `claude-inspect.test.ts`, `claude-runtime.test.ts`,
   `ai-process.int.test.ts`, the source walkthroughs, and the existing staged migration tests.
+  Before enabling AI, use the [owner-approved prompt-free check](installed-mac.md#claude-code)
+  outside automation.
 
 ### Private runtime rejection diagnostics (#123, #134)
 

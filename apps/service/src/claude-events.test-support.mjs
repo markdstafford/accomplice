@@ -1,4 +1,6 @@
 // Invented events only. No executable, SDK module, or provider request is started.
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { ClaudeFolders } from '../dist/claude-folders.js';
 import { installedClaude } from '../dist/claude-runtime.js';
 
@@ -26,7 +28,7 @@ const init = {
   type: 'system',
   subtype: 'init',
   model,
-  claude_code_version: '2.1.328',
+  claude_code_version: '12.10.1000',
   apiKeySource: 'oauth',
   tools: [],
   mcp_servers: [],
@@ -72,7 +74,7 @@ const cases = {
     { ...badStart, session_id: 'invented-session-secret-other' },
   ],
   'invalid-init': rejectedInit,
-  'invalid-init-post': rejectedInit,
+  'invalid-init-post': [{ ...init, claude_code_version: '13.0.0' }, success],
   'invalid-init-post-absent': rejectedInit,
   'invalid-init-post-invalid': rejectedInit,
   'invalid-init-post-sink-failure': rejectedInit,
@@ -162,10 +164,20 @@ export function checkedClaudeFixture(directory, getMode, onSubmission) {
       );
     return accounts.get(login);
   };
+  const bin = join(directory, '.local/bin');
+  let installed;
+  const install = () =>
+    (installed ??= mkdir(bin, { recursive: true }).then(() =>
+      writeFile(join(bin, 'claude'), '#!/bin/sh\nexit 99\n', { mode: 0o700 }),
+    ));
   return {
     logins: fixtureLogins(directory),
-    inspect: (login, signal) => at(login).inspect(login, signal),
+    async inspect(login, signal) {
+      await install();
+      return at(login).inspect(login, signal);
+    },
     async prepare(login, expected, signal) {
+      await install();
       const session = await at(login).prepare(login, expected, signal);
       if (session.kind !== 'matching') return session;
       return { ...session, value: faulty(session.value, getMode) };
@@ -176,7 +188,7 @@ export function checkedClaudeFixture(directory, getMode, onSubmission) {
 function checkedAccount(directory, email, getMode, onSubmission) {
   return installedClaude(directory, directory, {
     async version() {
-      return '2.1.328 (Claude Code)';
+      return '12.10.1000 (Claude Code)';
     },
     async account() {
       return {

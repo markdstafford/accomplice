@@ -103,6 +103,15 @@ from the configured Cargo registry and then passed
 `cargo fetch --locked --offline --target aarch64-apple-darwin` with the private Cargo home.
 The sandbox denies pnpm's real store operation lock.
 
+### Claude Code verification
+
+The Claude checks use fake programs in temporary homes and a fake or absent Homebrew candidate,
+including forked helpers. Do not invoke an installed Claude Code, sign in, access Keychain, or
+run the integration suite during an implementation run. Use focused unit tests and
+`pnpm verify --only static-unit` (and the browser group for Settings as needed); integration
+runs in CI. The owner-approved prompt-free **Check connection** before enabling AI is separate:
+see [installed Mac](installed-mac.md#claude-code).
+
 ### Autocatalyst declaration
 
 **Integration left this list on 2026-12-24.** The Autocatalyst project for this repo declares

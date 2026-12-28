@@ -2256,7 +2256,10 @@ const rejectionSettlement = {
 test.each([
   ['session-changed', ['session-changed', 'session', true, 1]],
   ['invalid-init', ['invalid-init', 'init', false, 0, ['model']]],
-  ['invalid-init-post', ['invalid-init', 'init', true, 0, ['model']]],
+  [
+    'invalid-init-post',
+    ['invalid-init', 'init', true, 0, ['claude-code-version']],
+  ],
   ['invalid-init-post-absent', null],
   ['invalid-init-post-invalid', null],
   ['invalid-init-post-sink-failure', null],

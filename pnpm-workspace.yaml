@@ -6,7 +6,7 @@ engineStrict: true
 saveExact: true
 strictDepBuilds: true
 
-# Claude subscriptions use only the separately installed, exact Claude Code executable.
+# Claude subscriptions use a separately installed Claude Code (2.1.328 or later).
 # Do not distribute the Agent SDK's optional native executables.
 ignoredOptionalDependencies:
   - '@anthropic-ai/claude-agent-sdk-*'

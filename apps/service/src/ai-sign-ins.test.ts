@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'vitest';
-import { claudeRuntime, connectionById } from '@accomplice/ai';
+import { connectionById } from '@accomplice/ai';
 import {
   aiService,
   expectNothingOpen,
@@ -264,7 +264,7 @@ test('a sign-in without the program says so', async () => {
   // The old account still works, and only the sign-in needs the version.
   expect(s.connection(id)).toMatchObject({
     reason: null,
-    requiredVersion: claudeRuntime.code,
+    requiredVersion: '2.1.328',
   });
   expect(s.login(id)).toBe(before);
 });

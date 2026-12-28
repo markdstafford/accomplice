@@ -92,8 +92,12 @@ export function installedClaude(
   home: string,
   dataDirectory: string,
   boundary?: ClaudeBoundary,
+  /** Internal fixture seam; never sourced from the environment or settings. */
+  fixtureHomebrew: string | null | undefined = boundary ? null : undefined,
 ): ClaudeRuntime & { logins: PrivateLogins } {
   const folders = new ClaudeFolders(dataDirectory);
+  const fixtureArgs =
+    fixtureHomebrew === undefined ? [] : [fixtureHomebrew ?? ''];
   /** Sessions that still use a folder. It stays until they have ended. */
   const sessions = new Map<string, Set<Promise<void>>>();
   async function open(
@@ -134,6 +138,7 @@ export function installedClaude(
             signal,
             expected,
             boundary,
+            fixtureHomebrew,
           )
         : signedOut;
     }
@@ -142,7 +147,7 @@ export function installedClaude(
     );
     const child = fork(
       fileURLToPath(new URL('./claude-inspect.js', import.meta.url)),
-      ['--private-claude-worker'],
+      ['--private-claude-worker', ...fixtureArgs],
       {
         cwd,
         env: {
@@ -258,7 +263,7 @@ export function installedClaude(
         const running = await folders.handle(login);
         const child = fork(
           fileURLToPath(new URL('./claude-login.js', import.meta.url)),
-          ['--private-claude-login', String(expiresAt)],
+          ['--private-claude-login', String(expiresAt), ...fixtureArgs],
           {
             cwd,
             env: {
@@ -297,13 +302,19 @@ export function installedClaude(
         if (signal.aborted || (await folders.running(login))) return false;
         const config = await folders.config(login);
         if (config) {
-          const launch = claudeLaunch(
+          const context = claudeLaunch(
             home,
             config,
             folders.path(login),
             AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
           );
-          if (!(await signOutOf(launch, boundary ?? installedBoundary)))
+          if (
+            !(await signOutOf(
+              context,
+              boundary ?? installedBoundary,
+              fixtureHomebrew,
+            ))
+          )
             return false;
         }
         await folders.remove(login);

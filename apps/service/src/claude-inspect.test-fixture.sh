@@ -1,9 +1,14 @@
 #!/bin/sh
-# A fake pinned Claude Code executable. Record only the username after the allowlist checks.
+# A fake Claude Code executable. Record only the username after the allowlist checks.
 fixture_dir=${0%/*}
+if [ "$*" = '--version' ] || [ -n "${CLAUDE_CONFIG_DIR-}" ]; then
+  [ -z "${DISABLE_AUTOUPDATER+x}${DISABLE_UPDATES+x}" ] || exit 68
+  [ "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC-}" = 1 ] || exit 68
+  [ -d "${CLAUDE_CONFIG_DIR-}" ] || exit 67
+fi
 case "$*" in
   --version)
-    printf '%s\n' '2.1.328 (Claude Code)'
+    printf '%s\n' '12.10.1000 (Claude Code)'
     exit 0
     ;;
   '--setting-sources  auth status --json') mode=auth ;;

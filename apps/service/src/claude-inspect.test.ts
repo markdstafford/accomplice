@@ -9,6 +9,7 @@ import {
   readdir,
   realpath,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -35,6 +36,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+const fixtureVersion = '12.10.1000';
 const model = 'claude-haiku-5-5';
 const other = 'claude-sonnet-5-6';
 const live = () => new AbortController().signal;
@@ -44,10 +46,12 @@ const checkedGuard = { ...guard, source: 'cc-plugin-sec-default@builtin' };
 
 function fixture({
   beforeTerminal,
+  beforeTurn,
   childReady,
   beforePrompt = false,
 }: {
   beforeTerminal?: () => Promise<void>;
+  beforeTurn?: () => Promise<void>;
   childReady?: (child: unknown) => Promise<unknown>;
   beforePrompt?: boolean;
 } = {}) {
@@ -76,7 +80,7 @@ function fixture({
       type: 'system',
       subtype: 'init',
       model,
-      claude_code_version: claudeRuntime.code,
+      claude_code_version: fixtureVersion,
       apiKeySource: 'oauth',
       tools: [],
       mcp_servers: [],
@@ -119,7 +123,7 @@ function fixture({
     mcpServers: [],
     error_count: 0,
   };
-  const skills: string[] = [];
+  const skillStatus = { skills: [] };
   const close = vi.fn();
   const spawn = vi.fn<ClaudeBoundary['spawn']>();
   const query = vi.fn<Awaited<ReturnType<ClaudeBoundary['sdk']>>['query']>(
@@ -134,10 +138,12 @@ function fixture({
       const stream = prompt[Symbol.asyncIterator]();
       const consumed = beforePrompt
         ? undefined
-        : stream.next().then((turn) => {
+        : (async () => {
+            await beforeTurn?.();
+            const turn = await stream.next();
             if (!turn.done) prompts(turn.value);
             return turn;
-          });
+          })();
       if (consumed) reads.push(consumed);
       return {
         async accountInfo() {
@@ -152,7 +158,7 @@ function fixture({
           return status;
         },
         async reloadSkills() {
-          return { skills };
+          return skillStatus;
         },
         async mcpServerStatus() {
           return [];
@@ -169,20 +175,22 @@ function fixture({
       };
     },
   );
-  const version = vi.fn(async () => '2.1.328 (Claude Code)');
+  const version = vi.fn<ClaudeBoundary['version']>(
+    async () => fixtureVersion + ' (Claude Code)',
+  );
   const boundary = {
     async isolated() {
       return true;
     },
     signOut: vi.fn(async () => {}),
-    account: vi.fn(async () => auth),
+    account: vi.fn<ClaudeBoundary['account']>(async () => auth),
     sdk: vi.fn(async () => ({ version: claudeRuntime.sdk as string, query })),
     spawn,
     version,
   } satisfies ClaudeBoundary;
   return {
     status,
-    skills,
+    skillStatus,
     auth,
     account,
     boundary,
@@ -199,9 +207,16 @@ function fixture({
 }
 
 /** A data directory with one private sign-in, named `usual`. */
-async function signedInFolder() {
+async function signedInFolder(install = true) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'claude-fixture-')));
   await new ClaudeFolders(temp).create('usual');
+  if (install) {
+    const bin = join(temp, '.local/bin');
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(bin, 'claude'), '#!/bin/sh\nexit 99\n', {
+      mode: 0o700,
+    });
+  }
   return temp;
 }
 
@@ -228,21 +243,21 @@ test('installed auth-status and SDK children use the OS username without caller 
   const wrongUser = username + '-fixture';
   const temp = await signedInFolder();
   const home = join(temp, 'home');
-  const versions = join(home, '.local', 'share', 'claude', 'versions');
-  const executable = join(versions, '2.1.328');
+  const bin = join(home, '.local/bin');
+  const executable = join(bin, 'claude');
   let sdkExit: ReturnType<typeof fixtureExit> | undefined;
   const f = fixture({
     childReady: (child) => (sdkExit = fixtureExit(child as ChildProcess)),
   });
   f.account.subscriptionType = 'Claude Team';
   try {
-    await mkdir(versions, { recursive: true });
+    await mkdir(bin, { recursive: true });
     await copyFile(
       new URL('./claude-inspect.test-fixture.sh', import.meta.url),
       executable,
     );
     await chmod(executable, 0o700);
-    await writeFile(join(versions, 'expected-user'), username + '\n');
+    await writeFile(join(bin, 'expected-user'), username + '\n');
 
     const runFile = promisify(execFile);
     for (const user of [undefined, wrongUser]) {
@@ -273,6 +288,8 @@ test('installed auth-status and SDK children use the OS username without caller 
       HTTP_PROXY: 'http://proxy.example.test',
       HTTPS_PROXY: 'http://proxy.example.test',
       ALL_PROXY: 'http://proxy.example.test',
+      DISABLE_AUTOUPDATER: '1',
+      DISABLE_UPDATES: '1',
     }))
       vi.stubEnv(name, value);
 
@@ -297,7 +314,7 @@ test('installed auth-status and SDK children use the OS username without caller 
     expect(userInfo).toHaveBeenCalledOnce();
     expect(await sdkExit).toEqual({ code: 0, signal: null });
     for (const mode of ['auth', 'sdk']) {
-      expect(await readFile(join(versions, mode + '-user'), 'utf8')).toBe(
+      expect(await readFile(join(bin, mode + '-user'), 'utf8')).toBe(
         username + '\n',
       );
     }
@@ -317,7 +334,7 @@ test.each([
   'fails closed when the OS username lookup %s',
   async (_, result) => {
     const f = fixture();
-    const temp = await signedInFolder();
+    const temp = await signedInFolder(false);
     let workDirs: string[] = [];
     vi.stubEnv('USER', 'parent-user');
     vi.stubEnv('LOGNAME', 'parent-user');
@@ -327,11 +344,10 @@ test.each([
       return result as ReturnType<typeof userInfo>;
     });
     try {
-      const check = await installedClaude(
-        '/nonexistent-fixture-home',
-        temp,
-        f.boundary,
-      ).inspect('usual', live());
+      const check = await installedClaude(temp, temp, f.boundary).inspect(
+        'usual',
+        live(),
+      );
       await f.settlePrompts();
       expect(check).toEqual({ kind: 'unavailable' });
       expect(userInfo).toHaveBeenCalledOnce();
@@ -385,11 +401,10 @@ test.each([
   Object.assign(f.account, sdk);
   const temp = await signedInFolder();
   try {
-    const check = await installedClaude(
-      '/nonexistent-fixture-home',
-      temp,
-      f.boundary,
-    ).inspect('usual', live());
+    const check = await installedClaude(temp, temp, f.boundary).inspect(
+      'usual',
+      live(),
+    );
     await f.settlePrompts();
     expect(f.query).toHaveBeenCalledOnce();
     if (accepted) {
@@ -537,17 +552,23 @@ test('a missing or unsafe folder is signed out and starts nothing', async () => 
   }
 });
 
+const signedOutScript = `#!/bin/sh
+case "$*" in
+  --version) printf '%s\n' '${fixtureVersion} (Claude Code)' ;;
+  'auth logout') exit 0 ;;
+  '--setting-sources  auth status --json') echo '{"loggedIn":false}'; exit 1 ;;
+  *) exit 63 ;;
+esac
+`;
+
 test('Claude Code that reports no sign-in with an exit code is signed out', async () => {
   const f = fixture();
   const temp = await signedInFolder();
-  const versions = join(temp, '.local', 'share', 'claude', 'versions');
+  const bin = join(temp, '.local/bin');
   try {
-    await mkdir(versions, { recursive: true });
-    const executable = join(versions, '2.1.328');
-    await copyFile(
-      new URL('./claude-login.test-fixture.sh', import.meta.url),
-      executable,
-    );
+    await mkdir(bin, { recursive: true });
+    const executable = join(bin, 'claude');
+    await writeFile(executable, signedOutScript);
     await chmod(executable, 0o700);
     const { isolated, sdk } = f.boundary;
     const runtime = installedClaude(temp, temp, {
@@ -564,11 +585,11 @@ test('Claude Code that reports no sign-in with an exit code is signed out', asyn
   }
 });
 
-test('only a program that is not there is an unsupported version', async () => {
+test('missing installations stop, but failed version probes are unavailable', async () => {
   const f = fixture();
-  const temp = await signedInFolder();
-  const versions = join(temp, '.local', 'share', 'claude', 'versions');
-  const executable = join(versions, '2.1.328');
+  const temp = await signedInFolder(false);
+  const bin = join(temp, '.local/bin');
+  const executable = join(bin, 'claude');
   const { isolated, sdk } = f.boundary;
   const runtime = installedClaude(temp, temp, {
     ...installedBoundary,
@@ -592,12 +613,14 @@ test('only a program that is not there is an unsupported version', async () => {
         live(),
       ),
     ).toEqual(missing);
-    // Another version beside it is not the one that is needed.
-    await mkdir(versions, { recursive: true });
-    await writeFile(join(versions, '2.1.327'), '');
+    // A program not named by a launcher is ignored.
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(bin, '2.1.327'), '');
     expect(await look()).toEqual(missing);
     expect(await look(AbortSignal.abort())).toEqual(unavailable);
 
+    await install('#!/bin/sh\necho unexpected\n');
+    expect(await look()).toEqual(unavailable);
     await install('#!/bin/sh\nkill -KILL $$\n');
     expect(await look()).toEqual(unavailable);
     await install('#!/nonexistent-fixture-shell\n');
@@ -613,10 +636,7 @@ test('only a program that is not there is an unsupported version', async () => {
     await rm(executable);
     expect(await runtime.logins.forget('usual', live())).toBe(false);
     expect(await folders.config('usual')).toBeDefined();
-    await copyFile(
-      new URL('./claude-login.test-fixture.sh', import.meta.url),
-      executable,
-    );
+    await writeFile(executable, signedOutScript);
     await chmod(executable, 0o700);
     expect(await look()).toEqual(incompatible('sign-in-required'));
     expect(await runtime.logins.forget('usual', live())).toBe(true);
@@ -626,15 +646,176 @@ test('only a program that is not there is an unsupported version', async () => {
   }
 });
 
+test('a dangling first launcher permits Homebrew but an unusable present launcher does not', async () => {
+  const f = fixture();
+  const temp = await signedInFolder();
+  const first = join(temp, '.local/bin/claude');
+  const brew = join(temp, 'brew-claude');
+  const runtime = installedClaude(temp, temp, f.boundary, brew);
+  const look = () => runtime.inspect('usual', live());
+  try {
+    await writeFile(brew, '', { mode: 0o700 });
+    await rm(first);
+    await symlink(join(temp, 'not-present'), first);
+    expect(await look()).toMatchObject({ kind: 'matching' });
+    expect(f.version).toHaveBeenLastCalledWith(
+      expect.objectContaining({ executable: brew }),
+    );
+
+    f.version.mockClear();
+    await rm(first);
+    await mkdir(first);
+    expect(await look()).toEqual(incompatible('version-unsupported'));
+    await rm(first, { recursive: true });
+    await writeFile(first, '', { mode: 0o600 });
+    expect(await look()).toEqual(incompatible('version-unsupported'));
+    await chmod(first, 0o722);
+    expect(await look()).toEqual(incompatible('version-unsupported'));
+    expect(f.version).not.toHaveBeenCalled();
+
+    await chmod(first, 0o700);
+    f.version.mockResolvedValueOnce('2.1.327 (Claude Code)');
+    expect(await look()).toEqual(incompatible('version-unsupported'));
+    f.version.mockRejectedValueOnce(
+      Object.assign(new Error('spawn'), { code: 'ENOENT' }),
+    );
+    expect(await look()).toEqual({ kind: 'unavailable' });
+    expect(f.version.mock.calls.map(([launch]) => launch.executable)).toEqual([
+      first,
+      first,
+    ]);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test.each(['version probe', 'account probe'] as const)(
+  'loss of the selected file after the %s prevents the next invocation',
+  async (stage) => {
+    const f = fixture();
+    const temp = await signedInFolder();
+    const executable = join(temp, '.local/bin/claude');
+    try {
+      if (stage === 'version probe')
+        f.version.mockImplementationOnce(async () => {
+          await rm(executable);
+          return fixtureVersion + ' (Claude Code)';
+        });
+      else
+        f.boundary.account.mockImplementationOnce(async () => {
+          await rm(executable);
+          return f.auth;
+        });
+      const runtime = installedClaude(temp, temp, f.boundary);
+      expect(await runtime.inspect('usual', live())).toEqual({
+        kind: 'unavailable',
+      });
+      expect(f.boundary.account).toHaveBeenCalledTimes(
+        Number(stage === 'account probe'),
+      );
+      expect(f.spawn).not.toHaveBeenCalled();
+      expect(f.prompts).not.toHaveBeenCalled();
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(['retarget only', 'pruned', 'replaced', 'permissions'] as const)(
+  'an updater that leaves the selected executable %s never mixes files in one session',
+  async (change) => {
+    const f = fixture();
+    const temp = await signedInFolder();
+    const launcher = join(temp, '.local/bin/claude');
+    const old = join(temp, 'old-claude');
+    const current = join(temp, 'current-claude');
+    const newVersion = '13.0.1';
+    const runtime = installedClaude(temp, temp, f.boundary);
+    const input = { prompt: 'Synthetic input', completionLimit: 4096 };
+    try {
+      await rm(launcher);
+      for (const file of [old, current])
+        await writeFile(file, '', { mode: 0o700 });
+      await symlink(old, launcher);
+      const binding = await runtime.inspect('usual', live());
+      if (binding.kind !== 'matching') throw new Error('Expected an account');
+      const opened = await runtime.prepare(
+        'usual',
+        { identity: binding.value.identity, model, limit: 4096 },
+        live(),
+      );
+      if (opened.kind !== 'matching') throw new Error('Expected a session');
+      await rm(launcher);
+      await symlink(current, launcher);
+      if (change === 'pruned' || change === 'replaced') await rm(old);
+      if (change === 'replaced')
+        await writeFile(old, 'Different file', { mode: 0o700 });
+      if (change === 'permissions') await chmod(old, 0o722);
+      const result = await opened.value.submit(input, live());
+      expect(result.kind).toBe(
+        change === 'retarget only' ? 'complete' : 'pre-send',
+      );
+      expect(f.prompts).toHaveBeenCalledTimes(
+        change === 'retarget only' ? 1 : 0,
+      );
+      for (const calls of [
+        f.version.mock.calls,
+        f.boundary.account.mock.calls,
+        f.spawn.mock.calls,
+      ])
+        expect(calls.map(([launch]) => launch.executable)).toEqual([old, old]);
+
+      f.version.mockResolvedValue(newVersion + ' (Claude Code)');
+      f.frames[0]!.claude_code_version = newVersion;
+      const next = await runtime.prepare(
+        'usual',
+        { identity: binding.value.identity, model, limit: 4096 },
+        live(),
+      );
+      if (next.kind !== 'matching')
+        throw new Error('Expected the updated session');
+      expect(next.value.account).toEqual(binding.value);
+      expect((await next.value.submit(input, live())).kind).toBe('complete');
+      for (const call of [f.version, f.boundary.account, f.spawn])
+        expect(call.mock.lastCall?.[0]).toMatchObject({
+          executable: current,
+          env: {
+            CLAUDE_CONFIG_DIR: join(temp, 'claude-sign-ins/usual/config'),
+          },
+        });
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  },
+);
+
+test('the selected file is still checked when the SDK eventually asks for the prompt', async () => {
+  const pulling = Promise.withResolvers<void>();
+  const f = fixture({ beforeTurn: () => pulling.promise });
+  const temp = await signedInFolder();
+  try {
+    const seat = await openSeat(f, temp);
+    const completed = seat.submit(
+      { prompt: 'Synthetic input', completionLimit: 4096 },
+      live(),
+    );
+    // submit has accepted the input, but the SDK has not pulled it yet.
+    await rm(join(temp, '.local/bin/claude'));
+    pulling.resolve();
+    expect(await completed).toEqual({ kind: 'pre-send' });
+    expect(f.prompts).not.toHaveBeenCalled();
+  } finally {
+    pulling.resolve();
+    await f.settlePrompts();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
 test('installed adapter attests without a prompt and submits on exactly the checked session', async () => {
   const f = fixture();
   const temp = await signedInFolder();
   try {
-    const installed = installedClaude(
-      '/nonexistent-fixture-home',
-      temp,
-      f.boundary,
-    );
+    const installed = installedClaude(temp, temp, f.boundary);
     const check = await installed.inspect('usual', live());
     if (check.kind !== 'matching') throw new Error('Expected an account');
     await f.settlePrompts();
@@ -680,12 +861,10 @@ test('installed adapter attests without a prompt and submits on exactly the chec
       },
     });
     const [launch] = f.spawn.mock.calls[1]!;
-    expect(launch.executable).toBe(
-      '/nonexistent-fixture-home/.local/share/claude/versions/2.1.328',
-    );
+    expect(launch.executable).toBe(join(temp, '.local/bin/claude'));
     expect(launch.cwd).toContain(temp + '/accomplice-claude-');
     expect(launch.env).toMatchObject({
-      HOME: '/nonexistent-fixture-home',
+      HOME: temp,
       CLAUDE_CONFIG_DIR: join(temp, 'claude-sign-ins', 'usual', 'config'),
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: '16384',
     });
@@ -724,11 +903,12 @@ test.each([
   ['CLI version', incompatible('version-unsupported')],
   ['signed out', incompatible('sign-in-required')],
   ['CLI plan', incompatible('account-unverified')],
-  ['SDK version', incompatible('version-unsupported')],
+  ['SDK version', { kind: 'unavailable' }],
   ['SDK account', incompatible('account-unverified')],
   ['workspace', incompatible('account-unverified')],
   ['another account', incompatible('account-changed')],
   ['missing model', { kind: 'model-unavailable' }],
+  ['malformed model', { kind: 'unavailable' }],
   ['model selection', { kind: 'unavailable' }],
 ] as const)(
   'installed adapter rejects %s disagreement before yielding a prompt',
@@ -741,7 +921,7 @@ test.each([
       if (seen.kind !== 'matching') throw new Error('Expected an account');
       f.boundary.sdk.mockClear();
       if (which === 'CLI version')
-        f.version.mockResolvedValueOnce('wrong version');
+        f.version.mockResolvedValueOnce('2.1.327 (Claude Code)');
       if (which === 'signed out') f.auth.loggedIn = false;
       if (which === 'CLI plan') f.auth.subscriptionType = 'Claude Team';
       if (which === 'SDK version')
@@ -754,6 +934,10 @@ test.each([
       if (which === 'another account') f.auth.orgId = 'other-fixture-id';
       if (which === 'missing model')
         f.supportedModels.mockResolvedValueOnce([{ value: other }]);
+      if (which === 'malformed model')
+        f.supportedModels.mockResolvedValueOnce([
+          { value: model, resolvedModel: '' },
+        ]);
       if (which === 'model selection')
         f.current.mockRejectedValueOnce(new Error('Not acknowledged'));
       expect(
@@ -1149,7 +1333,19 @@ test('the observational count becomes and stays unknown after overflow', () => {
 test.each([
   { plugins: [] },
   { plugins: [guard] },
-  { plugins: [checkedGuard, checkedGuard] },
+  {
+    plugins: [
+      checkedGuard,
+      {
+        name: 'cc-plugin-new',
+        path: 'builtin',
+        source: 'cc-plugin-new@builtin',
+      },
+    ],
+  },
+  { plugins: undefined },
+  { commands: undefined },
+  { mcpServers: undefined },
   { plugins: [{ ...checkedGuard, source: 'other@builtin' }] },
   { plugins: [{ ...checkedGuard, path: 'other' }] },
   { plugins: [{ ...checkedGuard, name: 'other' }] },
@@ -1158,16 +1354,18 @@ test.each([
   { error_count: 1 },
   { held: true },
   { skills: ['other'] },
+  { skills: undefined },
+  { skills: [], held: true },
 ])('blocks unexpected extensions before handoff %#', async (change) => {
   const f = fixture();
-  if ('skills' in change) f.skills.push('other');
+  if ('skills' in change) Object.assign(f.skillStatus, change);
   else Object.assign(f.status, change);
   const temp = await signedInFolder();
   try {
     expect(
       await installedClaude(temp, temp, f.boundary).inspect('usual', live()),
     ).toEqual(
-      'held' in change
+      'held' in change && !('skills' in change)
         ? { kind: 'unavailable' }
         : incompatible('isolation-unverified'),
     );

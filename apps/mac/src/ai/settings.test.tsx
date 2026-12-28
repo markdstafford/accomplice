@@ -427,8 +427,31 @@ test('a stopped provider leaves AI on, and shows while AI is off too', async () 
   expect(text()).toContain('AI is off. Nothing is sent to your providers.');
 });
 
+test('Check connection clears the Claude Code stop without changing the selected model', async () => {
+  const { ai, sent } = await open('catalog-paged');
+  const original = field('Use for everything').value;
+  const connection = ai.connections[0]!;
+  connection.reason = 'version-unsupported';
+  connection.requiredVersion = '2.1.328';
+  await seconds(20);
+  expect(text()).toContain(
+    'Accomplice needs Claude Code 2.1.328 or later. Install or update it, then choose Check connection.',
+  );
+  expect(text()).toContain('Claude Code needed');
+  await click('Check connection');
+  expect(sent.at(-1)!.body).toMatchObject({ action: 'recheck' });
+  expect(text()).not.toContain('Claude Code needed');
+  expect(field('Use for everything').value).toBe(original);
+});
+
 test('a held request resumes only after the owner says it was reviewed', async () => {
-  const { sent } = await open('review');
+  const { ai, sent } = await open('review');
+  ai.connections[0]!.review!.ready = false;
+  await seconds(20);
+  await click('Check connection');
+  expect(sent.at(-1)!.body).toMatchObject({ action: 'recheck' });
+  expect(ai.connections[0]!.review).toEqual({ call: 'call-1', ready: true });
+  expect(text()).toContain('Needs review');
   await act(async () => button('Review…').click());
   const review = document.querySelector(
     'form[aria-label="Review held request"]',

@@ -59,12 +59,12 @@ describe('what a stopped provider says', () => {
     ],
     [
       'version-unsupported',
-      'Claude needs attention. Accomplice needs a different version of Claude Code. Install the version it needs, then choose Check connection.',
+      'Claude needs attention. Accomplice needs Claude Code 2.1.328 or later. Install or update it, then choose Check connection.',
       'check',
     ],
     [
       'isolation-unverified',
-      'Claude needs attention. This connection cannot safely send this check.',
+      "Claude needs attention. Accomplice can't confirm that Claude Code is safe to use. This can happen after Claude Code updates. Update Accomplice, then choose Check connection.",
       'check',
     ],
     [
@@ -119,7 +119,7 @@ describe('what a stopped provider says', () => {
   test('a stop and a failed sign-in name the version that is needed', () => {
     const stopped = connection({
       reason: 'version-unsupported',
-      requiredVersion: '9.8.7',
+      requiredVersion: '2.1.328',
       signIn: {
         attempt: 'one',
         state: 'failed',
@@ -128,11 +128,12 @@ describe('what a stopped provider says', () => {
         reason: 'version-unsupported',
       },
     });
-    expect(providerStop(stopped, providerNames([stopped]), now)!.text).toBe(
-      'Claude needs attention. Accomplice needs Claude Code 9.8.7. Install that version, then choose Check connection.',
-    );
+    expect(providerStop(stopped, providerNames([stopped]), now)).toMatchObject({
+      status: 'Claude Code needed',
+      text: 'Claude needs attention. Accomplice needs Claude Code 2.1.328 or later. Install or update it, then choose Check connection.',
+    });
     expect(signInResult(stopped)).toBe(
-      'Accomplice needs Claude Code 9.8.7. Install that version, then try signing in again.',
+      'Accomplice needs Claude Code 2.1.328 or later. Install or update it, then try signing in again.',
     );
   });
 
@@ -140,6 +141,10 @@ describe('what a stopped provider says', () => {
     const stopped = api({ reason: 'version-unsupported' });
     expect(providerStop(stopped, providerNames([stopped]), now)!.text).toBe(
       'OpenRouter needs attention. This program version is not supported.',
+    );
+    const isolated = api({ reason: 'isolation-unverified' });
+    expect(providerStop(isolated, providerNames([isolated]), now)!.text).toBe(
+      'OpenRouter needs attention. This connection cannot safely send this check.',
     );
     expect(
       signInResult(
@@ -154,7 +159,7 @@ describe('what a stopped provider says', () => {
         }),
       ),
     ).toBe(
-      'Accomplice needs a different version of Claude Code. Install the version it needs, then try signing in again.',
+      'Accomplice needs Claude Code 2.1.328 or later. Install or update it, then try signing in again.',
     );
   });
 

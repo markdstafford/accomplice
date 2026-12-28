@@ -89,7 +89,11 @@ const pluginStatus = z.object({
   mcpServers: emptyList,
   error_count: z.literal(0),
 });
-const skillStatus = z.strictObject({ skills: emptyList });
+// Unknown fields pass, here and above: a newer Claude Code may add some.
+const skillStatus = z.object({
+  held: z.literal(false).optional(),
+  skills: emptyList,
+});
 
 const modelId = z
   .string()
@@ -594,7 +598,7 @@ async function terminal(
           ...(resetsAtMs !== undefined && { resetsAtMs }),
         };
 
-      // Only the pinned CLI's typed terminal reason classifies a length
+      // Only the CLI's typed terminal reason classifies a length
       // rejection. Neither assistant content nor the errors array is evidence.
       if (
         streams === 0 &&

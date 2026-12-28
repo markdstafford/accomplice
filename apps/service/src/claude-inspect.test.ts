@@ -1353,6 +1353,20 @@ test('the observational count becomes and stays unknown after overflow', () => {
   expect(incrementObservedStreamStarts(null)).toBeNull();
 });
 
+test('unknown fields in the isolation replies still connect', async () => {
+  const f = fixture();
+  Object.assign(f.status, { added_later: true });
+  Object.assign(f.skillStatus, { added_later: ['anything'] });
+  const temp = await signedInFolder();
+  try {
+    expect(
+      await installedClaude(temp, temp, f.boundary).inspect('usual', live()),
+    ).toMatchObject({ kind: 'matching' });
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
 test.each([
   { plugins: [] },
   { plugins: [guard] },

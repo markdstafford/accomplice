@@ -19,6 +19,7 @@ Pro, Max and Enterprise may show it or an explicitly empty list.
 **Constraints:** Keep SDK 0.3.346 pinned. The installed CLI must be at least 2.1.328, and the
 session's init must name the exact version probed for that session. Keep a check of the exact
 account, no user settings changes, no tools or external plugins, and the existing post-handoff
-hold. Reject missing evidence, reload errors and unrecognized extensions.
+hold. Reject missing evidence, reload errors and unrecognized extensions. Ignore unknown fields in
+the plugin and skill replies, since a newer CLI may add some.
 
 **Rejected:** Discover an allowlist from installed extensions — that would silently admit future changes. Bare mode — it drops the account's own sign-in.

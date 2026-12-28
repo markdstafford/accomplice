@@ -43,7 +43,7 @@ test.each([
 test('an account whose program is missing sends nothing until the owner checks it', async () => {
   const { s, id, main } = await one('claude');
   await s.configure({ checks: { 'topic-assignment': main } });
-  s.ask('summary', 'already-published');
+  s.ask('properties', 'already-published');
   await s.turn();
   expect(s.published).toEqual(['already-published']);
   const saved = () =>

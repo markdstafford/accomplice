@@ -19,6 +19,8 @@ import {
 
 test('emitted detail uses broker evidence, a durable timer, and finished-outcome reconsideration', async () => {
   const sevenDays = 7 * 86_400_000;
+  // Evidence can park until the current details debounce has elapsed.
+  const detailsTurnMs = 61_100;
   let outcomeCalls = 0;
   const w = await outcomeWalkthrough(
     (turn) => {
@@ -96,7 +98,7 @@ test('emitted detail uses broker evidence, a durable timer, and finished-outcome
     outcomeStatus: { state: 'pending', stale: false },
     fidelity: { value: 'full' },
   });
-  await w.advanceWork(61_100);
+  await w.advanceWork(detailsTurnMs);
   expect(await waitForStatus('unachieved')).toMatchObject({
     lifecycleState: { value: 'active' },
   });
@@ -128,14 +130,14 @@ test('emitted detail uses broker evidence, a durable timer, and finished-outcome
     parent: draft,
   });
   const [confirmation] = await w.send({ messages: [confirmed] });
-  await w.advanceWork(2100);
+  await w.advanceWork(detailsTurnMs);
   expect(await waitForStatus('achieved')).toMatchObject({
     lifecycleState: { value: 'complete' },
     lastQualifyingActivityAt: { value: confirmed.sourceTime },
     outcomeStatus: {
       explanation: {
+        verdict: 'achieved',
         witnesses: [{ id: confirmation, kind: 'message' }],
-        reason: 'Default on',
       },
     },
   });
@@ -156,7 +158,7 @@ test('emitted detail uses broker evidence, a durable timer, and finished-outcome
     lifecycleState: { value: 'complete' },
     lastQualifyingActivityAt: { value: reactedAt },
   });
-  await w.advanceWork(2100);
+  await w.advanceWork(detailsTurnMs);
   await waitForStatus('achieved');
   const bug = w.post('CROLLOUT', sevenDays + 69_000, 'Another bug', {
     parent: draft,
@@ -185,7 +187,7 @@ test('emitted detail uses broker evidence, a durable timer, and finished-outcome
     ],
     [{ kind: 'related', address: bugAddress }],
   );
-  await w.advanceWork(2100);
+  await w.advanceWork(detailsTurnMs);
   expect(await waitForStatus('achieved')).toMatchObject({
     lifecycleState: { value: 'complete' },
   });
@@ -196,7 +198,7 @@ test('emitted detail uses broker evidence, a durable timer, and finished-outcome
   expect(await read()).toMatchObject({
     outcomeStatus: { value: 'achieved', stale: true },
   });
-  await w.advanceWork(2100);
+  await w.advanceWork(detailsTurnMs);
   expect(await waitForStatus('unachieved')).toMatchObject({
     lifecycleState: { value: 'active' },
   });
@@ -204,7 +206,7 @@ test('emitted detail uses broker evidence, a durable timer, and finished-outcome
     parent: draft,
   });
   await w.send({ messages: [dropped] });
-  await w.advanceWork(2100);
+  await w.advanceWork(detailsTurnMs);
   expect(await waitForStatus('abandoned')).toMatchObject({
     lifecycleState: { value: 'complete' },
   });

@@ -52,7 +52,10 @@
 - Run `pnpm nx run @accomplice/lifecycle:test` and
   `pnpm nx run @accomplice/lifecycle:test:integration`. The emitted writer + HTTP permit walkthrough is
   the `emitted detail uses broker evidence` and `emitted detail selector withdraws` cases in
-  `apps/service/src/sources/source-lifecycle.int.test.ts`. `exact-originals.test.ts` verifies the
+  `apps/service/src/sources/source-lifecycle.int.test.ts`. The broker walkthrough deliberately
+  echoes the obsolete provider `reason` but expects the projected verdict and witness. Advance
+  its fixture work clock through the details debounce after message changes; evidence can park
+  until details settle. `exact-originals.test.ts` verifies the
   source-owned request bounds and no writes for other originals in the response.
 
 ## Current aim and unchanged requests

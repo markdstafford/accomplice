@@ -449,7 +449,7 @@ test('runs Priya’s rollout, including a durable boundary, reaffirmation and ed
     outcomeStatus: {
       ...set('achieved'),
       explanation: {
-        reason: 'live',
+        verdict: 'achieved',
         witnesses: [{ kind: 'message', id: confirmation }],
       },
     },

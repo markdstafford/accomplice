@@ -7,6 +7,7 @@ import { record, setZone } from './ai-daily-limit.test-support.js';
 import { countedSends, dailyCheckStatus } from './ai-daily-limit.js';
 import {
   aiService,
+  everyStep,
   haiku,
   sendBarrier,
   type AiService,
@@ -719,4 +720,19 @@ test('a retry that was let go as the day filled up is back in its place', async 
   expect(s.retries()).toEqual([
     { ...before, changedAt: expect.any(Number) as number },
   ]);
+});
+
+test('every kind of check waits for the same day', async () => {
+  const { s } = await one();
+  await s.configure({ dailyCheckLimit: 1 });
+  s.jobs.start();
+  record(s, 1);
+  for (const step of everyStep) s.ask(step, step);
+  await s.turn(minute);
+  expect(s.sent).toEqual([]);
+  expect(waiting(s)).toHaveLength(everyStep.length);
+  await s.configure({ dailyCheckLimit: 1 + everyStep.length });
+  await s.turn(minute);
+  expect(s.published.sort()).toEqual([...everyStep].sort());
+  expect(status(s)).toMatchObject({ used: 1 + everyStep.length });
 });

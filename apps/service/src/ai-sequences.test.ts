@@ -38,7 +38,7 @@ const from = env('SEQUENCE_FROM', 1);
 const seeds = count
   ? Array.from({ length: count }, (_, n) => from + n)
   : [5, 42, 51, 95, 124, 150, 445];
-const daySeeds = count ? seeds : [1, 2, 3];
+const daySeeds = count ? seeds : [2, 5, 7];
 const longest = env('SEQUENCE_LENGTH', 70);
 
 const hour = 3_600_000;

@@ -188,7 +188,7 @@ Use forced clocks and synchronization events, never sleeps. Use fabricated data,
 
 *(Added by task decomposition stage)*
 
-- [ ] **Story: Share one daily allowance across providers**
+- [x] **Story: Share one daily allowance across providers**
   - [x] **Task: Save the limit and calculate the local-day count**
     - **Description**: Add migration 0050, the versioned configuration field, and the shared calendar and ledger query.
     - **Acceptance criteria**:
@@ -202,7 +202,7 @@ Use forced clocks and synchronization events, never sleeps. Use fabricated data,
       - [x] No answer and uncertain sends still count after restart. A grant crossing midnight is not recounted, and a lowered limit does not cancel an already sent result.
       - [x] A send marked `not-sent` gives its place back.
     - **Dependencies**: Save the limit and calculate the local-day count
-- [ ] **Story: Keep waiting work and let it continue**
+- [x] **Story: Keep waiting work and let it continue**
   - [x] **Task: Reconcile the daily wake in the writer**
     - **Description**: Connect the common wake to saves, closure evidence, startup, AI-on, zone writes and the in-process timer.
     - **Acceptance criteria**:
@@ -220,7 +220,7 @@ Use forced clocks and synchronization events, never sleeps. Use fabricated data,
     - **Acceptance criteria**:
       - [x] Held and unprocessed cases preserve position and report separately from failures, with no further requests; a later invocation with room can ask.
     - **Dependencies**: Admit every model send at the writer
-- [ ] **Story: Show and edit the limit without misreporting provider health**
+- [x] **Story: Show and edit the limit without misreporting provider health**
   - [x] **Task: Publish quota status, estimate, and waiting reads**
     - **Description**: Extend existing replies, project held rows, and compute the cached estimate away from polling reads.
     - **Acceptance criteria**:
@@ -239,10 +239,10 @@ Use forced clocks and synchronization events, never sleeps. Use fabricated data,
       - [x] The toolbar opens Settings › AI, lists the daily pause with other stops, never adds a daily banner, and handles recovery, failed reads and AI Off as specified.
       - [x] A first-time held check shows only the approved sentence; a retry keeps its reason and shows that sentence only when the daily limit is the binding wait.
     - **Dependencies**: Publish quota status, estimate, and waiting reads
-- [ ] **Story: Verify the change for review and delivery**
-  - [ ] **Task: Measure the backlog and record verification**
+- [x] **Story: Verify the change for review and delivery**
+  - [x] **Task: Measure the backlog and record verification**
     - **Description**: Run the forced-clock matrix, collect the three manual measurements on fake data, and update the agent wiki and decision in the same change.
     - **Acceptance criteria**:
-      - [ ] Fake-provider totals and file-backed restart tests match the matrix; the measured query plan and backlog work are recorded.
-      - [ ] The code map and AI wiki locate the count, boundaries, and wakes; the design system documents the field; verification distinguishes passed checks from checks not run.
+      - [x] Fake-provider totals and file-backed restart tests match the matrix; the measured query plan and backlog work are recorded.
+      - [x] The code map and AI wiki locate the count, boundaries, and wakes; the design system documents the field; verification distinguishes passed checks from checks not run.
     - **Dependencies**: Preserve check, retry, and probe obligations; Report held grouping maintenance cases; Add the shared field to Settings and first run; Show the daily pause in the toolbar and Incomplete checks

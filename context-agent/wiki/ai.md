@@ -137,6 +137,8 @@
   The count holds the publication permit, so it has to stay quick: about 30 ms for 6,000 waiting
   checks over 5,000 conversations and 30,000 messages. Its `CROSS JOIN` fixes the join order. Without
   it SQLite took 930 ms.
+- Checks that the daily limit holds are in both the conversation count and the list, but in no connection's
+  `waitingChecks`, since no connection holds them.
 - `AiHttp.mutate` checks a new key before it saves anything. For `replace-key` and a new API connection,
   a key the provider rejects is refused with `ai_key_rejected`, and one it can't check with
   `ai_provider_unanswered`. The old key, its status, binding and hint stay as they were, permits already
@@ -182,6 +184,33 @@
   conservative: an old charge cannot establish a fresh budget for that key/revision.
   Automatic re-drive of mixed legacy model cases with proven replay-safe inputs still
   needs direct producer integration.
+
+## Daily limit
+
+One number for all connections, `daily_check_limit` on `ai_language_settings`. See
+[the decision](../decisions/ai-daily-limit.md). `ai-daily-limit.ts` has all of it.
+
+- **Count.** `dailyCheckStatus` counts today's `ai_usage` rows that have a send which may have left. Local
+  search and rows without a send don't count. The day is the owner's (`ui.timeZone`), from `localDay` in
+  `packages/views/src/grouping.ts`. Nothing is stored, so a restart, a new zone or a clock that jumps
+  needs no repair. The start is stamped once, so a send stays on the day it was admitted.
+- **Refuse.** `AiDispatchWriter.begin` asks last, in the transaction that saves the send. Everything below
+  that line spends the place, so put a new guard above it. `#run` and `inspect` ask too, only to save
+  work: a held check takes no place in a queue and starts no Claude Code. The answer is `blocked` with
+  `ai-daily-limit`, and no attempt is spent.
+- **Wait.** A held check was not sent. `waitForDay` puts a released retry back with its reason, phase and
+  due time, so it never looks refused by a provider. A drain releases nothing while the day is full. Both
+  tests of a provider wait with their time and health unchanged.
+- **Wake.** `DailyChecks.reconcile` is the only wake: at the start, after `AiRuntime.edit`, on a new time
+  zone, when a send proves not to have left (always close sends through `AiRuntime.closeSend`) and when a
+  day ends. It does nothing unless something was refused. One timer in the worker looks at the clock at
+  least every 30 seconds while work waits and AI is on, and reads or writes nothing until the day changed.
+- **A new caller of `begin`** has to pass the reason on. Grouping maintenance returns `held_daily_limit`.
+- **Average.** `checksPerConversation` reads a week, so `AiHttp` does it at most hourly beside the reads.
+- **Cost**, on an M-series Mac with made-up data. `begin` takes 1.5 ms with nothing sent today, as before,
+  and 7 to 9 ms with 15,000 sends and 5,000 local searches today. 10,000 held checks and a raise by 100: one
+  wake of 0.95 s in the writer, 10,001 claims, 100 preparations, 100 sends, and 57 s until the rest is
+  parked again. Turning AI on with 10,000 waiting costs the same per check.
 
 ## Claude accounts
 

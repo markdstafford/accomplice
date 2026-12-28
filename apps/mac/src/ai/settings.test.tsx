@@ -222,6 +222,7 @@ test('the sections come in order, with no tabs, and usage reads nothing until it
     'Use AI',
     'Model',
     'Except',
+    'Daily limit',
     'Providers',
     'Supporting models',
     'Usage',
@@ -619,3 +620,223 @@ test('a failed read keeps the page, and never shows a stale Ready', async () => 
   await seconds(20);
   expect(text()).not.toContain('unavailable');
 });
+
+const limit = () => {
+  const label = [...document.querySelectorAll('label')].find(
+    (node) => node.textContent === 'Checks per day',
+  )!;
+  const input = document.getElementById(label.htmlFor) as HTMLInputElement;
+  return { input, field: label.parentElement! };
+};
+const limitText = () =>
+  [...limit().field.querySelectorAll('p')].map((node) =>
+    node.textContent.replaceAll('\u00a0', ' '),
+  );
+const limits = (sent: { path: string; body: unknown }[]) =>
+  sent.filter(({ path }) => path === 'configuration').map(({ body }) => body);
+const help = [
+  'About 140 conversations a day',
+  'A check is one question Accomplice asks AI, such as whether a message needs your reply. A conversation takes about 7 on average.',
+];
+
+test('the daily limit says what it covers, what is used and when it starts over', async () => {
+  const { ai } = await open('connected');
+  expect(limit().input.value).toBe('1,000');
+  expect(limitText()).toEqual([
+    ...help,
+    '312 of 1,000 checks used today.',
+    'Resets tomorrow at 12:00 AM.',
+  ]);
+  const described = limit().input.getAttribute('aria-describedby')!.split(' ');
+  expect(
+    described.map((id) => document.getElementById(id)?.textContent),
+  ).toEqual(help);
+  // A count that keeps changing is not read out.
+  expect(limit().field.querySelector('[role="status"] p')).toBeNull();
+
+  ai.today.used = 1000;
+  ai.waiting.conversations = 1250;
+  await seconds(5);
+  expect(limitText()).toEqual([
+    ...help,
+    "AI reached today's limit. Waiting checks can continue tomorrow at 12:00 AM, or when you raise the limit.",
+  ]);
+  expect(host.textContent).toContain(
+    'AI is paused until the daily limit resets. 1,250 conversations are waiting to be checked.',
+  );
+  expect(host.textContent).not.toContain('AI is on.');
+  expect(warnings()).toEqual([]);
+
+  await click('Use AI');
+  await tick(50);
+  expect(limitText()).toEqual(help);
+  expect(host.textContent).toContain('AI is off.');
+});
+
+test('a new limit saves once, on Enter or on leaving, and only then changes', async () => {
+  const { sent } = await open('connected');
+  const { input } = limit();
+  await act(async () => input.focus());
+  await fill(input, ' 2,000 ');
+  expect(limitText()[0]).toBe('About 290 conversations a day');
+  expect(limitText()[2]).toBe('312 of 1,000 checks used today.');
+  await seconds(6);
+  // Typing sends nothing, and a read does not replace what is typed.
+  expect(limits(sent)).toEqual([]);
+  expect(input.value).toBe(' 2,000 ');
+  await key(input, 'Enter');
+  await act(async () => input.blur());
+  await tick(50);
+  expect(limits(sent)).toEqual([{ dailyCheckLimit: 2000, expectedVersion: 1 }]);
+  expect(input.value).toBe('2,000');
+  expect(limitText()[2]).toBe('312 of 2,000 checks used today.');
+  expect(limit().field.textContent).toContain('Saved');
+
+  await act(async () => input.focus());
+  await fill(input, '312');
+  await act(async () => input.blur());
+  await tick(50);
+  expect(limits(sent)).toHaveLength(2);
+  expect(limitText()[2]).toContain("AI reached today's limit.");
+});
+
+test('anything that is not a limit goes back to the last one in silence', async () => {
+  const { sent } = await open('connected');
+  const { input } = limit();
+  for (const text of [
+    '',
+    ' ',
+    '0',
+    '-5',
+    '12.5',
+    'abc',
+    '1,00',
+    '10,00,000',
+    '1 000',
+    '1000000000',
+    '1,000',
+  ]) {
+    await fill(input, text);
+    if (text !== '1,000')
+      expect(limitText()[0]).toBe('About 140 conversations a day');
+    // React listens for the event that does bubble.
+    await act(async () => {
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    await tick();
+    expect(input.value).toBe('1,000');
+  }
+  expect(limits(sent)).toEqual([]);
+  expect(limit().field.querySelector('[data-feedback="failed"]')).toBeNull();
+});
+
+test('a limit that is not saved goes back, and says what to do', async () => {
+  let answer = () => refuse('internal_error', 500);
+  const { ai } = await open('connected', (path, init) =>
+    path === 'configuration' && init?.method === 'PATCH' ? answer() : undefined,
+  );
+  const { input } = limit();
+  await fill(input, '500');
+  await key(input, 'Enter');
+  await tick(50);
+  expect(input.value).toBe('1,000');
+  expect(limit().field.textContent).toContain('Could not save');
+  // Someone else changed it meanwhile.
+  answer = () => refuse('ai_edit_conflict', 409);
+  ai.configure({ dailyCheckLimit: 750 });
+  await fill(input, '600');
+  await key(input, 'Enter');
+  await tick(50);
+  expect(input.value).toBe('750');
+  expect(limit().field.textContent).toContain('Settings changed.');
+});
+
+test('turning AI off right after typing a limit saves both, in that order', async () => {
+  const { sent } = await open('connected');
+  const { input } = limit();
+  await fill(input, '500');
+  await key(input, 'Enter');
+  await click('Use AI');
+  await tick(50);
+  expect(limits(sent)).toEqual([
+    { dailyCheckLimit: 500, expectedVersion: 1 },
+    { enabled: false, expectedVersion: 2 },
+  ]);
+  // A save that follows one that failed is an ordinary save.
+  await fill(input, '400');
+  await key(input, 'Enter');
+  await tick(50);
+  expect(limits(sent).at(-1)).toEqual({
+    dailyCheckLimit: 400,
+    expectedVersion: 3,
+  });
+});
+
+test('without a provider the limit is shown and cannot be changed', async () => {
+  await open('empty');
+  expect(limit().input.disabled).toBe(true);
+  expect(limitText()).toEqual(help);
+});
+
+const heldText =
+  'Accomplice will try again after the daily limit resets or you raise it.';
+test.each<[string, string, string[]]>([
+  ['daily-limit', 'daily-limit', [heldText]],
+  [
+    'unreadable',
+    'daily-limit',
+    ["Accomplice couldn't read the AI provider's answer.", heldText],
+  ],
+  [
+    'key',
+    'daily-limit',
+    ['The AI provider rejected the API key or its permissions.', heldText],
+  ],
+  [
+    'daily-limit',
+    'provider',
+    ['Accomplice will try again when the AI provider is available.'],
+  ],
+  ['daily-limit', 'soon', ['Accomplice will try again soon.']],
+  ['daily-limit', 'off', ['AI is off.']],
+  [
+    'daily-limit',
+    'review',
+    [
+      'The account or billing settings need review.',
+      'Review the provider in Settings › AI to continue this check.',
+    ],
+  ],
+])(
+  'an incomplete check that is there for %s and waits for %s',
+  async (reason, condition, lines) => {
+    const row = { reason, condition, retryAtMs: null };
+    await open('connected', (path) =>
+      path === 'incomplete-checks'
+        ? Response.json({
+            items: [
+              {
+                ...row,
+                id: 'check-1',
+                check: 'summary',
+                conversation: { id: 'r-1', label: 'Plan the garden party' },
+              },
+            ],
+            next: null,
+            other: [{ ...row, check: 'grouping' }],
+          })
+        : undefined,
+    );
+    const said = (node: Element) =>
+      [...node.querySelectorAll('p')].map(({ textContent }) => textContent);
+    const table = document.querySelector('[aria-label="Incomplete checks"]')!;
+    expect(said([...table.querySelectorAll('td')].at(-1)!)).toEqual(lines);
+    const other = [...document.querySelectorAll('h3')].find(
+      ({ textContent }) => textContent === 'Other incomplete checks',
+    )!;
+    expect(said(other.nextElementSibling!)).toEqual([
+      'Grouping conversations',
+      ...lines,
+    ]);
+  },
+);

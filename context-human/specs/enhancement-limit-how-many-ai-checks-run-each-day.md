@@ -227,17 +227,17 @@ Use forced clocks and synchronization events, never sleeps. Use fabricated data,
       - [x] Both connection reads expose the same quota snapshot and Settings counts an authorized quota-held first-time conversation once.
       - [x] First-time and retry rows preserve wording inputs and precedence; the history threshold and estimate are deterministic under a forced clock.
     - **Dependencies**: Preserve check, retry, and probe obligations
-  - [ ] **Task: Add the shared field to Settings and first run**
+  - [x] **Task: Add the shared field to Settings and first run**
     - **Description**: Extend `SettingsTextField`, its lab specimens and documentation. Wire the field through the existing save, feedback and refresh behavior.
     - **Acceptance criteria**:
-      - [ ] Valid edits save on blur or Enter exactly once; invalid input reverts silently; a failed save uses existing feedback and typing sends no request.
-      - [ ] Placement, disabled state, estimates, wording and status visibility match the design. The paused Model line replaces the running line.
+      - [x] Valid edits save on blur or Enter exactly once; invalid input reverts silently; a failed save uses existing feedback and typing sends no request.
+      - [x] Placement, disabled state, estimates, wording and status visibility match the design. The paused Model line replaces the running line.
     - **Dependencies**: Publish quota status, estimate, and waiting reads
-  - [ ] **Task: Show the daily pause in the toolbar and Incomplete checks**
+  - [x] **Task: Show the daily pause in the toolbar and Incomplete checks**
     - **Description**: Add the non-urgent toolbar problem and render the incomplete condition without inventing a failure.
     - **Acceptance criteria**:
-      - [ ] The toolbar opens Settings › AI, lists the daily pause with other stops, never adds a daily banner, and handles recovery, failed reads and AI Off as specified.
-      - [ ] A first-time held check shows only the approved sentence; a retry keeps its reason and shows that sentence only when the daily limit is the binding wait.
+      - [x] The toolbar opens Settings › AI, lists the daily pause with other stops, never adds a daily banner, and handles recovery, failed reads and AI Off as specified.
+      - [x] A first-time held check shows only the approved sentence; a retry keeps its reason and shows that sentence only when the daily limit is the binding wait.
     - **Dependencies**: Publish quota status, estimate, and waiting reads
 - [ ] **Story: Verify the change for review and delivery**
   - [ ] **Task: Measure the backlog and record verification**

@@ -21,6 +21,7 @@ import {
   power,
   useChoices,
 } from './choices.js';
+import { DailyLimitField } from './daily-limit-field.js';
 import { SimilarTextStatus } from './embedding-status.js';
 import { IncompleteChecks } from './incomplete-checks.js';
 import type { Profile } from './labels.js';
@@ -221,7 +222,9 @@ function Page({
           {/* The count changes too often to be announced. */}
           <span role="status">
             {enabled
-              ? 'AI is on.'
+              ? data.dailyLimit.reached
+                ? 'AI is paused until the daily limit resets.'
+                : 'AI is on.'
               : 'AI is off. Nothing is sent to your providers.'}
           </span>
           {enabled && waitingConversations(data.waitingConversations)}
@@ -278,6 +281,13 @@ function Page({
           )}
         </div>
       )}
+      <SettingsHeading title="Daily limit" />
+      <DailyLimitField
+        data={data}
+        choices={choices}
+        disabled={!connected}
+        status
+      />
       <SettingsHeading title="Providers" />
       <ProviderList
         providers={providers}

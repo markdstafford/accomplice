@@ -38,6 +38,7 @@ export const aiScenarios = [
   'off-with-stop',
   'embedding-download',
   'incomplete-checks',
+  'daily-limit',
 ] as const;
 export type AiScenario = (typeof aiScenarios)[number];
 export const accounts = {
@@ -86,6 +87,36 @@ const incompleteChecks: RouteOutput<'listAiIncompleteChecks'> = {
     },
   ],
 };
+/** The day is full. One was never asked, and one is to be asked again. */
+const heldChecks: RouteOutput<'listAiIncompleteChecks'> = {
+  items: [
+    {
+      id: 'check-1',
+      conversation: conversation(1, 'Plan the garden party'),
+      check: 'summary',
+      reason: 'daily-limit',
+      condition: 'daily-limit',
+      retryAtMs: null,
+    },
+    {
+      id: 'check-2',
+      conversation: conversation(2, 'Book the community hall'),
+      check: 'new-requests',
+      reason: 'timeout',
+      condition: 'daily-limit',
+      retryAtMs: null,
+    },
+  ],
+  next: null,
+  other: [
+    {
+      check: 'grouping',
+      reason: 'daily-limit',
+      condition: 'daily-limit',
+      retryAtMs: null,
+    },
+  ],
+};
 /** Invented names, for a list longer than one page. */
 const many = ['aster', 'birch', 'cobalt', 'delta', 'ember', 'flint'].flatMap(
   (name) =>
@@ -108,6 +139,11 @@ const ownerActs = new Set<Connection['reason']>([
   'connection-unchecked',
 ]);
 const claude = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6'];
+function startOfTomorrow() {
+  const at = new Date();
+  at.setHours(24, 0, 0, 0);
+  return at.getTime();
+}
 const keyOf = ({ check, step }: Step | { check: string; step: string }) =>
   check + ':' + step;
 
@@ -126,7 +162,20 @@ export function createAiFixture(
   const profiles: Profile[] = [];
   const models = new Map<string, string[]>();
   const choices = new Map<string, string | null>();
-  const settings = { version: 1, enabled: false, main: null as string | null };
+  const settings = {
+    version: 1,
+    enabled: false,
+    main: null as string | null,
+    dailyCheckLimit: 1000,
+  };
+  /** What the service says about today, beside what follows from the settings. */
+  const today = {
+    used: 312,
+    resetAtMs: startOfTomorrow(),
+    localDate: new Intl.DateTimeFormat('en-CA').format(),
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    checksPerConversation: 7,
+  };
   const waiting = {
     conversations: undefined as number | undefined,
     checks: new Map<string, number>(),
@@ -328,6 +377,7 @@ export function createAiFixture(
       );
       chooseArea(['topics'], choose('Topics', openrouter, 'kimi-k3.1'));
     }
+    if (scenario === 'daily-limit') today.used = settings.dailyCheckLimit;
     if (scenario === 'mixed-stop') first.reason = 'sign-in-required';
     if (['multiple-stops', 'mixed-stop'].includes(scenario)) {
       openai.reason = 'key-rejected';
@@ -458,15 +508,19 @@ export function createAiFixture(
     version: settings.version,
     enabled: settings.enabled,
     mainProfileId: settings.main,
+    dailyCheckLimit: settings.dailyCheckLimit,
     checks: aiCheckSteps.map(step),
   });
   function configure({
     mainProfileId,
     enabled,
+    dailyCheckLimit,
     checks = [],
   }: Omit<RouteInput<'updateAiConfiguration', 'body'>, 'expectedVersion'>) {
     if (mainProfileId !== undefined) settings.main = mainProfileId;
     if (enabled !== undefined) settings.enabled = enabled;
+    if (dailyCheckLimit !== undefined)
+      settings.dailyCheckLimit = dailyCheckLimit;
     if (settings.main === null) settings.enabled = false;
     for (const { check, step, profileId } of checks)
       choices.set(keyOf({ check, step }), profileId);
@@ -587,6 +641,12 @@ export function createAiFixture(
             items: connections.map((c) =>
               described(c, query.get('detail') === 'settings'),
             ),
+            dailyLimit: {
+              ...today,
+              enabled: settings.enabled,
+              limit: settings.dailyCheckLimit,
+              reached: today.used >= settings.dailyCheckLimit,
+            },
             ...(query.get('detail') === 'settings' &&
               waiting.conversations !== undefined && {
                 waitingConversations: waiting.conversations,
@@ -650,7 +710,9 @@ export function createAiFixture(
         case 'incomplete-checks':
           return scenario === 'incomplete-checks'
             ? incompleteChecks
-            : { items: [], next: null, other: [] };
+            : scenario === 'daily-limit'
+              ? heldChecks
+              : { items: [], next: null, other: [] };
         case 'embeddings':
           return embedding.status;
         case 'usage':
@@ -723,6 +785,7 @@ export function createAiFixture(
     connections,
     profiles,
     waiting,
+    today,
     embedding,
   };
 }

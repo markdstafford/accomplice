@@ -202,6 +202,14 @@ export function FirstRunSpecimen({
                         />
                       </SettingsField>
                       <p role="status">Nothing is sent until you turn on AI.</p>
+                      <h3>Daily limit</h3>
+                      <SettingsTextField
+                        label="Checks per day"
+                        inputMode="numeric"
+                        defaultValue="1,000"
+                        feedback={null}
+                        help={['About 140 conversations a day']}
+                      />
                     </>
                   ) : (
                     <SettingsActions>

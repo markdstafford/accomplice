@@ -448,11 +448,14 @@ keeps a preview out of the open-overlay shortcut gate.
   line with a green mark; the current step is open on a sunken panel; later steps are muted. Progress
   persists, which means the service has to remember a half-finished setup. The kind picker shows sources that are not available yet as "Coming later".
 - AI is one page: a banner per stopped provider, used or not, the Use AI switch, Model,
-  Except, Providers, Supporting models, Incomplete checks (only when there are any) and Usage, which
+  Except, Daily limit, Providers, Supporting models, Incomplete checks (only when there are any) and Usage, which
   opens in place. Models are search selects on the shared field edges. Providers are `DetailEntry`
   items with a menu; their editors open inside the entry. A banner and its entry show the same action
   and the same progress.
-- First run's AI step shows the providers, then the main model once one is connected. Turn on AI is
+- At the daily limit the Model line says AI is paused, the field's status sentence replaces its count,
+  and the toolbar list adds one line after the providers. There is no banner and no warning color:
+  the limit works as the owner set it.
+- First run's AI step shows the providers, then the main model and the daily limit once one is connected. Turn on AI is
   the step's main button. It appears with the first provider and waits for a saved model.
 - Usage is a true data table with a quiet row divider. Stack filters above it. In a `fields` table,
   row names sit level with the text in their controls.
@@ -468,6 +471,11 @@ keeps a preview out of the open-overlay shortcut gate.
   `SettingsField` for labeled groups, read-only values, and grouped choices. Both reserve the
   shared note slot when `feedback` is null. The Settings lab's Topics specimen exercises the
   same text and choice start edges and saved, pending, and failed states in each theme.
+- `SettingsTextField` takes `help`, one small muted line each, and `children` for what the field has
+  come to, such as today's count under the daily limit. Both sit under the control on its start edge.
+  Help is part of the field's description for assistive technology; children are not, so announce one
+  only when it is news. A single-line field that saves by itself saves on blur and Enter, once. The
+  lab's AI and first-run specimens show help, status, failed and disabled states.
 - Background Service uses `SettingsField` for offline status, instructions and actions.
   A paused service shows the copyable Terminal command in `CodeExcerpt`. Confirmation
   returns focus to the action or to the Settings heading when that action is gone.

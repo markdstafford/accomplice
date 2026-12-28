@@ -25,6 +25,7 @@ type ConfigurationBody = Omit<
   'expectedVersion'
 >;
 export const power = 'power';
+export const limitField = 'daily-limit';
 const main = 'main';
 
 /** Saves choices one at a time, and says beside each how it went. */
@@ -40,6 +41,10 @@ export function useChoices(
   const [saving, setSaving] = useState(false);
   /** Made for a choice that could not be saved, so a retry uses it again. */
   const made = useRef<Profile[]>([]);
+  /** The version that the next save changes. Its own save comes before a read. */
+  const version = useRef(0);
+  version.current = Math.max(version.current, configuration.version);
+  const running = useRef<Promise<boolean>>(undefined);
   async function profileFor({ connectionId, model }: ModelChoice) {
     const suitable = (profile: Profile) =>
       profile.kind === 'language' &&
@@ -60,12 +65,33 @@ export function useChoices(
     made.current.push(created);
     return created.id;
   }
+  /**
+   * Leaving the limit's field saves it, often by pressing what saves next. The
+   * second save waits, and is dropped if the first one did not work.
+   */
   async function save(
     field: string,
     body: () => ConfigurationBody | Promise<ConfigurationBody>,
   ) {
-    const expectedVersion = configuration.version;
-    setSaving(true);
+    const before = running.current;
+    const others = field !== limitField;
+    // The limit's field looks after itself, so nothing else waits for it.
+    if (others) setSaving(true);
+    const saved = (async () =>
+      (!before || (await before)) && saveNow(field, body))();
+    running.current = saved;
+    try {
+      return await saved;
+    } finally {
+      if (running.current === saved) running.current = undefined;
+      if (others) setSaving(false);
+    }
+  }
+  async function saveNow(
+    field: string,
+    body: () => ConfigurationBody | Promise<ConfigurationBody>,
+  ) {
+    const expectedVersion = version.current;
     setNotes((last) => ({ ...last, [field]: { kind: 'pending' } }));
     setMessages((last) => ({ ...last, [field]: undefined }));
     try {
@@ -73,6 +99,7 @@ export function useChoices(
         body: { ...(await body()), expectedVersion },
       });
       if (saved.version <= expectedVersion) throw new InvalidReplyError();
+      version.current = saved.version;
       await refresh();
       setNotes((last) => ({
         ...last,
@@ -94,8 +121,6 @@ export function useChoices(
       setNotes((last) => ({ ...last, [field]: { kind: 'failed' } }));
       await refresh();
       return false;
-    } finally {
-      setSaving(false);
     }
   }
   return {
@@ -103,6 +128,8 @@ export function useChoices(
     messages,
     saving,
     failed: (field: string) => notes[field]?.kind === 'failed',
+    setDailyLimit: (dailyCheckLimit: number) =>
+      save(limitField, () => ({ dailyCheckLimit })),
     setEnabled: (enabled: boolean) => save(power, () => ({ enabled })),
     chooseMain: (choice: ModelChoice) =>
       save(main, async () => ({ mainProfileId: await profileFor(choice) })),
@@ -115,7 +142,7 @@ export function useChoices(
   };
 }
 
-type Choices = ReturnType<typeof useChoices>;
+export type Choices = ReturnType<typeof useChoices>;
 
 /** What every model field needs to know about the providers. */
 export function modelFields(

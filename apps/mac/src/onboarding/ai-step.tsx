@@ -9,6 +9,7 @@ import {
   power,
   useChoices,
 } from '../ai/choices.js';
+import { DailyLimitField } from '../ai/daily-limit-field.js';
 import { ProviderList, useProviders } from '../ai/provider-list.js';
 import { isCandidate } from '../ai/providers.js';
 import {
@@ -103,6 +104,8 @@ function Setup({
           <p role="status">
             {enabled ? 'AI is on.' : 'Nothing is sent until you turn on AI.'}
           </p>
+          <h3>Daily limit</h3>
+          <DailyLimitField data={data} choices={saved} />
         </>
       )}
       {(message || saved.messages[power]) && (

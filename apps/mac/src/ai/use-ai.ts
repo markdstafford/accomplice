@@ -7,7 +7,7 @@ import {
 } from '@accomplice/sdk';
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { retryContentRead } from '../connection/async.js';
-import { connectionHealthKey } from '../shell/problems.js';
+import { connectionHealthKey, type AiHealth } from '../shell/problems.js';
 import type { Session } from '../live/use-live-view.js';
 import type { Connection } from './labels.js';
 import type { Catalog } from './providers.js';
@@ -29,6 +29,7 @@ async function readSettings(
   return {
     configuration,
     connections: connections.items,
+    dailyLimit: connections.dailyLimit,
     waitingConversations: connections.waitingConversations,
     profiles: profiles.items,
     endpoints: endpoints.items,
@@ -92,7 +93,11 @@ export function useAi({
           2,
         );
         // The toolbar and the banner know at once what changed here.
-        cache.setQueryData(connectionHealthKey(session?.id), data.connections);
+        // Its own read may have started before, so that one is dropped.
+        const health = connectionHealthKey(session?.id);
+        await cache.cancelQueries({ queryKey: health });
+        const { connections, dailyLimit } = data;
+        cache.setQueryData<AiHealth>(health, { connections, dailyLimit });
         return data;
       },
       refetchInterval: ({ state }) =>

@@ -1754,7 +1754,13 @@ test('AI settings opens on one page, keeps a refused key out of the cache, and s
   expect(document.querySelector('[role="tablist"]')).toBeNull();
   expect(
     [...settingsPage()!.querySelectorAll('h2')].map((node) => node.textContent),
-  ).toEqual(['Model', 'Providers', 'Supporting models', 'Usage']);
+  ).toEqual([
+    'Model',
+    'Daily limit',
+    'Providers',
+    'Supporting models',
+    'Usage',
+  ]);
   await press('Enter', toolbarButton('Actions for Anthropic API key'));
   await tick(25);
   const replace = [
@@ -1988,6 +1994,129 @@ test('first run turns on AI only once the service has, and nothing leaves the st
   await tick();
   expect(waitForSave).toHaveBeenCalledTimes(2);
   expect(introHeading()).not.toBe('Get started › Set up AI');
+});
+
+/** The limit's field, wherever it is shown. */
+const limitInput = () =>
+  document.getElementById(
+    [...document.querySelectorAll('label')].find(
+      ({ textContent }) => textContent === 'Checks per day',
+    )?.htmlFor ?? '',
+  ) as HTMLInputElement | null;
+
+test('first run asks for a limit once a provider is there, and turns on AI with it', async () => {
+  const saves: unknown[] = [];
+  const { ai, native, fetch } = createSettingsFixture(
+    new URLSearchParams('firstRun=1&ai=off'),
+  );
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(
+      <App
+        native={native}
+        fetch={(input, init) => {
+          if (init?.method === 'PATCH' && String(input).includes('/ai/'))
+            saves.push(JSON.parse(String(init.body)));
+          return fetch(input, init);
+        }}
+      />,
+    ),
+  );
+  await tick();
+  await act(async () => firstRunStep('Set up AI').click());
+  await tick();
+  const page = host.textContent;
+  expect(page.indexOf('Daily limit')).toBeGreaterThan(
+    page.indexOf('Nothing is sent until you turn on AI.'),
+  );
+  expect(page).toContain('About 140 conversations a day');
+  // Nothing is used yet, and nothing starts over.
+  expect(page).not.toContain('checks used today');
+  expect(page).not.toContain('Resets');
+
+  // Pressing the button leaves the field, so both are saved at once.
+  const input = limitInput()!;
+  await act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, '200');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => {
+    input.blur();
+    button('Turn on AI').click();
+  });
+  await tick();
+  expect(saves).toEqual([
+    { dailyCheckLimit: 200, expectedVersion: expect.any(Number) as number },
+    { enabled: true, expectedVersion: expect.any(Number) as number },
+  ]);
+  expect(ai.configure({})).toMatchObject({
+    enabled: true,
+    dailyCheckLimit: 200,
+  });
+  expect(introHeading()).not.toBe('Get started › Set up AI');
+});
+
+test('first run without a provider does not ask for a limit', async () => {
+  const { native, fetch } = createSettingsFixture(
+    new URLSearchParams('firstRun=1&ai=empty'),
+  );
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  await act(async () => firstRunStep('Set up AI').click());
+  await tick();
+  expect(limitInput()).toBeNull();
+});
+
+test('the toolbar lists the daily limit after every stop, with no banner of its own', async () => {
+  const { ai, native, fetch } = createSettingsFixture(
+    new URLSearchParams('ai=daily-limit'),
+  );
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick(100);
+  const pause =
+    "AI reached today's limit. It continues tomorrow at 12:00\u00a0AM.";
+  const banners = () => host.querySelectorAll('.ac-ui-banner').length;
+  const lines = () =>
+    [...button('Open AI settings').parentElement!.querySelectorAll('p')].map(
+      ({ textContent }) => textContent,
+    );
+  expect(banners()).toBe(0);
+  await act(async () => toolbarButton('Problems').click());
+  expect(lines()).toEqual([pause]);
+
+  for (const { label } of ai.connections) ai.stop(label, 'not-responding');
+  await tick(30_000);
+  await tick(100);
+  expect(lines()).toHaveLength(5);
+  expect(lines().slice(-2)).toEqual(['+1 more', pause]);
+  expect(banners()).toBe(0);
+
+  for (const { label } of ai.connections) ai.stop(label, null);
+  ai.configure({ enabled: false });
+  await tick(30_000);
+  await tick(100);
+  expect(toolbarButton('Problems')).toBeNull();
+  ai.configure({ enabled: true });
+  await tick(30_000);
+  await tick(100);
+  await act(async () => toolbarButton('Problems').click());
+  await click('Open AI settings');
+  await tick(1);
+  expect(document.activeElement!.textContent).toBe('Settings › AI');
+
+  // A higher limit makes room, and the toolbar knows without another read.
+  ai.configure({ dailyCheckLimit: 2000 });
+  await tick(5000);
+  await tick(100);
+  await click('Back to app');
+  await tick(1);
+  expect(toolbarButton('Problems')).toBeNull();
 });
 
 test('skipping AI ends a sign-in under way and keeps what was connected', async () => {

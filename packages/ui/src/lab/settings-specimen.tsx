@@ -52,6 +52,11 @@ const sampleModels = Array.from({ length: 40 }, (_, index) => ({
   label: 'Model ' + (index + 1) + ' · Example subscription',
 }));
 
+const limitHelp = [
+  'About 140 examples a day',
+  'A check is one example question. An example takes about 7 on average.',
+];
+
 /** The pieces of Settings › AI: a warning, a long choice, and entries. */
 function AiSpecimen() {
   const [model, setModel] = useState('');
@@ -80,6 +85,33 @@ function AiSpecimen() {
           onSelect={() => {}}
         />
       </SettingsField>
+      <SettingsTextField
+        label="Checks per day"
+        inputMode="numeric"
+        defaultValue="1,000"
+        feedback={null}
+        help={limitHelp}
+      >
+        <p>312 of 1,000 checks used today.</p>
+        <p>Resets tomorrow at 12:00&nbsp;AM.</p>
+      </SettingsTextField>
+      <SettingsTextField
+        label="Limit reached"
+        inputMode="numeric"
+        defaultValue="1,000"
+        feedback={{ kind: 'failed' }}
+        help={limitHelp}
+      >
+        <p>The example limit is reached. It continues tomorrow.</p>
+      </SettingsTextField>
+      <SettingsTextField
+        label="Unavailable limit"
+        value="1,000"
+        disabled
+        readOnly
+        feedback={null}
+        help={limitHelp}
+      />
       <DetailList label="Example providers">
         <DetailEntry
           name="Example subscription"

@@ -177,8 +177,14 @@ export const aiLanguageSettings = sqliteTable(
     }),
     enabled: integer({ mode: 'boolean' }).notNull().default(false),
     version: integer().notNull().default(1),
+    /** How many checks all connections together may send in one local day. */
+    dailyCheckLimit: integer('daily_check_limit').notNull().default(1000),
   },
   (t) => [
+    check(
+      'ai_language_settings_daily_limit',
+      sql`${t.dailyCheckLimit} BETWEEN 1 AND 999999999`,
+    ),
     check('ai_language_settings_one', sql`${t.id} = 1`),
     check(
       'ai_language_settings_enabled',

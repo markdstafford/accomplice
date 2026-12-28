@@ -351,6 +351,13 @@
       "when": 1798336983853,
       "tag": "0049_provider_connections",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1798428155511,
+      "tag": "0050_daily_check_limit",
+      "breakpoints": true
     }
   ]
 }

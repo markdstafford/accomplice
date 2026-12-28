@@ -508,11 +508,13 @@ export function aiHandlers(
     getAiConfiguration: () => get().read({ kind: 'configuration' }),
     updateAiConfiguration: (input: Input<'updateAiConfiguration'>) => {
       const { expectedVersion, mainProfileId, enabled, checks } = input.body;
+      const { dailyCheckLimit } = input.body;
       return mutate('updateAiConfiguration', input, {
         kind: 'configuration',
         expectedVersion,
         ...(mainProfileId !== undefined && { main: mainProfileId }),
         ...(enabled !== undefined && { enabled }),
+        ...(dailyCheckLimit !== undefined && { dailyCheckLimit }),
         ...(checks && {
           checks: Object.fromEntries(
             checks.map((choice) => [recipeOf(choice), choice.profileId]),

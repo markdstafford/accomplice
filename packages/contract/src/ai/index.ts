@@ -300,10 +300,13 @@ export const aiReadiness = z.union([
 export const aiConnectionsQuery = z.strictObject({
   detail: z.literal('settings').optional(),
 });
+export const aiDailyCheckLimit = z.int().min(1).max(999_999_999);
 export const aiConfiguration = z.strictObject({
   version,
   enabled: z.boolean(),
   mainProfileId: id.nullable(),
+  /** Checks that all providers together may be asked in one local day. */
+  dailyCheckLimit: aiDailyCheckLimit,
   checks: z.array(
     readiness.extend({
       ...aiCheckStep.shape,
@@ -327,6 +330,7 @@ export const updateConfigurationBody = z.strictObject({
   /** The model every following check uses. Null clears it and turns AI off. */
   mainProfileId: id.nullable().optional(),
   enabled: z.boolean().optional(),
+  dailyCheckLimit: aiDailyCheckLimit.optional(),
   /** A null profile makes the step follow the main model. */
   checks: z
     .array(aiCheckStep.extend({ profileId: id.nullable() }))

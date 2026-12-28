@@ -88,7 +88,9 @@
   unanswered schedule: at once, then after 1, 2, 4, 8, 16 and 24 hours. For an API key, a passed test
   proves that the connection worked. For an account only another check's answer does, because a look
   sends nothing. A lone check that Claude always limits therefore still repeats every 5 minutes.
-  The drain releases such checks last, and never beside another check. Try now, another model or
+  The drain releases every check whose last send a limit refused after all others and never beside
+  one of them. Among themselves the one due longest goes first, whatever its phase, so on an account
+  with one trial at a time a bad check can't keep a good one waiting for good. Try now, another model or
   another key asks them again at once. So does the first of them to get an answer after an hour or
   more, since a small test can pass while every real check is limited. Each of these starts the
   schedule over, so a release never doubles the wait of a check that is refused again. A check that

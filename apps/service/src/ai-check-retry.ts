@@ -85,20 +85,24 @@ const releasableCarrier = sql`EXISTS (
 
 const limits: RetryReason[] = ['rate-limited', 'quota'];
 /**
- * Met a limit and has moved along the retry schedule, for that or for earlier
- * sends without an answer. Others go first.
+ * A limit refused its last send. These go last, the one that waited longest
+ * first. One that was only parked behind the pause was never sent.
  */
-const heldBack = (row: Row) =>
-  row.phase > 0 && row.reason !== null && limits.includes(row.reason);
-const isHeldBack = and(
-  gt(aiCheckRetry.phase, 0),
+const refused = (row: Row) =>
+  row.sentAt > 0 && row.reason !== null && limits.includes(row.reason);
+const isRefused = and(
+  gt(aiCheckRetry.sentAt, 0),
   inArray(aiCheckRetry.reason, limits),
 )!;
 /** Its wait comes from the schedule. An answer takes far less than this. */
 const scheduled = (row: Row) =>
-  heldBack(row) && row.dueAt !== null && row.dueAt - row.sentAt >= hour;
+  refused(row) &&
+  row.phase > 0 &&
+  row.dueAt !== null &&
+  row.dueAt - row.sentAt >= hour;
 const isScheduled = and(
-  isHeldBack,
+  isRefused,
+  gt(aiCheckRetry.phase, 0),
   sql`${aiCheckRetry.dueAt} - ${aiCheckRetry.sentAt} >= ${hour}`,
 )!;
 
@@ -217,10 +221,7 @@ export class AiCheckRetries {
       !row ||
       row.basis !== basis?.id ||
       row.binding !== binding ||
-      // Parked behind the pause, so no limit has refused it yet.
-      row.sentAt === 0 ||
-      row.reason === null ||
-      !limits.includes(row.reason)
+      !refused(row)
     )
       return;
     if (scheduled(row)) return 'scheduled';
@@ -856,15 +857,19 @@ export class AiCheckRetries {
         .orderBy(
           sql`coalesce(${aiCheckRetry.address}, ${aiCheckRetry.logicalKey})
             IN (SELECT value FROM json_each(${last}))`,
-          sql`(${isHeldBack})`,
-          ...(capacity.rows === 1 ? [aiCheckRetry.phase] : []),
+          sql`(${isRefused})`,
+          ...(capacity.rows === 1
+            ? [
+                sql`CASE WHEN ${isRefused} THEN 0 ELSE ${aiCheckRetry.phase} END`,
+              ]
+            : []),
           aiCheckRetry.dueAt,
           aiCheckRetry.jobId,
         )
         .limit(capacity.rows)
         .all()
         // Its refusal pauses the connection before a check beside it is sent.
-        .filter((row, _, [first]) => heldBack(row) === heldBack(first!));
+        .filter((row, _, [first]) => refused(row) === refused(first!));
       for (const row of due) {
         let job = carrier(tx.db, row.jobId);
         if (job?.state === 'dead' || job?.lastError === 'coalesced') {

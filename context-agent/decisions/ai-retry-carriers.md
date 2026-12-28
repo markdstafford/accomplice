@@ -25,6 +25,8 @@ lease, claim limit, priority, or defer policy.
   the saved row are enough to tell, so there is no new column. `dueAt = sentAt` means due now.
   A release sets the phase to 0, but only for a check whose current wait came from a limit. If it had
   earlier unanswered sends, their part of the phase goes too, since one number holds both.
+- Refused checks go last and take turns by due time. Ordering them by phase let a bad check with a
+  lower phase win every trial on a quiet account.
 - A slot belongs to a connection and moves with its step's choice, without moving the
   deadline. See [check choices](ai-check-choices.md).
 

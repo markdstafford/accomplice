@@ -312,7 +312,11 @@ test('a check that was parked before any send has not met a limit', async () => 
   limit(bad);
   while (!sends('bad')) await s.turn(1000);
   await s.turn(500);
-  expect(s.retries()).toMatchObject([{ phase: 0, reason: 'rate-limited' }]);
+  const saved = s.retries().filter(({ jobKey }) => jobKey.endsWith(':bad'));
+  expect(saved).toMatchObject([{ phase: 0, reason: 'rate-limited' }]);
+  // The one that was refused goes after it, and is not lost.
+  await s.turn(5 * minute);
+  expect(s.published).toEqual(['first']);
 });
 
 test('Try now keeps the place of a check that waits for want of an answer', async () => {
@@ -342,3 +346,25 @@ test('Try now keeps the place of a check that waits for want of an answer', asyn
     { phase: before!.phase, reason: 'rate-limited' },
   ]);
 });
+
+test.each([1, 3])(
+  'on a quiet account, %i bad checks do not keep a good one waiting for good',
+  async (count) => {
+    const { s, limit } = await one('claude');
+    limit((check) => check === 'good');
+    // Others are answered meanwhile, so the good check is held back.
+    s.ask('summary', 'good');
+    for (const n of many(90)) {
+      s.ask('summary', 'other-' + n);
+      await s.turn(minute);
+    }
+    const [held] = s.retries();
+    expect(held!.dueAt! - held!.sentAt).toBeGreaterThanOrEqual(hour);
+    // Its limit ends. Bad checks arrive, and then nothing new does.
+    limit(bad);
+    for (const n of many(count)) s.ask('summary', 'bad-' + n);
+    await s.turn(48 * hour);
+    expect(s.published).toContain('good');
+  },
+  60_000,
+);

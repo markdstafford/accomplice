@@ -42,7 +42,7 @@ import {
   type Area,
 } from './providers.js';
 import { Usage } from './usage.js';
-import { useAi, type AiData } from './use-ai.js';
+import { useAi, type AiData, type Refresh } from './use-ai.js';
 
 /** The local model that finds related messages. It works without a provider. */
 function SupportingModels({
@@ -113,7 +113,7 @@ function Page({
   client: RestClient;
   data: AiData;
   catalog: Parameters<typeof ProviderList>[0]['catalog'];
-  refresh: () => Promise<unknown>;
+  refresh: Refresh;
   reportBusy: ((busy: boolean) => void) | undefined;
   children: ReactNode;
 }) {
@@ -211,7 +211,7 @@ function Page({
         checked={enabled}
         disabled={!mainProfile}
         onCheckedChange={(next) => {
-          if (!saving) void choices.setEnabled(next);
+          if (notes[power]?.kind !== 'pending') void choices.setEnabled(next);
         }}
       />
       {messages[power] && <p role="status">{messages[power]}</p>}

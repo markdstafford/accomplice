@@ -36,6 +36,7 @@ async function readSettings(
   };
 }
 export type AiData = Awaited<ReturnType<typeof readSettings>>;
+export type Refresh = () => Promise<AiData | undefined>;
 
 /** Every model of every provider, read a page at a time. */
 async function readCatalog(
@@ -82,9 +83,10 @@ export function useAi({
 }) {
   const client = session?.client;
   const enabled = healthy && !!client;
+  const page = ['ai', session?.id, 'page', counts];
   const settings = useQuery(
     {
-      queryKey: ['ai', session?.id, 'page', counts],
+      queryKey: page,
       enabled,
       queryFn: async ({ signal }) => {
         const data = await retryContentRead(
@@ -132,7 +134,11 @@ export function useAi({
   return {
     settings,
     catalog,
-    refresh: () => cache.invalidateQueries({ queryKey: ['ai', session?.id] }),
+    /** Reads again. The answer is there before React has shown it. */
+    refresh: async () => {
+      await cache.invalidateQueries({ queryKey: ['ai', session?.id] });
+      return cache.getQueryData<AiData>(page);
+    },
   };
 }
 

@@ -161,7 +161,7 @@ async function type(label: string, value: string) {
 type Reply = (
   path: string,
   init: RequestInit | undefined,
-) => Response | undefined;
+) => Response | Promise<Response> | undefined;
 /** Open Settings on this scenario. `reply` answers before the service does. */
 async function open(scenario: AiScenario, reply: Reply = () => undefined) {
   const ai = createAiFixture(scenario);
@@ -174,7 +174,7 @@ async function open(scenario: AiScenario, reply: Reply = () => undefined) {
       const path = url.pathname.replace('/v1/ai/', '');
       if (init?.body)
         sent.push({ path, body: JSON.parse(String(init.body)) as unknown });
-      return reply(path, init) ?? (await ai.fetch(url, init))!;
+      return (await reply(path, init)) ?? (await ai.fetch(url, init))!;
     },
   });
   cache = new QueryClient();
@@ -762,7 +762,7 @@ test('turning AI off right after typing a limit saves both, in that order', asyn
     { dailyCheckLimit: 500, expectedVersion: 1 },
     { enabled: false, expectedVersion: 2 },
   ]);
-  // A save that follows one that failed is an ordinary save.
+  // Once both are saved, the next one starts from the version they left.
   await fill(input, '400');
   await key(input, 'Enter');
   await tick(50);
@@ -770,6 +770,92 @@ test('turning AI off right after typing a limit saves both, in that order', asyn
     dailyCheckLimit: 400,
     expectedVersion: 3,
   });
+});
+
+/** Settings where saves with this in them wait, then get this answer. */
+async function holding(scenario: AiScenario, part: string) {
+  const held: ((reply: Response) => void)[] = [];
+  const opened = await open(scenario, (path, init) =>
+    path === 'configuration' &&
+    init?.method === 'PATCH' &&
+    String(init.body).includes(part)
+      ? new Promise<Response>((answer) => held.push(answer))
+      : undefined,
+  );
+  const answer = async (reply: Response) => {
+    await act(async () => held.shift()!(reply));
+    await tick(50);
+  };
+  return { ...opened, answer };
+}
+const isOn = () => button('Use AI').getAttribute('aria-checked');
+const notTurnedOn =
+  "AI wasn't turned on because the daily limit wasn't saved. Try again.";
+
+test('AI is turned off even when the limit saved before it fails', async () => {
+  const { ai, sent, answer } = await holding('connected', 'dailyCheckLimit');
+  const { input } = limit();
+  await fill(input, '500');
+  await key(input, 'Enter');
+  await click('Use AI');
+  // A second press while the first one waits is not another save.
+  await click('Use AI');
+  // Something else changed the settings, so the limit meets a conflict.
+  const { version } = ai.configure({});
+  await answer(refuse('ai_edit_conflict', 409));
+  expect(limits(sent)).toEqual([
+    { dailyCheckLimit: 500, expectedVersion: 1 },
+    { enabled: false, expectedVersion: version },
+  ]);
+  expect(isOn()).toBe('false');
+  expect(limit().input.value).toBe('1,000');
+  expect(limit().field.textContent).toContain('Settings changed.');
+  expect(text()).not.toContain(notTurnedOn);
+});
+
+test('AI is not turned on when the limit saved before it fails, and says why', async () => {
+  const { sent, answer } = await holding('off', 'dailyCheckLimit');
+  const { input } = limit();
+  await fill(input, '500');
+  await key(input, 'Enter');
+  await click('Use AI');
+  await answer(refuse('internal_error', 500));
+  expect(limits(sent)).toHaveLength(1);
+  expect(isOn()).toBe('false');
+  expect(text()).toContain(notTurnedOn);
+  // The limit is known again once it is saved, and the switch works.
+  await fill(input, '400');
+  await key(input, 'Enter');
+  await answer(refuse('internal_error', 500));
+  await click('Use AI');
+  expect(isOn()).toBe('true');
+  expect(text()).not.toContain(notTurnedOn);
+});
+
+test('a limit is saved after a choice that failed, and each says how it went', async () => {
+  const { sent, answer } = await holding('connected', 'enabled');
+  await click('Use AI');
+  const { input } = limit();
+  await fill(input, '500');
+  await key(input, 'Enter');
+  await answer(refuse('internal_error', 500));
+  expect(limits(sent)).toEqual([
+    { enabled: false, expectedVersion: 1 },
+    { dailyCheckLimit: 500, expectedVersion: 1 },
+  ]);
+  expect(input.value).toBe('500');
+  expect(limit().field.textContent).toContain('Saved');
+  expect(isOn()).toBe('true');
+  expect(text()).toContain('Could not turn off AI. Try again.');
+});
+
+test('the switch works while a model is being saved', async () => {
+  const { sent, answer } = await holding('catalog-paged', 'mainProfileId');
+  await choose('Use for everything', 'Opus 5.6 · Anthropic subscription');
+  await click('Use AI');
+  await answer(refuse('internal_error', 500));
+  expect(limits(sent).at(-1)).toMatchObject({ enabled: false });
+  expect(isOn()).toBe('false');
 });
 
 test('without a provider the limit is shown and cannot be changed', async () => {

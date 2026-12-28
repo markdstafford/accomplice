@@ -17,6 +17,7 @@ import {
   failureText,
   useAi,
   type AiData,
+  type Refresh,
 } from '../ai/use-ai.js';
 import type { Session } from '../live/use-live-view.js';
 
@@ -43,7 +44,7 @@ function Setup({
 }: StepProps & {
   data: AiData;
   catalog: Parameters<typeof ProviderList>[0]['catalog'];
-  refresh: () => Promise<unknown>;
+  refresh: Refresh;
 }) {
   const { configuration, connections, profiles, endpoints } = data;
   const { enabled, checks } = configuration;

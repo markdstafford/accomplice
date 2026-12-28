@@ -2060,6 +2060,61 @@ test('first run asks for a limit once a provider is there, and turns on AI with 
   expect(introHeading()).not.toBe('Get started › Set up AI');
 });
 
+test('first run says why AI stays off when the limit was not saved, and stays there', async () => {
+  let failing = true;
+  const { ai, native, fetch } = createSettingsFixture(
+    new URLSearchParams('firstRun=1&ai=off'),
+  );
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(
+      <App
+        native={native}
+        fetch={async (input, init) =>
+          failing && String(init?.body).includes('dailyCheckLimit')
+            ? json(
+                { error: { code: 'internal_error', message: 'Invented' } },
+                500,
+              )
+            : fetch(input, init)
+        }
+      />,
+    ),
+  );
+  await tick();
+  await act(async () => firstRunStep('Set up AI').click());
+  await tick();
+  const turnOn = async () => {
+    const input = limitInput()!;
+    await act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, '200');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      input.blur();
+      button('Turn on AI').click();
+    });
+    await tick();
+  };
+  await turnOn();
+  expect(host.textContent).toContain(
+    "AI wasn't turned on because the daily limit wasn't saved. Try again.",
+  );
+  expect(introHeading()).toBe('Get started › Set up AI');
+  expect(ai.configure({}).enabled).toBe(false);
+  failing = false;
+  await turnOn();
+  expect(ai.configure({})).toMatchObject({
+    enabled: true,
+    dailyCheckLimit: 200,
+  });
+  expect(introHeading()).not.toBe('Get started › Set up AI');
+});
+
 test('first run without a provider does not ask for a limit', async () => {
   const { native, fetch } = createSettingsFixture(
     new URLSearchParams('firstRun=1&ai=empty'),

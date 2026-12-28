@@ -54,8 +54,10 @@
   the `emitted detail uses broker evidence` and `emitted detail selector withdraws` cases in
   `apps/service/src/sources/source-lifecycle.int.test.ts`. The broker walkthrough deliberately
   echoes the obsolete provider `reason` but expects the projected verdict and witness. Advance
-  its fixture work clock through the details debounce after message changes; evidence can park
-  until details settle. `exact-originals.test.ts` verifies the
+  the fixture work clock through the details debounce after message changes or after access loss
+  changes the visible inputs. The queued-details case observes each evidence job blocked on its row's
+  details, then checks one broker send per row with the new aim after details are released.
+  `exact-originals.test.ts` verifies the
   source-owned request bounds and no writes for other originals in the response.
 
 ## Current aim and unchanged requests

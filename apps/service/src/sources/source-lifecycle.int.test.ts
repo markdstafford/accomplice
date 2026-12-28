@@ -4,6 +4,7 @@ import {
   conversationGeneratedResponse,
   conversationLifecycleResponse,
 } from '@accomplice/contract';
+import { generatedAimWait } from '@accomplice/conversations';
 import { expect, test } from 'vitest';
 import {
   pairAnswer,
@@ -17,10 +18,11 @@ import {
   groupingViewer,
 } from './source-outcome.test-support.js';
 
+// Evidence can park until the current details debounce has elapsed.
+const detailsTurnMs = 61_100;
+
 test('emitted detail uses broker evidence, a durable timer, and finished-outcome reconsideration', async () => {
   const sevenDays = 7 * 86_400_000;
-  // Evidence can park until the current details debounce has elapsed.
-  const detailsTurnMs = 61_100;
   let outcomeCalls = 0;
   const w = await outcomeWalkthrough(
     (turn) => {
@@ -390,8 +392,8 @@ test('the emitted detail selector withdraws private outcome evidence while prese
           ? row
           : undefined;
       });
-    await priya.advanceWork(61_100);
-    await curtis.advanceWork(61_100);
+    await priya.advanceWork(detailsTurnMs);
+    await curtis.advanceWork(detailsTurnMs);
     expect((await ready(priya, pa, 'achieved')).properties).toMatchObject({
       lifecycleState: { value: 'complete' },
       lastQualifyingActivityAt: { value: answer.sourceTime },
@@ -412,7 +414,7 @@ test('the emitted detail selector withdraws private outcome evidence while prese
       parent: question,
     });
     await priya.send({ messages: [followUp] });
-    await priya.advanceWork(2200);
+    await priya.advanceWork(detailsTurnMs);
     await priya.wait(
       'private attempt waiting for the model',
       () => waiting || undefined,
@@ -441,7 +443,7 @@ test('the emitted detail selector withdraws private outcome evidence while prese
       state: 'pending',
       stale: false,
     });
-    await priya.advanceWork(2200);
+    await priya.advanceWork(detailsTurnMs);
     expect((await ready(priya, pa, 'unachieved')).properties).toMatchObject({
       lifecycleState: { value: 'inactive' },
     });
@@ -452,7 +454,7 @@ test('the emitted detail selector withdraws private outcome evidence while prese
 
 test('queued details release one broker evidence request per row without a timeout', async () => {
   const release = Promise.withResolvers<void>();
-  const short: GeneratedTurn[] = [];
+  const details: GeneratedTurn[] = [];
   const evidence: OutcomeTurn[] = [];
   const w = await outcomeWalkthrough(
     (turn) =>
@@ -482,7 +484,7 @@ test('queued details release one broker evidence request per row without a timeo
     undefined,
     undefined,
     async (turn) => {
-      short.push(turn);
+      details.push(turn);
       await release.promise;
       return {
         title: 'Fixture',
@@ -506,46 +508,45 @@ test('queued details release one broker evidence request per row without a timeo
       ),
     });
     const addresses = await Promise.all(ids.map((id) => w.address(id)));
-    const gates = () =>
-      w
-        .rows<{ address: string; phase: string }>(
-          "SELECT address, json_extract(evidence_gate, '$.phase') AS phase FROM lifecycle_rows",
-        )
-        .filter(({ address }) => addresses.includes(address));
+    const expectedHolds = addresses
+      .map(generatedAimWait)
+      .sort()
+      .map((blocked_reason) => ({ blocked_reason }));
+    const holds = () =>
+      w.rows<{ blocked_reason: string }>(
+        "SELECT blocked_reason FROM jobs WHERE type='lifecycle.evidence' AND state='blocked' ORDER BY blocked_reason",
+      );
     await w.advanceWork(2_200);
-    await w.wait(
-      'the open windows start at eligible evidence turns',
-      () =>
-        gates().filter(({ phase }) => phase === 'initial').length ===
-          addresses.length || undefined,
-    );
+    expect(
+      await w.wait('every evidence job is blocked on details', () => {
+        const waiting = holds();
+        return waiting.length === addresses.length ? waiting : undefined;
+      }),
+    ).toEqual(expectedHolds);
     expect(evidence).toHaveLength(0);
     await w.advanceWork(114_000);
     await w.wait(
-      'the first short-properties request enters the provider barrier',
-      () => short.length > 0 || undefined,
+      'the first details request enters the provider barrier',
+      () => details.length > 0 || undefined,
     );
+    // Past the former two-minute deadline, details still control release.
     await w.advanceWork(9_000);
-    expect(evidence).toHaveLength(0);
-    await w.wait(
-      'the soft deadline sees the properties backlog',
-      () =>
-        gates().filter(({ phase }) => phase === 'extended').length ===
-          addresses.length || undefined,
-    );
+    expect(holds()).toEqual(expectedHolds);
     const outstanding = w.rows(
       "SELECT id FROM jobs WHERE type='conversations.conversation-properties' AND state IN ('pending','running')",
     );
     expect(outstanding).toHaveLength(addresses.length);
-    expect(short.length).toBeLessThan(outstanding.length); // Waiting behind the destination, not in flight.
+    expect(details.length).toBeLessThan(outstanding.length); // Waiting behind the destination, not in flight.
     expect(evidence).toHaveLength(0);
     release.resolve();
-    // A changed outcome keeps the normal evidence debounce. Broker arrivals
-    // are counted only after the captured outcome has been sent.
     await w.wait(
-      'one healthy evidence request for every released row',
-      () => evidence.length === addresses.length || undefined,
+      'every released row commits current evidence',
+      () =>
+        w.rows(
+          "SELECT DISTINCT j.key FROM jobs j JOIN job_attempts a ON a.job_id=j.id WHERE j.type='lifecycle.evidence' AND a.outcome='committed-current'",
+        ).length === addresses.length || undefined,
     );
+    expect(evidence).toHaveLength(addresses.length);
     for (const [i, id] of ids.entries()) {
       expect(
         evidence.filter(({ entries }) =>
@@ -558,8 +559,7 @@ test('queued details release one broker evidence request per row without a timeo
         },
       ]);
     }
-    expect(short).toHaveLength(addresses.length);
-    expect(gates().every(({ phase }) => phase === 'released')).toBe(true);
+    expect(details).toHaveLength(addresses.length);
   } finally {
     release.resolve();
   }

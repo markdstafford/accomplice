@@ -2,7 +2,12 @@ import { sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, test, vi } from 'vitest';
 import { countedSends, dailyCheckStatus } from './ai-daily-limit.js';
-import { aiService, type AiService } from './ai-service.test-support.js';
+import {
+  aiService,
+  haiku,
+  sendBarrier,
+  type AiService,
+} from './ai-service.test-support.js';
 
 let service: AiService | undefined;
 afterEach(async () => {
@@ -153,4 +158,119 @@ test('the count reads only the day, from the index', async () => {
     'SEARCH u USING INDEX ai_usage_time_task (started_at_ms>? AND started_at_ms<?)',
     'SEARCH c USING INDEX sqlite_autoindex_ai_subscription_calls_1 (id=?)',
   ]);
+});
+
+const waiting = (s: AiService) =>
+  s.db.read((db) =>
+    db.all<{ key: string; attempts: number }>(
+      sql`SELECT key, attempts FROM jobs
+        WHERE state = 'blocked' AND blocked_reason = 'ai-daily-limit' ORDER BY id`,
+    ),
+  );
+
+test('two providers cannot both take the last place', async () => {
+  const gate = sendBarrier('prepare');
+  const { s } = await one({ adapters: gate.hold });
+  const account = await s.signIn('a');
+  await s.configure({
+    checks: { summary: await s.profile(account, haiku!) },
+    dailyCheckLimit: 1,
+  });
+  s.jobs.start();
+  gate.close();
+  s.ask('summary', 'one');
+  s.ask('grouping-pair', 'two');
+  await s.turn();
+  // Both have come as far as they can without a place.
+  expect(s.ledger()).toEqual([]);
+  gate.open();
+  await s.turn();
+  expect(s.sent).toHaveLength(1);
+  expect(s.published).toEqual([s.sent[0]!.check]);
+  expect(s.ledger()).toHaveLength(1);
+  expect(s.usage()).toHaveLength(1);
+  // The other one waits, with every try it had before.
+  expect(waiting(s)).toMatchObject([{ attempts: 0 }]);
+  expect(s.retries()).toMatchObject([{ state: 'inline', sentAt: 0 }]);
+  await s.turn(hour);
+  expect(s.sent).toHaveLength(1);
+});
+
+test('a send counts whatever comes of it, unless it never left', async () => {
+  const { s } = await one();
+  await s.configure({ dailyCheckLimit: 2 });
+  s.jobs.start();
+  s.answers.api = () => Response.json({}, { status: 503 });
+  s.ask('summary', 'unanswered');
+  await s.turn();
+  expect(s.ledger()).toMatchObject([{ status: 'settled' }]);
+  expect(status(s).used).toBe(1);
+  // Cut off after the permission was saved, so nobody knows what happened.
+  record(s, 1, { handoff: null });
+  s.db.transaction((tx) => s.dispatch.runtime.settleUnowned(tx));
+  expect(s.ledger().at(-1)).toMatchObject({ handoff: 'indeterminate' });
+  expect(status(s)).toMatchObject({ used: 2, reached: true });
+});
+
+test('a lower limit does not cancel a check that has left', async () => {
+  const { s } = await one();
+  s.jobs.start();
+  const answer = Promise.withResolvers<Response>();
+  const { api } = s.answers;
+  s.answers.api = () => answer.promise;
+  record(s, 5);
+  s.ask('summary', 'left');
+  await s.turn();
+  expect(s.sent).toHaveLength(1);
+  await s.configure({ dailyCheckLimit: 1 });
+  s.ask('summary', 'late');
+  await s.turn();
+  answer.resolve(await api('left', { extra: 0 }));
+  await s.turn();
+  expect(s.published).toEqual(['left']);
+  expect(s.sent).toHaveLength(1);
+  expect(waiting(s)).toHaveLength(1);
+});
+
+test('a lower limit takes back a place that was given and not used', async () => {
+  const gate = sendBarrier();
+  const { s } = await one({ adapters: gate.hold });
+  s.jobs.start();
+  gate.close();
+  s.ask('summary', 'held');
+  await s.turn(100);
+  await gate.arrived();
+  expect(status(s).used).toBe(1);
+  await s.configure({ dailyCheckLimit: 1 });
+  gate.open();
+  await s.turn(5000);
+  // It never left, so its place was free for asking again.
+  expect(s.ledger().map(({ handoff }) => handoff)).toEqual([
+    'not-sent',
+    'confirmed',
+  ]);
+  expect(s.published).toEqual(['held']);
+  expect(status(s)).toMatchObject({ used: 1, reached: true });
+});
+
+test('a permit saved before midnight and used after it counts once, on its first day', async () => {
+  const gate = sendBarrier();
+  const { s } = await one({ adapters: gate.hold });
+  await s.configure({ dailyCheckLimit: 1 });
+  s.jobs.start();
+  const midnight = Date.parse('2026-07-02T00:00Z');
+  vi.setSystemTime(midnight - 2000);
+  gate.close();
+  s.ask('summary', 'across');
+  await s.turn(100);
+  await gate.arrived();
+  await s.turn(4000);
+  gate.open();
+  await s.turn(100);
+  expect(s.published).toEqual(['across']);
+  expect(status(s, midnight - 1).used).toBe(1);
+  expect(status(s)).toMatchObject({ used: 0, localDate: '2026-07-02' });
+  s.ask('summary', 'next-day');
+  await s.turn();
+  expect(s.published).toEqual(['across', 'next-day']);
 });

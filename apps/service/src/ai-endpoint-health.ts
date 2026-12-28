@@ -461,30 +461,42 @@ export class EndpointHealth implements ConnectionHealth {
     return target && { row, revision: target.revision, target };
   }
 
+  /** The test this request asks for, if it is still wanted and its time came. */
+  dueProbe(
+    db: ReadDatabase,
+    probe: NonNullable<CallRequest['probe']>,
+    now: number,
+  ) {
+    const target = this.probeTarget(db, probe);
+    if (!target) return;
+    if (probe.diagnostic) {
+      const round = this.#diagnostic(db, probe.diagnostic);
+      return round?.state === 'pending' && round.dueAt <= now
+        ? target
+        : undefined;
+    }
+    const { nextCheckAtMs } = target.row;
+    return nextCheckAtMs !== null && nextCheckAtMs <= now ? target : undefined;
+  }
+
   beginProbe(
     tx: DatabaseTransaction,
-    target: NonNullable<ReturnType<EndpointHealth['probeTarget']>>,
+    { row }: NonNullable<ReturnType<EndpointHealth['dueProbe']>>,
     now: number,
-    request?: Pick<CallRequest, 'id' | 'probe'>,
+    { id, probe }: Pick<CallRequest, 'id' | 'probe'>,
   ) {
-    if (request?.probe?.diagnostic) {
-      const { diagnostic } = request.probe;
-      const round = this.#diagnostic(tx.db, diagnostic);
-      if (round?.state !== 'pending' || round.dueAt > now) return false;
+    if (probe?.diagnostic) {
       tx.db
         .update(aiTimeoutDiagnostics)
-        .set({ state: 'admitted', callId: request.id })
-        .where(eq(aiTimeoutDiagnostics.id, diagnostic))
+        .set({ state: 'admitted', callId: id })
+        .where(eq(aiTimeoutDiagnostics.id, probe.diagnostic))
         .run();
-      return true;
+      return;
     }
-    const { row } = target;
-    if (row.nextCheckAtMs === null || row.nextCheckAtMs > now) return false;
     row.state = 'checking';
     row.nextCheckAtMs = now + probeTimeout + cancellationHorizon;
     writeRuntime(tx, row);
     this.schedule(tx, row);
-    return true;
   }
 
   finishProbe(

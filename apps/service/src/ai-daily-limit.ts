@@ -37,3 +37,18 @@ export function dailyCheckStatus(db: ReadDatabase, now: number) {
     timeZone: day.zone,
   };
 }
+
+/** Work waits here until the day has room again. No attempt is spent. */
+export const dailyLimitWait = 'ai-daily-limit';
+
+/** The one place that decides whether today still takes another check. */
+export class DailyChecks {
+  constructor(private readonly now: () => number) {}
+
+  status(db: ReadDatabase) {
+    return dailyCheckStatus(db, this.now());
+  }
+  hasRoom(db: ReadDatabase, now = this.now()) {
+    return !dailyCheckStatus(db, now).reached;
+  }
+}

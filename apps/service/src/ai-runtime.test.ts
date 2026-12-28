@@ -86,8 +86,8 @@ function fixture() {
     const row = health()!;
     const probe = { endpointId: row.endpointId, generation: row.generation };
     db.transaction((tx) => {
-      const target = driver.endpoints.probeTarget(tx.db, probe)!;
-      expect(driver.endpoints.beginProbe(tx, target, time)).toBe(true);
+      const target = driver.endpoints.dueProbe(tx.db, probe, time)!;
+      driver.endpoints.beginProbe(tx, target, time, { id: 'probe', probe });
       driver.endpoints.finishProbe(
         tx,
         probe,

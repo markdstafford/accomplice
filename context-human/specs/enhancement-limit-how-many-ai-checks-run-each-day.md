@@ -195,12 +195,12 @@ Use forced clocks and synchronization events, never sleeps. Use fabricated data,
       - [x] The default is 1,000; only integers from 1 through 999,999,999 save; omissions and refused or conflicting edits leave the value unchanged.
       - [x] Forced-clock tests prove the calendar cases and the query uses the day-range index and send primary key without counting local search.
     - **Dependencies**: None
-  - [ ] **Task: Admit every model send at the writer**
+  - [x] **Task: Admit every model send at the writer**
     - **Description**: Gate `begin` before probe and reservation side effects and charge the saved start day.
     - **Acceptance criteria**:
-      - [ ] Two destinations racing for the last place produce one grant; refusal produces no usage row, trial, or attempt.
-      - [ ] No answer and uncertain sends still count after restart. A grant crossing midnight is not recounted, and a lowered limit does not cancel an already sent result.
-      - [ ] A send marked `not-sent` gives its place back.
+      - [x] Two destinations racing for the last place produce one grant; refusal produces no usage row, trial, or attempt.
+      - [x] No answer and uncertain sends still count after restart. A grant crossing midnight is not recounted, and a lowered limit does not cancel an already sent result.
+      - [x] A send marked `not-sent` gives its place back.
     - **Dependencies**: Save the limit and calculate the local-day count
 - [ ] **Story: Keep waiting work and let it continue**
   - [ ] **Task: Reconcile the daily wake in the writer**

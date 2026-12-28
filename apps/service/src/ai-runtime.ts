@@ -35,6 +35,7 @@ import {
   type Admission,
   type ConnectionHealth,
 } from './ai-connection-health.js';
+import { DailyChecks } from './ai-daily-limit.js';
 import { aiOff, EndpointHealth } from './ai-endpoint-health.js';
 import {
   budget,
@@ -104,6 +105,7 @@ export class AiRuntime {
   readonly #unsettled = new Map<string, number>();
   readonly retries: AiCheckRetries;
   readonly endpoints: EndpointHealth;
+  readonly daily: DailyChecks;
   readonly #sessions: SessionHealth;
   constructor(
     private readonly jobs: Jobs,
@@ -112,6 +114,7 @@ export class AiRuntime {
     private readonly owned: (callId: string) => boolean = () => false,
     connectionsChanged: (tx: DatabaseTransaction) => void = () => {},
   ) {
+    this.daily = new DailyChecks(now);
     this.retries = new AiCheckRetries(jobs, now, {
       storageBlocked: (id) => this.#unsettled.has(id),
       settleUnowned: (tx, id) => this.settleUnowned(tx, id),

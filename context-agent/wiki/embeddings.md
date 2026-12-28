@@ -23,7 +23,11 @@
   readable conversation units and parts through grouping; there is no topic
   provider yet. Grouping compares only current inputs in the serving space.
   A serving-space change or unit publication wakes discovery without a model
-  poll. In the input producer's transaction call
+  poll. A vector is announced with its ref only when its space already serves.
+  A rebuild job or the last embed job can make a building space serve; route both
+  through `Embeddings.#advance`, which calls `published` once with no ref in that
+  transaction. Grouping and topics both rescan on it.
+  In the input producer's transaction call
   `embeddings.changed` and persist provider history at the returned log position.
   Pages and `versionAt` must prove the requested position or return unavailable.
   Use monotonic versions that include read-set and name changes. A topic rename

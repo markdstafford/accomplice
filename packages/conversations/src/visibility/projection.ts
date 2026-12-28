@@ -1,3 +1,4 @@
+import { captureOrder } from '../ai-order.js';
 import { and, eq, gt, isNull, lte, sql } from 'drizzle-orm';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import {
@@ -45,7 +46,7 @@ export interface VisibleRowTransfer {
   from: string;
   to: string;
   mergeOrigin?: string;
-  fullRetirement?: boolean;
+  fullRetirement?: true;
 }
 
 export interface VisibleGrowth {
@@ -233,6 +234,12 @@ export function cacheProjection(
     : [];
   const diff = projectionDiff(before, rows, imported, growth);
   const { changed, existing, originChanges } = diff;
+  const updateOrder = captureOrder(
+    tx,
+    viewer,
+    [...existing.keys()],
+    diff.transfers,
+  );
   for (const [messageId, mergeOrigin] of originChanges)
     db.update(conversationProjectedMembers)
       .set({ mergeOrigin })
@@ -281,6 +288,7 @@ export function cacheProjection(
         })
         .run();
   }
+  updateOrder(changed.map(({ id }) => id));
   observe(diff, onChange);
   writeGeneration(tx, viewer, position, permission);
 }

@@ -20,6 +20,7 @@ import type { CallRequest } from './ai-jobs.js';
 import { abandonUsage, unansweredDeadline } from './ai-send-ledger.js';
 import { aiCheckRetry } from './schema/ai-check-retry.js';
 import { aiCheckKind } from './ai-check-kind.js';
+import { retryGroupingOrder } from './ai-order.js';
 import { currentConversationBinding } from '@accomplice/conversations';
 import { provenEvidence, visibleConversation } from './ai-check-authority.js';
 
@@ -871,6 +872,34 @@ export class AiCheckRetries {
       SELECT 1 FROM ai_check_retry WHERE destination = ${destination} AND batch = 1
     `);
     if (capacity && !outstanding) {
+      const dueCheck = tx.db.get(sql`SELECT 1 FROM ai_check_retry WHERE
+        destination = ${destination} AND state = 'waiting' AND due_at <= ${now}
+        AND recipe IS NOT NULL LIMIT 1`);
+      const order = dueCheck && retryGroupingOrder(tx.db, now);
+      const rankedGrouping =
+        order && order.ranks.size
+          ? JSON.stringify(Object.fromEntries(order.ranks))
+          : undefined;
+      const held =
+        order && order.waits.size
+          ? JSON.stringify([...order.waits])
+          : undefined;
+      const borrowedColumn = (column: 'live' | 'latest' | 'address') =>
+        rankedGrouping
+          ? sql`json_extract(${rankedGrouping}, '$."' || ${aiCheckRetry.jobId} || '".' || ${column})`
+          : sql`NULL`;
+      const rankColumn = (column: 'live_sequence' | 'latest_ms') => sql`(
+        SELECT ${sql.raw(column)} FROM ai_conversation_order o
+        WHERE o.viewer = ${aiCheckRetry.viewer} AND o.address = ${aiCheckRetry.address}
+          AND ${
+            column === 'latest_ms'
+              ? sql`1`
+              : sql`EXISTS (
+            SELECT 1 FROM conversation_projected_members p JOIN source_messages s ON s.id = p.message_id
+            WHERE p.viewer = o.viewer AND p.message_id = o.live_message AND p.address = o.address AND s.deleted = 0
+          )`
+          }
+      )`;
       const due = tx.db
         .select()
         .from(aiCheckRetry)
@@ -882,6 +911,10 @@ export class AiCheckRetries {
             sql`NOT EXISTS (SELECT 1 FROM ai_timeout_diagnostics
           WHERE id = ${aiCheckRetry.diagnostic} AND state <> 'completed')`,
             releasableCarrier,
+            held
+              ? sql`(${aiCheckRetry.address} IS NULL OR ${aiCheckRetry.address}
+              NOT IN (SELECT value FROM json_each(${held})))`
+              : undefined,
           ),
         )
         .orderBy(
@@ -893,6 +926,13 @@ export class AiCheckRetries {
                 sql`CASE WHEN ${isRefused} THEN 0 ELSE ${aiCheckRetry.phase} END`,
               ]
             : []),
+          sql`coalesce(${rankColumn('live_sequence')}, ${borrowedColumn('live')}, 0) DESC`,
+          sql`coalesce(${rankColumn('latest_ms')}, ${borrowedColumn('latest')}) DESC NULLS LAST`,
+          sql`coalesce(${aiCheckRetry.address}, ${borrowedColumn('address')})`,
+          sql`CASE ${aiCheckRetry.recipe}
+            WHEN 'ask-generation' THEN 1 WHEN 'ask-reply' THEN 1
+            WHEN 'unstructured-rules' THEN 2 WHEN 'properties' THEN 3
+            WHEN 'outcome-evidence' THEN 4 WHEN 'topic-assignment' THEN 5 ELSE 0 END`,
           aiCheckRetry.dueAt,
           aiCheckRetry.jobId,
         )

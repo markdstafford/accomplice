@@ -141,6 +141,7 @@ const scopePayload = z.strictObject({
   dirtyOnly: z.boolean().optional(),
   skipSplit: z.boolean().optional(),
   after: z.string(),
+  before: z.number().optional(),
 });
 type Scope = z.infer<typeof scopePayload>;
 const accessRef = (source: string, place?: string) =>
@@ -239,16 +240,33 @@ export class OutcomeGrouping {
       ...run,
       type: seedJob,
       priorityClass: 'background',
-      payload: z.strictObject({ after: z.string() }),
+      payload: z.strictObject({
+        after: z.string(),
+        before: z.number().optional(),
+      }),
       handler: (ctx, input) => {
         ctx.commitIfCurrent(idle, (tx) => {
           if (!tx.db.select().from(conversationMaintenance).get()?.seeded)
             return;
           const units = tx.db
-            .select({ id: conversationUnits.id })
+            .select({
+              id: conversationUnits.id,
+              latest: conversationUnits.endMs,
+            })
             .from(conversationUnits)
-            .where(gt(conversationUnits.id, input.after))
-            .orderBy(asc(conversationUnits.id))
+            .where(
+              input.before === undefined
+                ? input.after
+                  ? gt(conversationUnits.id, input.after)
+                  : undefined
+                : sql`(${conversationUnits.endMs} < ${input.before} OR
+                  (${conversationUnits.endMs} = ${input.before} AND ${conversationUnits.id} > ${input.after}))`,
+            )
+            .orderBy(
+              ...(input.after && input.before === undefined
+                ? [asc(conversationUnits.id)]
+                : [desc(conversationUnits.endMs), asc(conversationUnits.id)]),
+            )
             .limit(pageSize)
             .all();
           this.unitsChanged(
@@ -259,7 +277,13 @@ export class OutcomeGrouping {
             true,
           );
           if (units.length === pageSize)
-            return continueWith({ after: units.at(-1)!.id });
+            return continueWith({
+              after: units.at(-1)!.id,
+              ...((!input.after || input.before !== undefined) && {
+                before: units.at(-1)!.latest,
+              }),
+            });
+          tx.db.run(sql`UPDATE ai_order_clock SET seeded = 1 WHERE id = 1`);
         });
       },
     });
@@ -284,9 +308,16 @@ export class OutcomeGrouping {
         if (hold) return blocked(hold);
         ctx.commitIfCurrent(idle, (tx) => {
           const page = tx.db
-            .select()
+            .select({ unit: groupingDirtyUnits.unit })
             .from(groupingDirtyUnits)
-            .orderBy(asc(groupingDirtyUnits.unit))
+            .leftJoin(
+              conversationUnits,
+              eq(groupingDirtyUnits.unit, conversationUnits.id),
+            )
+            .orderBy(
+              desc(conversationUnits.endMs),
+              asc(groupingDirtyUnits.unit),
+            )
             .limit(refreshPage)
             .all()
             .map(({ unit }) => unit);
@@ -298,6 +329,15 @@ export class OutcomeGrouping {
           // Not "live": the units may come from an import, and this job
           // cannot tell. Base priority then matches other background work.
           this.unitsChanged(tx, page, false);
+          tx.db.run(sql`
+            UPDATE ai_grouping_channels AS c SET covered_frontier = input_frontier
+            WHERE (source, place) IN (
+              SELECT source_id, place_id FROM conversation_units
+              WHERE id IN (SELECT value FROM json_each(${JSON.stringify(page)}))
+            ) AND NOT EXISTS (
+              SELECT 1 FROM conversation_units u JOIN conversation_grouping_dirty_units d ON d.unit_id = u.id
+              WHERE u.source_id = c.source AND u.place_id = c.place
+            )`);
           if (page.length === refreshPage) return continueWith({});
         });
       },
@@ -323,6 +363,7 @@ export class OutcomeGrouping {
     jobs.defineJobType({
       ...run,
       type: bucketJob,
+      priorityClass: 'background',
       payload: bucketPayload,
       handler: (ctx, input) => {
         ctx.commitIfCurrent(idle, (tx) => {
@@ -372,10 +413,21 @@ export class OutcomeGrouping {
             : this.#split(ctx, input);
       },
     });
-    jobs.registerRecovery((tx) => this.seed(tx));
+    jobs.registerRecovery((tx) => {
+      if (
+        !tx.db.get<{ seeded: number }>(
+          sql`SELECT seeded FROM ai_order_clock WHERE id = 1`,
+        )?.seeded
+      )
+        this.seed(tx, true);
+    });
   }
 
-  seed(tx: DatabaseTransaction) {
+  seed(tx: DatabaseTransaction, recover = false) {
+    if (recover && this.jobs.hasObligation(tx, seedJob + ':all')) return;
+    tx.db.run(
+      sql`UPDATE ai_order_clock SET seeded = 0 WHERE id = 1 AND seeded = 1`,
+    );
     this.jobs.enqueue(tx, {
       type: seedJob,
       key: seedJob + ':all',
@@ -440,30 +492,29 @@ export class OutcomeGrouping {
         return continueWith({ ...scope, after: page.at(-1)!.work.key });
       return;
     }
-    const page =
-      scope.author === undefined
-        ? tx.db
-            .select({ id: conversationUnits.id })
-            .from(conversationUnits)
-            .where(
-              and(
-                eq(conversationUnits.sourceId, scope.source),
-                gt(conversationUnits.id, scope.after),
-                scope.place === undefined
-                  ? undefined
-                  : eq(conversationUnits.placeId, scope.place),
-              ),
-            )
-            .orderBy(conversationUnits.id)
-            .limit(pageSize)
-            .all()
-        : tx.db.all<{ id: string }>(sql`
-        SELECT DISTINCT m.unit_id AS id
-        FROM source_messages s INDEXED BY source_messages_author_time
-        JOIN conversation_membership m ON m.message_id = s.id
-        WHERE s.source_id = ${scope.source} AND json_extract(s.author,'$.identifier') = ${scope.author}
-          AND m.unit_id > ${scope.after}
-        ORDER BY m.unit_id LIMIT ${pageSize}`);
+    // Scope pages follow newest affected units, with a stable cursor within
+    // the same end time. Old durable cursors drain in their original ID order.
+    const legacy = scope.before === undefined && scope.after !== '';
+    const page = tx.db.all<{ id: string; latest: number }>(sql`
+      SELECT u.id, u.end_ms AS latest FROM conversation_units u
+      WHERE u.source_id = ${scope.source}
+        AND ${scope.place === undefined ? sql`1` : sql`u.place_id = ${scope.place}`}
+        AND ${
+          scope.before !== undefined
+            ? sql`(u.end_ms < ${scope.before} OR (u.end_ms = ${scope.before} AND u.id > ${scope.after}))`
+            : sql`u.id > ${scope.after}`
+        }
+        AND ${
+          scope.author === undefined
+            ? sql`1`
+            : sql`u.id IN (
+          SELECT m.unit_id FROM source_messages s INDEXED BY source_messages_author_time
+          JOIN conversation_membership m ON m.message_id = s.id
+          WHERE s.source_id = ${scope.source} AND json_extract(s.author,'$.identifier') = ${scope.author}
+        )`
+        }
+      ORDER BY ${legacy ? sql`u.id` : sql`u.end_ms DESC, u.id`} LIMIT ${pageSize}
+    `);
     this.unitsChanged(
       tx,
       page.map(({ id }) => id),
@@ -473,7 +524,11 @@ export class OutcomeGrouping {
       !scope.skipSplit && scope.author === undefined,
     );
     if (page.length === pageSize)
-      return continueWith({ ...scope, after: page.at(-1)!.id });
+      return continueWith({
+        ...scope,
+        after: page.at(-1)!.id,
+        ...(!legacy && { before: page.at(-1)!.latest }),
+      });
   }
   tuningChanged(tx: DatabaseTransaction, key: string) {
     this.seed(tx);
@@ -916,6 +971,12 @@ export class OutcomeGrouping {
       .values([...new Set(ids)].map((unit) => ({ unit })))
       .onConflictDoNothing()
       .run();
+    tx.db.run(sql`
+      INSERT INTO ai_grouping_channels (source, place, input_frontier)
+      SELECT DISTINCT source_id, place_id, 1 FROM conversation_units
+      WHERE id IN (SELECT value FROM json_each(${JSON.stringify(ids)}))
+      ON CONFLICT (source, place) DO UPDATE SET input_frontier = input_frontier + 1
+    `);
     this.jobs.enqueue(tx, {
       type: refreshJob,
       key: refreshJob + ':units',
@@ -1019,6 +1080,18 @@ export class OutcomeGrouping {
   }
 
   vectorChanged(tx: DatabaseTransaction, id: string) {
+    tx.db.run(sql`
+      UPDATE ai_order_clock SET vector_ms = 0, vector_progress = vector_progress + 1
+      WHERE id = 1 AND EXISTS (
+        SELECT 1 FROM conversation_grouping_work w
+        WHERE w.state = 'pending_vectors' AND (
+          w.work_key = ${keyOf({ kind: 'similarity', part: id })}
+          OR w.kind = 'pair' AND (
+            json_extract(w.operands, '$.parts[0]') = ${id}
+            OR json_extract(w.operands, '$.parts[1]') = ${id}
+          )
+        )
+      )`);
     this.#enqueue(tx, { kind: 'similarity', part: id });
     this.#wakePart(tx, id, true);
   }
@@ -1943,6 +2016,8 @@ export class OutcomeGrouping {
     >['witnesses'] = [],
   ) {
     const id = randomUUID();
+    tx.db.run(sql`UPDATE ai_order_clock
+      SET judge_ms = 0, judge_progress = judge_progress + 1 WHERE id = 1`);
     const ordinal = new Map(
       promptIds.map((messageId, index) => [messageRef(messageId), index]),
     );

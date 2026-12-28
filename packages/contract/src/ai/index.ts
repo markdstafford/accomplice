@@ -432,6 +432,7 @@ export const aiConnections = aiItems(aiConnection).extend({
   dailyLimit: aiDailyLimit,
   /** Only for `detail=settings`. Missing when it could not be counted. */
   waitingConversations: time.optional(),
+  waitingForGrouping: z.boolean().optional(),
 });
 export const createConnectionBody = z.discriminatedUnion('kind', [
   z.strictObject({

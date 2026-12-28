@@ -26,3 +26,10 @@ export { modelInputKey, modelInputWait } from './queue.js';
 export type { DestinationLimits } from './destinations.js';
 export { tuningDefaults } from './tuning.js';
 export type { PriorityClass, Tuning } from './tuning.js';
+
+export { compareModelRank } from './ready-model-work.js';
+export type {
+  ModelCandidate,
+  ModelRank,
+  ReadyModelWork,
+} from './ready-model-work.js';

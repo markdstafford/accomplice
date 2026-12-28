@@ -591,3 +591,23 @@ those exact echoed keys are stripped; offered IDs and witness rules are unchange
 The offline comparison holds both versions to the same inputs and a single cap across
 first sends and repairs. It stores private reports under `data/lab/`; the build does not
 use the private archive or send model requests.
+
+### Grouping settlement for AI ordering (#88)
+
+`ai-order.ts` in the Conversations package updates live and latest-message rank in the visible
+membership write. Slack intake supplies an observation sequence only for a first accepted
+live create; gap replay and edits don't supply it. Live rank moves by its triggering member.
+A full join keeps the larger accumulated front time; a split keeps time on the surviving
+address. A terminal cohort retires its live trigger and front credit.
+
+The grouping writer records channel input coverage when it drains dirty units and commits
+new discovery/judge work. The service reads pending, running and resumable grouping carriers,
+including the remaining scope, alongside coverage. One pair can hold both of its channels.
+A rejected split can remain dirty without holding anyone: it needs an actual carrier or
+continuation. Existing seed cursors survive restart; a covered restart is not a new seed.
+Seed and refresh pages prefer recent units. Reference-removal continuations use background
+priority, like the other grouping maintenance jobs.
+
+The writer resets judge elapsed time only when it saves a usable judgment, including
+no-change. The existing serving-vector publication hook resets vector elapsed time when
+grouping is waiting for that part. Resetting a clock is not a new grouping obligation.

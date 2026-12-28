@@ -29,7 +29,7 @@ validation, interrupted-lease recovery, and idempotent recovery hooks.
   The 12-place import test in `source-history-import.int.test.ts` logs uninterrupted time
   and rejects model jobs that cannot run. See the budget in [commands](commands.md#verification-budgets-76).
 
-- **Keep per-row catch-up out of the way.** Background jobs with the same base priority run in
+- **Keep per-row catch-up out of the way.** Ordinary background jobs with the same base priority run in
   due-time order, and nothing ranks below the default. So N jobs queued in one transaction
   run ahead of every background job queued after them, and the transaction pays for N
   enqueues. Record the rows and let one drain job queue a few per step
@@ -232,3 +232,18 @@ never marked as checked.
 The generated recipe releases the Lifecycle dependency at current publication/no-op. Jobs'
 `onDead` and `onBlocked` hooks let the owner wake it after terminal failure or an actual parked
 provider wait, not after an unsuccessful park race. Normal capacity defers do not release it.
+
+## AI-only ordering (#88)
+
+`ready-model-work.ts` is the startup-registered scheduler overlay consumed by `worker.ts`.
+A null rank leaves a pending row unclaimed. Ready contenders still bid into each existing
+lane by the strongest original score/ties. If the winning bid is AI, pick the best ranked AI
+contender eligible for that lane. Replay's exact reservation takes precedence. A due job
+with a full destination does not bid. Do not let setup/stop bookkeeping bid as ready AI.
+
+`destinations.ts` can reserve rate and in-flight capacity without joining the FIFO. Use that
+reservation before an opted-in claim; keep the normal FIFO for other kinds of work. Return
+an unused reservation on no-op, abort, changed route or a lost claim. The running slot is
+released during provider work and reacquired for publication as before. The send permit
+checks current ranked contenders before accepting the handoff. A lost turn defers without
+retaining an attempt or spending a daily place.

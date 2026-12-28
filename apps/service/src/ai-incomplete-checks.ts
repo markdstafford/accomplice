@@ -13,6 +13,7 @@ import { readViewReadFence, type ReadDatabase } from '@accomplice/store';
 import { sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { errorReply } from './actions.js';
+import { groupingWaits } from './ai-order.js';
 import { provenEvidence, visibleConversation } from './ai-check-authority.js';
 import {
   logicalKeyFor,
@@ -28,6 +29,7 @@ import {
   blockedCheck,
   recipes,
   resolveCheck,
+  resolveChecks,
   type Recipe,
 } from '@accomplice/ai';
 
@@ -116,10 +118,10 @@ const askedAnew = sql`(${heldForDay} AND j.last_trigger_seq <> r.trigger)`;
  * no saved check yet, because its step has no model, is counted by its job.
  * A check that only waits for the day waits for no connection.
  */
-export function countWaiting(db: ReadDatabase) {
+export function countWaiting(db: ReadDatabase, now = Date.now()) {
   const checks = new Map<string, number>();
   const binding = currentConversationBinding(db);
-  if (!binding) return { checks, conversations: 0 };
+  if (!binding) return { checks, conversations: 0, waitingForGrouping: false };
   const rows = db.all<{
     key: string;
     saved: 0 | 1;
@@ -148,24 +150,20 @@ export function countWaiting(db: ReadDatabase) {
         SELECT value FROM json_each(${JSON.stringify(recipes.map(blockedCheck))}))
       AND ${visibleConversation(sql`${binding.sourceId}`)}
   `);
-  const connections = new Map(
-    recipes.map((recipe) => [
-      recipe,
-      resolveCheck(db, recipe).selected?.connection.id,
-    ]),
-  );
+  const routes = resolveChecks(db);
   const seen = new Set<string>();
-  const conversations = new Set<string>();
+  const conversations = groupingWaits(db, binding, now, routes);
+  const waitingForGrouping = conversations.size > 0;
   for (const { key, saved, day, recipe, address } of rows) {
     if (address) conversations.add(address);
     if (day) continue;
     const check = saved ? key : logicalKeyFor(key);
     if (seen.has(check)) continue;
     seen.add(check);
-    const connection = connections.get(recipe);
+    const connection = routes.get(recipe)?.selected?.connection.id;
     if (connection) checks.set(connection, (checks.get(connection) ?? 0) + 1);
   }
-  return { checks, conversations: conversations.size };
+  return { checks, conversations: conversations.size, waitingForGrouping };
 }
 
 /** Called in the committed read's publication turn. Filter authority in SQL,

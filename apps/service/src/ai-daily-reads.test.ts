@@ -131,6 +131,7 @@ test('a check that was never asked waits for the day and has not failed', () => 
   expect(db.read(countWaiting)).toEqual({
     checks: new Map(),
     conversations: 1,
+    waitingForGrouping: false,
   });
   // Anything that has to be put right first is said instead.
   expect(read([destination])).toEqual(['storage', 'storage', null]);
@@ -175,6 +176,7 @@ test.each<[string, Wait]>([
     expect(db.read(countWaiting)).toEqual({
       checks: new Map(),
       conversations: 1,
+      waitingForGrouping: false,
     });
     // Once its job is over, or waits for something else, this row says nothing.
     const gone = () => {
@@ -284,6 +286,7 @@ test("both reads of the providers carry today's count", async () => {
   expect(await read(true)).toMatchObject({
     dailyLimit,
     waitingConversations: 0,
+    waitingForGrouping: false,
   });
   record(s, 1);
   expect((await read(true)).dailyLimit).toMatchObject({

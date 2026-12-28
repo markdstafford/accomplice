@@ -1,3 +1,4 @@
+import { hasAiOrder, noteLiveMessage, updateLatest } from './ai-order.js';
 import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import {
   readSlackSource,
@@ -174,6 +175,7 @@ export interface ConversationProjectionObserver {
 }
 
 export class Conversations {
+  readonly #tracksAiOrder: boolean;
   readonly #maintenance;
   readonly #projection;
   readonly grouping?: OutcomeGrouping;
@@ -235,6 +237,7 @@ export class Conversations {
     ) => void,
     // Private fixture gate, checked before preparing the final write.
   ) {
+    this.#tracksAiOrder = db.read(hasAiOrder);
     for (const kind of conversationEvents) db.changeLog.registerKind(kind, {});
     this.#projection = new ConversationProperties(properties, authors);
     if (grouping)
@@ -690,6 +693,12 @@ export class Conversations {
           .where(eq(sourceMessages.id, input.id))
           .get()!;
         const imported = this.records.isHistoryPage(tx);
+        const liveSequence = input.liveCreateSequence;
+        const liveViewer =
+          this.#tracksAiOrder &&
+          !imported &&
+          currentConversationBinding(tx.db)?.viewer;
+
         const simplePart = this.#maintenance.place(
           tx,
           message.sourceId,
@@ -738,6 +747,12 @@ export class Conversations {
               changes.newMessages.add(message.id);
           }
         }
+        if (liveViewer)
+          this.db.beforeCommit(tx, () => {
+            updateLatest(tx, liveViewer, message.id);
+            if (liveSequence !== undefined)
+              noteLiveMessage(tx, liveViewer, message.id, liveSequence);
+          });
         break;
       }
       case 'place': {

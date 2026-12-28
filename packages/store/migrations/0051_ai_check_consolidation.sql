@@ -26,3 +26,31 @@ SET length_recheck = 1
 WHERE state = 'stopped' AND reason = 'input-too-long' AND destination IN (
   SELECT id FROM ai_connections WHERE kind = 'claude-subscription' AND billing = 'subscription'
 );
+--> statement-breakpoint
+CREATE TABLE ai_conversation_order (
+  viewer TEXT NOT NULL, address TEXT NOT NULL, live_message TEXT,
+  live_sequence INTEGER NOT NULL DEFAULT 0, latest_ms INTEGER,
+  front_ms INTEGER NOT NULL DEFAULT 0, cohort INTEGER, PRIMARY KEY (viewer, address)
+);
+--> statement-breakpoint
+CREATE TABLE ai_grouping_channels (
+  source TEXT NOT NULL, place TEXT NOT NULL, input_frontier INTEGER NOT NULL DEFAULT 0,
+  covered_frontier INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (source, place)
+);
+--> statement-breakpoint
+CREATE TABLE ai_order_clock (
+  id INTEGER PRIMARY KEY NOT NULL, front TEXT, viewer TEXT,
+  judge_ms INTEGER NOT NULL DEFAULT 0, vector_ms INTEGER NOT NULL DEFAULT 0,
+  judge_progress INTEGER NOT NULL DEFAULT 0, vector_progress INTEGER NOT NULL DEFAULT 0,
+  judge_route TEXT NOT NULL DEFAULT '', seeded INTEGER NOT NULL DEFAULT 0
+);
+--> statement-breakpoint
+INSERT INTO ai_order_clock (id) VALUES (1);
+--> statement-breakpoint
+INSERT INTO ai_conversation_order (viewer, address, latest_ms)
+SELECT p.viewer, p.address, max(s.source_time_ms)
+FROM conversation_projected_members p
+JOIN source_messages s ON s.id = p.message_id AND s.deleted = 0
+JOIN source_place_access a ON a.viewer = p.viewer AND a.source_id = s.source_id
+  AND a.place = s.place_id AND a.visible = 1
+GROUP BY p.viewer, p.address;

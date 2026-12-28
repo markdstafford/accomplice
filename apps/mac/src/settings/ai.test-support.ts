@@ -178,6 +178,7 @@ export function createAiFixture(
   };
   const waiting = {
     conversations: undefined as number | undefined,
+    grouping: undefined as boolean | undefined,
     checks: new Map<string, number>(),
   };
   const embedding: { status: AiEmbeddingsProgress } = {
@@ -647,6 +648,9 @@ export function createAiFixture(
             ...(query.get('detail') === 'settings' &&
               waiting.conversations !== undefined && {
                 waitingConversations: waiting.conversations,
+                ...(waiting.grouping !== undefined && {
+                  waitingForGrouping: waiting.grouping,
+                }),
               }),
           };
         case 'endpoints':

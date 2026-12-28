@@ -1593,3 +1593,16 @@ job and foreground replay reconcile generated work from that suffix. The separat
   and allocates its scripted vector revision after the migrated history.
   Experiment 9's parser and recipe live under `packages/embeddings/src/archive/experiment9/`.
   The rehearsal's `compare-structure.mjs` compares ordered source membership, not local IDs.
+
+## Ready AI scheduling (#88)
+
+- `apps/service/src/ai-order.ts` composes the batched rank/settlement overlay and
+  uses its predicate for the Settings grouping count. `ai-jobs.ts` checks the final
+  turn inside the guarded send permit; `ai-check-retry.ts` ranks eligible due retries.
+- `packages/jobs/src/ready-model-work.ts` is the narrow worker hook.
+  `worker.ts` retains lane arbitration and replay turns; `destinations.ts`
+  exposes a non-waiting reservation on the existing limiter.
+- `packages/conversations/src/ai-order.ts` owns live-trigger transfers and persisted
+  message times with projected membership. `grouping/writer.ts` owns channel
+  coverage, restart seed, and progress resets via judgment and serving-vector publication.
+  `schema/ai-order.ts` declares the three ordering tables in migration 0051.

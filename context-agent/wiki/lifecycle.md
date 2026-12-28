@@ -88,3 +88,8 @@ the new gate normally yields one. This is not a reproduction of #88's aggregate
 import counts. For 1,500 legacy rows, absent fingerprints alone add zero calls;
 necessary healthy calls could learn up to 4,500 fingerprints, and up to 1,500
 late changed outcomes could cause one evidence reassessment each. No paid backfill.
+
+The AI order in #88 ranks outcome evidence after combined details. This is scheduling,
+not an aim dependency: the lifecycle outcome job still waits for the matching current
+aim or its explicitly permitted fallback, even when the ordering overlay can admit it.
+Neither a grouping release nor a newer conversation weakens outcome authority.

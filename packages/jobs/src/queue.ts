@@ -56,6 +56,7 @@ export class Queue {
   readonly #recovery: Recovery[] = [];
   #sealed = false;
   #hasArbitraryKeys = false;
+  modelRetired?: (tx: DatabaseTransaction, row: Row) => void;
 
   constructor(
     readonly database: ApplicationDatabase,
@@ -768,8 +769,8 @@ export class Queue {
   }
 
   /** Running claims and unresolved reconciliations fence fresh same-key handlers. */
-  candidates(): Row[] {
-    return this.database.read((db) => {
+  candidates(snapshot?: ReadDatabase): Row[] {
+    const read = (db: ReadDatabase) => {
       const running = new Set(
         db
           .select({ key: jobRows.key })
@@ -802,7 +803,8 @@ export class Queue {
             !running.has(key) && blockedReason === reconcileReady,
         ),
       ];
-    });
+    };
+    return snapshot ? read(snapshot) : this.database.read(read);
   }
 
   claim(id: number, now: number): Claim {
@@ -916,6 +918,7 @@ export class Queue {
   ): void {
     this.#finish(tx, row, now, outcome, error);
     this.#update(tx, row.id, { ...cleared, state, lastError: error }, now);
+    this.modelRetired?.(tx, row);
   }
 
   #requeue(
@@ -1146,6 +1149,7 @@ export class Queue {
               result.reason,
             ),
           );
+        this.modelRetired?.(tx, row);
         this.#signal(tx, 'block', row, 'parked', result.reason);
       } else if (
         !failed &&

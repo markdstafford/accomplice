@@ -419,6 +419,25 @@ test('the count of waiting conversations is shown but not announced', async () =
   expect(announced.join()).not.toContain('1,250');
 });
 
+test('the grouping explanation follows the existing checked-conversation count', async () => {
+  const { ai } = await open('multiple-stops');
+  const sentence =
+    'Accomplice groups messages into conversations before checking them.';
+  expect(text()).not.toContain(sentence);
+  ai.waiting.grouping = true;
+  await seconds(5);
+  expect(text()).toContain(sentence);
+  ai.waiting.grouping = false;
+  await seconds(5);
+  expect(text()).not.toContain(sentence);
+  ai.waiting.grouping = true;
+  await seconds(5);
+  expect(text()).toContain(sentence);
+  await click('Use AI');
+  await tick(50);
+  expect(text()).not.toContain(sentence);
+});
+
 test('a stopped provider leaves AI on, and shows while AI is off too', async () => {
   await open('off-with-stop');
   expect(warnings()).toHaveLength(1);

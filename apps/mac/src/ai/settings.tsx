@@ -230,6 +230,11 @@ function Page({
           {enabled && waitingConversations(data.waitingConversations)}
         </p>
       )}
+      {connected && enabled && data.waitingForGrouping && (
+        <p>
+          Accomplice groups messages into conversations before checking them.
+        </p>
+      )}
       {mainProfile && (
         <div ref={except}>
           {shown.length > 0 && <h3>Except</h3>}

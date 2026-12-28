@@ -352,3 +352,27 @@ an inclusive 262,144-byte guard. That is not a token limit. A trusted terminal
 length signal. The retry writer consumes a marker on pre-migration Claude length stops in
 bounded pages. It wakes only a surviving, authorized carrier on the same saved route and
 account; normal dispatch builds its current input afresh.
+
+### Ordering and grouping waits (#88)
+
+The service's `ai-order.ts` gives the worker a batched snapshot of effective grouping
+holds, then orders eligible checks by accepted live arrival, latest readable source time,
+address, and step. Grouping borrows rank from conversations it holds; asks/replies precede
+unstructured rules, combined details, outcome evidence and topic assignment. Retry release
+uses conversation rank (borrowed from effective holds for grouping judges). A due retry
+that waits only for grouping can get front credit before release, without occupying
+the provider's release batch. Deadlines and connection retry capacity are unchanged.
+
+Only the front otherwise-ready cohort accrues front credit. Judge and vector clocks also
+accrue while that front needs their respective work. Each releases at 15 active minutes;
+front credit releases only its own cohort. Service ticks checkpoint at most one minute
+apart when charging, with no restart catch-up. A committed reset can hold unsent checks
+again. Candidate admission and the final send turn use the same hold calculation.
+
+The existing Settings read merges addresses held by grouping into the existing waiting
+count under the current viewer/source/visibility fence. `waitingForGrouping` is derived
+from the same read. The Mac shows the explanatory sentence with the existing AI status
+and count; it uses no added read or polling. Grouping waits aren't failures.
+
+See [#88 synthetic verification](ai-order-verification.md) for the trace, measurements,
+and which verification groups could not run.

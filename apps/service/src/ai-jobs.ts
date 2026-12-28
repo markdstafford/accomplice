@@ -101,6 +101,7 @@ type Observed = {
 export type BeginCall = { request: DispatchIdentity; observed: Observed };
 type Unusable =
   | { status: 'recheck' }
+  | { status: 'order-changed' }
   | { status: 'credential-unavailable'; credential?: CredentialVersion }
   | { status: 'restricted' }
   | { status: 'blocked'; reason: string }
@@ -550,6 +551,12 @@ export class AiDispatchWriter {
       // The last question: everything below spends the place it finds.
       if (!daily.hasRoom(tx.db, now))
         return { status: 'blocked', reason: dailyLimitWait };
+      if (
+        !request.probe &&
+        !request.maintenance &&
+        !this.jobs.modelTurn(tx.db, request.job, 'ai:' + connection.id)
+      )
+        return { status: 'order-changed' };
       if (probe) endpoints.beginProbe(tx, probe, now, request);
       const admission = this.runtime.reserve(tx, state.request, target);
       const { basis } = state.request;
@@ -565,6 +572,7 @@ export class AiDispatchWriter {
       startCall(tx.db, usageOf(request, target), now);
       this.database.afterCommit(tx, () => {
         state.admission = admission;
+        this.jobs.modelSent(request.job);
       });
       return { status: 'dispatch' };
     });
@@ -749,13 +757,7 @@ export class AiJobs {
   }
 
   #destination(connectionId: string) {
-    const destination = 'ai:' + connectionId;
-    this.jobs.ensureDestination(destination, {
-      burst: 2,
-      ratePerSecond: 2,
-      maxInFlight: 2,
-    });
-    return destination;
+    return aiDestination(this.jobs, connectionId);
   }
 
   generateStructured<T>(
@@ -1014,6 +1016,8 @@ export class AiJobs {
           if (!(error instanceof DestinationWaitElapsed)) throw error;
           return { status: 'capacity-deferred', until: error.until } as const;
         });
+      if (response.status === 'order-changed')
+        return defer(this.dispatch.workNow() + 250);
       if (response.status === 'capacity-deferred')
         return { kind: 'deferred', until: response.until } as const;
       if (response.status === 'recheck') {
@@ -1093,4 +1097,14 @@ export class AiJobs {
       return false;
     }
   }
+}
+
+export function aiDestination(jobs: Jobs, connectionId: string) {
+  const destination = 'ai:' + connectionId;
+  jobs.ensureDestination(destination, {
+    burst: 2,
+    ratePerSecond: 2,
+    maxInFlight: 2,
+  });
+  return destination;
 }

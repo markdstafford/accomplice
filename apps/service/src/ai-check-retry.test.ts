@@ -283,7 +283,7 @@ test.each(carrierCases)(
   },
 );
 
-test('the drain releases only two members of a 240-check recovery cohort at a time', async () => {
+test('the drain releases the newest two members of a 240-check recovery cohort at a time', async () => {
   const clock = new Clock();
   const db = new ApplicationDatabase(':memory:', clock.now);
   try {
@@ -328,12 +328,16 @@ test('the drain releases only two members of a 240-check recovery cohort at a ti
         inference,
         task: 'attention',
         revisionId: 'profile',
+        owner: { viewer: 'fixture', source: 'fixture', address: job.key },
         basis: callBasis(job, 'attention', 'profile', inference),
       };
     }
     db.transaction((tx) => {
       for (let i = 0; i < 240; i++) {
         const key = 'fixture.batch:' + i;
+        tx.db
+          .run(sql`INSERT INTO ai_conversation_order (viewer, address, latest_ms)
+          VALUES ('fixture', ${key}, ${i})`);
         const id = jobs.enqueue(tx, {
           type: 'fixture.batch',
           key,
@@ -357,9 +361,13 @@ test('the drain releases only two members of a 240-check recovery cohort at a ti
       await clock.to();
       expect(releases).toHaveLength(2);
       const batch = db.read((r) =>
-        r.all(sql`SELECT 1 FROM ai_check_retry WHERE batch = 1`),
+        r.all<{ key: string }>(sql`SELECT job_key AS key FROM ai_check_retry
+          WHERE batch = 1 ORDER BY job_id DESC`),
       );
-      expect(batch).toHaveLength(2);
+      expect(batch).toEqual([
+        { key: 'fixture.batch:' + (239 - i * 2) },
+        { key: 'fixture.batch:' + (238 - i * 2) },
+      ]);
       for (const release of releases.splice(0)) release();
     }
     await clock.to();

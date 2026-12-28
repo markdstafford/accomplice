@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'vitest';
-import { connectionById } from '@accomplice/ai';
+import { claudeRuntime, connectionById } from '@accomplice/ai';
 import {
   aiService,
   expectNothingOpen,
@@ -246,6 +246,28 @@ test.each([
     await expect(s.open(id)).resolves.toBeTruthy();
   },
 );
+
+test('a sign-in without the program says so', async () => {
+  const { s, id, before } = await account();
+  const attempt = await s.open(id);
+  // The sign-in ends at once, and the look afterwards says why.
+  s.shown.set(attempt, {
+    kind: 'incompatible',
+    reason: 'version-unsupported',
+  });
+  s.browsers.get(attempt)!(false);
+  await s.turn(0);
+  expect(s.connection(id).signIn).toMatchObject({
+    state: 'failed',
+    reason: 'version-unsupported',
+  });
+  // The old account still works, and only the sign-in needs the version.
+  expect(s.connection(id)).toMatchObject({
+    reason: null,
+    requiredVersion: claudeRuntime.code,
+  });
+  expect(s.login(id)).toBe(before);
+});
 
 test.each(['waiting', 'confirm'] as const)(
   'a stop while a sign-in is at %s ends it, and a restart forgets it',

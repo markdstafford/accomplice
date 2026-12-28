@@ -372,6 +372,9 @@ export const aiConnection = z.strictObject({
   keyEnding: z.string().length(4).optional(),
   /** Why no check can use it now, and when it is looked at again. */
   reason: connectionReason.nullable(),
+  /** The program version it needs, only while `version-unsupported` is why it
+   * stopped or why its last sign-in failed. */
+  requiredVersion: name.optional(),
   nextCheckAtMs: time.nullable(),
   /** What the stop named by `reason` needs. Null while it works. */
   health: z

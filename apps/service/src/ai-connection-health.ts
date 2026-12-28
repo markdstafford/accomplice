@@ -17,6 +17,8 @@ export type Admission = {
   generation: number;
   basis: BasisReference | undefined;
   repeat: boolean;
+  /** What a limit met before says about this check. See `limitedBefore`. */
+  limited?: 'proven' | 'scheduled';
   mode?: 'initial' | 'repair' | 'next-day';
   diagnostic?: string;
   sentAt?: number;
@@ -47,6 +49,12 @@ export interface ConnectionHealth {
   generation(db: ReadDatabase, connection: Connection): number;
   /** Why work waits for this connection, or undefined when it takes calls. */
   waiting(db: ReadDatabase, connection: Connection): RetryReason | undefined;
+  /** It has answered since this send under the same binding was refused. */
+  worksSince(
+    db: ReadDatabase,
+    connection: Connection,
+    send: { generation: number; sentAt: number },
+  ): boolean;
   /** Only one check may try the connection now. The suspects go last. */
   trial(connection: Connection): { suspects: readonly string[] } | undefined;
   /** Too many unexplained refusals are already open. */

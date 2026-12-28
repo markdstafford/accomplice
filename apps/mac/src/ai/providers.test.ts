@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { signInResult } from './connect-form.js';
 import type { Connection, Profile, Step } from './labels.js';
 import {
   areas,
@@ -58,7 +59,7 @@ describe('what a stopped provider says', () => {
     ],
     [
       'version-unsupported',
-      'Claude needs attention. This program version is not supported.',
+      'Claude needs attention. Accomplice needs a different version of Claude Code. Install the version it needs, then choose Check connection.',
       'check',
     ],
     [
@@ -113,6 +114,48 @@ describe('what a stopped provider says', () => {
       text,
       repair,
     });
+  });
+
+  test('a stop and a failed sign-in name the version that is needed', () => {
+    const stopped = connection({
+      reason: 'version-unsupported',
+      requiredVersion: '9.8.7',
+      signIn: {
+        attempt: 'one',
+        state: 'failed',
+        expiresAtMs: null,
+        account: null,
+        reason: 'version-unsupported',
+      },
+    });
+    expect(providerStop(stopped, providerNames([stopped]), now)!.text).toBe(
+      'Claude needs attention. Accomplice needs Claude Code 9.8.7. Install that version, then choose Check connection.',
+    );
+    expect(signInResult(stopped)).toBe(
+      'Accomplice needs Claude Code 9.8.7. Install that version, then try signing in again.',
+    );
+  });
+
+  test('only a Claude account names Claude Code', () => {
+    const stopped = api({ reason: 'version-unsupported' });
+    expect(providerStop(stopped, providerNames([stopped]), now)!.text).toBe(
+      'OpenRouter needs attention. This program version is not supported.',
+    );
+    expect(
+      signInResult(
+        connection({
+          signIn: {
+            attempt: 'one',
+            state: 'failed',
+            expiresAtMs: null,
+            account: null,
+            reason: 'version-unsupported',
+          },
+        }),
+      ),
+    ).toBe(
+      'Accomplice needs a different version of Claude Code. Install the version it needs, then try signing in again.',
+    );
   });
 
   test.each([

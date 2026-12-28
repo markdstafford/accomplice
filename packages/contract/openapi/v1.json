@@ -21134,6 +21134,11 @@
                     }
                   ]
                 },
+                "requiredVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
                 "nextCheckAtMs": {
                   "anyOf": [
                     {
@@ -21583,6 +21588,11 @@
                 "type": "null"
               }
             ]
+          },
+          "requiredVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           },
           "nextCheckAtMs": {
             "anyOf": [
@@ -22181,6 +22191,11 @@
               }
             ]
           },
+          "requiredVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
           "nextCheckAtMs": {
             "anyOf": [
               {
@@ -22461,6 +22476,11 @@
                 "type": "null"
               }
             ]
+          },
+          "requiredVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           },
           "nextCheckAtMs": {
             "anyOf": [

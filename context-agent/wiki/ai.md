@@ -83,6 +83,19 @@
   never keeps a released place. An open send leaves a `waiting` row, which the drain releases once
   the send ends. A second try after an unreadable answer is `inline` too, but it is owed: if its account
   pauses first, it is saved as `waiting` and asked once the account is back.
+- A check that meets a rate or spending limit pauses its connection and waits for it, with no delay of
+  its own. If the same question meets a limit again after the connection worked, it moves along the
+  unanswered schedule: at once, then after 1, 2, 4, 8, 16 and 24 hours. For an API key, a passed test
+  proves that the connection worked. For an account only another check's answer does, because a look
+  sends nothing. A lone check that Claude always limits therefore still repeats every 5 minutes.
+  The drain releases every check whose last send a limit refused after all others and never beside
+  one of them. Among themselves the one due longest goes first, whatever its phase, so on an account
+  with one trial at a time a bad check can't keep a good one waiting for good. Try now, another model or
+  another key asks them again at once. So does the first of them to get an answer after an hour or
+  more, since a small test can pass while every real check is limited. Each of these starts the
+  schedule over, so a release never doubles the wait of a check that is refused again. A check that
+  was only parked behind the pause was never refused. See
+  [retry carriers](../decisions/ai-retry-carriers.md).
 - A deferred destination wait never takes capacity. Model calls opt in to
   grant-started guards, with shorter pre-grant waits when the handler has less
   headroom. The reply coordinator releases the AI marker on block or defer,
@@ -209,7 +222,12 @@
   model and completion evidence. A denied check yields nothing. SDK 0.3.346 is a pinned service
   dependency; the SDK's bundled executable and unused MCP peer are excluded. The separate published
   Code executable is checked at `~/.local/share/claude/versions/2.1.328`. That pair is the only
-  supported one. The models come from the account's own list, by resolved name.
+  supported one. If it is not there the account stops with `version-unsupported`, like any other
+  version, and the reply names the version to install in `requiredVersion` (from `requiredVersions` in
+  `packages/ai/src/claude.ts`). Nothing looks at it again until the owner uses Check connection or signs in again. A
+  program that is there but fails, hangs or is stopped is `unavailable` and is retried. A sign-in
+  that fails is followed by a look, so it can say the same. A sign-out without the program keeps the
+  folder and is tried again. The models come from the account's own list, by resolved name.
 - The [guard decision](../decisions/claude-builtin-guard.md) pins
   `cc-plugin-sec-default` at path `builtin`. Inspect and prepare require its exact
   `cc-plugin-sec-default@builtin` source, no other plugins, no reload errors or held

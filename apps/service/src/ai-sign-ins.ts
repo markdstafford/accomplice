@@ -82,11 +82,15 @@ export class SignIns {
       logins?.signIn(attempt, expiresAt, stop.signal),
     ).catch(() => false);
     clearTimeout(deadline);
+    const seen = stop.signal.aborted
+      ? undefined
+      : await inspect?.(attempt, stop.signal);
+    // Without its program no sign-in starts, so trying again can't help.
+    const unsupported =
+      seen?.kind === 'incompatible' && seen.reason === 'version-unsupported';
     const value = late
       ? ({ kind: 'timed-out' } as const)
-      : (signedIn && (await inspect?.(attempt, stop.signal))) || {
-          kind: 'unavailable' as const,
-        };
+      : ((signedIn || unsupported) && seen) || { kind: 'unavailable' as const };
     // Until this is saved the attempt still counts, so keep trying.
     for (let delay = 1000; late || !stop.signal.aborted; delay *= 2) {
       try {

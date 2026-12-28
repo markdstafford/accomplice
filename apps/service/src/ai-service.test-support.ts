@@ -358,6 +358,7 @@ export function aiService({
     version: number;
     state: string;
     reason: string | null;
+    requiredVersion?: string;
     nextCheckAtMs: number | null;
     keyEnding?: string;
     health: {
@@ -424,6 +425,7 @@ export function aiService({
     published,
     answered,
     looks,
+    shown,
     folders,
     browsers,
     signOut,

@@ -684,12 +684,11 @@ test('a folder stays until the last session that uses it has ended', async () =>
     const forgotten = logins.forget('usual', signal).finally(() => {
       settled = true;
     });
-    // This directory has no Claude Code, so the sign-out itself has to fail.
-    const failed = expect(forgotten).rejects.toMatchObject({ code: 'ENOENT' });
+    // This directory has no Claude Code, so it cannot sign out.
     await nextImmediate();
     expect(settled).toBe(false);
     session.value.close();
-    await failed;
+    expect(await forgotten).toBe(false);
     expect(await folders.config('usual')).toBeDefined();
   } finally {
     vi.mocked(fork).mockReset();

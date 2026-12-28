@@ -564,6 +564,68 @@ test('Claude Code that reports no sign-in with an exit code is signed out', asyn
   }
 });
 
+test('only a program that is not there is an unsupported version', async () => {
+  const f = fixture();
+  const temp = await signedInFolder();
+  const versions = join(temp, '.local', 'share', 'claude', 'versions');
+  const executable = join(versions, '2.1.328');
+  const { isolated, sdk } = f.boundary;
+  const runtime = installedClaude(temp, temp, {
+    ...installedBoundary,
+    isolated,
+    sdk,
+  });
+  const folders = new ClaudeFolders(temp);
+  const look = (signal = live()) => runtime.inspect('usual', signal);
+  const install = async (script: string) => {
+    await writeFile(executable, script);
+    await chmod(executable, 0o700);
+  };
+  const missing = incompatible('version-unsupported');
+  const unavailable = { kind: 'unavailable' };
+  try {
+    expect(await look()).toEqual(missing);
+    expect(
+      await runtime.prepare(
+        'usual',
+        { identity: 'any', model, limit: 4096 },
+        live(),
+      ),
+    ).toEqual(missing);
+    // Another version beside it is not the one that is needed.
+    await mkdir(versions, { recursive: true });
+    await writeFile(join(versions, '2.1.327'), '');
+    expect(await look()).toEqual(missing);
+    expect(await look(AbortSignal.abort())).toEqual(unavailable);
+
+    await install('#!/bin/sh\nkill -KILL $$\n');
+    expect(await look()).toEqual(unavailable);
+    await install('#!/nonexistent-fixture-shell\n');
+    expect(await look()).toEqual(unavailable);
+    const stop = new AbortController();
+    await install('#!/bin/sh\necho > "$HOME/started"\nexec sleep 30\n');
+    const slow = look(stop.signal);
+    await vi.waitFor(() => readFile(join(temp, 'started')), 10_000);
+    stop.abort();
+    expect(await slow).toEqual(unavailable);
+
+    // Without the program it cannot sign out, so the sign-in is kept.
+    await rm(executable);
+    expect(await runtime.logins.forget('usual', live())).toBe(false);
+    expect(await folders.config('usual')).toBeDefined();
+    await copyFile(
+      new URL('./claude-login.test-fixture.sh', import.meta.url),
+      executable,
+    );
+    await chmod(executable, 0o700);
+    expect(await look()).toEqual(incompatible('sign-in-required'));
+    expect(await runtime.logins.forget('usual', live())).toBe(true);
+    expect(await folders.config('usual')).toBeUndefined();
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
 test('installed adapter attests without a prompt and submits on exactly the checked session', async () => {
   const f = fixture();
   const temp = await signedInFolder();

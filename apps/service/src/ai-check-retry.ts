@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import {
   aiInputBudgets,
   connectionById,
@@ -82,6 +82,18 @@ const releasableCarrier = sql`EXISTS (
   SELECT 1 FROM ai_subscription_calls c
   WHERE c.input = ${aiCheckRetry.input} AND c.status <> 'settled'
 )`;
+
+const limits: RetryReason[] = ['rate-limited', 'quota'];
+/** Met a limit, and has a place on the retry schedule. Others go first. */
+const heldBack = (row: Row) =>
+  row.phase > 0 && row.reason !== null && limits.includes(row.reason);
+const isHeldBack = and(
+  gt(aiCheckRetry.phase, 0),
+  inArray(aiCheckRetry.reason, limits),
+)!;
+/** Its wait comes from the schedule. An answer takes far less than this. */
+const scheduled = (row: Row) =>
+  heldBack(row) && row.dueAt !== null && row.dueAt - row.sentAt >= hour;
 
 const hasSavedSend = (row: Row) =>
   row.phase > 0 || row.sentAt > 0 || row.mode === 'next-day';
@@ -180,6 +192,46 @@ export class AiCheckRetries {
       this.#row(db, basis.logicalKey)?.state === 'sending'
     )
       return modelInputWait(basis.logicalKey);
+  }
+
+  /**
+   * A limit refused this question before, and `proven` says that its provider
+   * has worked since. Then the limit may be about this one check. Without such
+   * proof the whole provider may be limited, and the check only waits for it.
+   */
+  limitedBefore(
+    db: ReadDatabase,
+    basis: Basis | undefined,
+    binding: string,
+    works: (send: Row) => boolean,
+  ) {
+    const row = this.basis(db, basis);
+    if (
+      !row ||
+      row.basis !== basis?.id ||
+      row.binding !== binding ||
+      row.reason === null ||
+      !limits.includes(row.reason)
+    )
+      return;
+    if (scheduled(row)) return 'scheduled';
+    if (works(row)) return 'proven';
+  }
+
+  /** Ask the checks that a limit held back as soon as the connection can. */
+  retryLimited(tx: DatabaseTransaction, destination: string) {
+    tx.db
+      .update(aiCheckRetry)
+      .set({ dueAt: sql`${aiCheckRetry.sentAt}` })
+      .where(
+        and(
+          eq(aiCheckRetry.destination, destination),
+          eq(aiCheckRetry.state, 'waiting'),
+          isHeldBack,
+        ),
+      )
+      .run();
+    this.wake(tx, destination);
   }
 
   start(
@@ -490,6 +542,8 @@ export class AiCheckRetries {
           kind: 'unanswered' | 'next-day' | 'repair' | 'stopped' | 'provider';
           reason: RetryReason;
           diagnostic?: string;
+          /** The same limit again, although the provider works. */
+          repeated?: boolean;
         },
   ) {
     const row = this.#active(tx, request);
@@ -501,14 +555,16 @@ export class AiCheckRetries {
       return;
     }
     const now = this.now();
-    const dueAt =
-      outcome.kind === 'unanswered'
-        ? unansweredDeadline(row.phase, row.sentAt)
-        : outcome.kind === 'next-day'
-          ? now + nextDayDelayMs
-          : outcome.kind === 'provider'
-            ? now
-            : null;
+    const later =
+      outcome.kind === 'unanswered' ||
+      (outcome.repeated && limits.includes(outcome.reason));
+    const dueAt = later
+      ? unansweredDeadline(row.phase, row.sentAt)
+      : outcome.kind === 'next-day'
+        ? now + nextDayDelayMs
+        : outcome.kind === 'provider'
+          ? now
+          : null;
     this.#save(tx, {
       ...row,
       callId: null,
@@ -517,12 +573,11 @@ export class AiCheckRetries {
       dueAt,
       batch: outcome.kind === 'repair' && row.batch,
       diagnostic: outcome.diagnostic ?? row.diagnostic,
-      phase:
-        outcome.kind === 'unanswered'
-          ? Math.min(row.phase + 1, 6)
-          : outcome.kind === 'provider'
-            ? row.phase
-            : 0,
+      phase: later
+        ? Math.min(row.phase + 1, 6)
+        : outcome.kind === 'provider'
+          ? row.phase
+          : 0,
       mode:
         outcome.kind === 'next-day'
           ? 'next-day'
@@ -662,15 +717,22 @@ export class AiCheckRetries {
       // A call in flight still belongs to the connection that took it.
       if (row.state === 'sending') continue;
       const next = selected?.connection.id ?? needsSetup;
-      if (next === row.destination) continue;
+      const binding = String(selected?.connection.activeBinding);
+      // The limit was about the old model or key. The new one may answer now.
+      const retry =
+        selected !== undefined &&
+        heldBack(row) &&
+        (selected.revision.id !== row.revision || binding !== row.binding);
+      if (next === row.destination && !retry) continue;
       this.#save(tx, {
         ...row,
         destination: next,
         ...(selected && {
           revision: selected.revision.id,
-          binding: String(selected.connection.activeBinding),
+          binding,
           generation: 0,
         }),
+        dueAt: retry ? row.sentAt : row.dueAt,
         state: row.state === 'released' ? 'waiting' : row.state,
         batch: false,
         diagnostic: null,
@@ -780,12 +842,15 @@ export class AiCheckRetries {
         .orderBy(
           sql`coalesce(${aiCheckRetry.address}, ${aiCheckRetry.logicalKey})
             IN (SELECT value FROM json_each(${last}))`,
+          sql`(${isHeldBack})`,
           ...(capacity.rows === 1 ? [aiCheckRetry.phase] : []),
           aiCheckRetry.dueAt,
           aiCheckRetry.jobId,
         )
         .limit(capacity.rows)
-        .all();
+        .all()
+        // Its refusal pauses the connection before a check beside it is sent.
+        .filter((row, _, [first]) => heldBack(row) === heldBack(first!));
       for (const row of due) {
         let job = carrier(tx.db, row.jobId);
         if (job?.state === 'dead' || job?.lastError === 'coalesced') {

@@ -141,6 +141,15 @@ function wait(until: number | null, now: number) {
   return `Accomplice will try again in ${count} ${unit}${count === 1 ? '' : 's'}.`;
 }
 
+/** What the owner does about a version that Accomplice can't use. */
+export const versionText = (
+  { kind }: Pick<Connection, 'kind'>,
+  next: string,
+) =>
+  kind === 'claude-subscription'
+    ? `Accomplice needs a different version of Claude Code. Install the version it needs, then ${next}.`
+    : 'This program version is not supported.';
+
 export const heldRequest =
   'A request may have been sent. Accomplice is keeping this check for review.';
 
@@ -200,7 +209,7 @@ export function providerStop(
     case 'version-unsupported':
       return attention(
         'Version not supported',
-        'This program version is not supported.',
+        versionText(connection, 'choose Check connection'),
         'check',
       );
     case 'isolation-unverified':

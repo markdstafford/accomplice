@@ -35,6 +35,28 @@ test.each([
   expect(s.connection(id)).toMatchObject({ reason, health: owner });
 });
 
+test('an account whose program is missing sends nothing until the owner checks it', async () => {
+  const { s, id } = await one('claude');
+  const missing = { kind: 'incompatible', reason: 'version-unsupported' };
+  s.shows(id, missing as SessionObservation);
+  s.ask('summary', 'one');
+  await s.turn();
+  expect(s.connection(id)).toMatchObject({
+    reason: 'version-unsupported',
+    nextCheckAtMs: null,
+    health: owner,
+  });
+  s.matches(id, 'a');
+  s.looks.length = 0;
+  await s.turn(24 * 3_600_000);
+  expect(s.looks).toEqual([]);
+  expect(s.sent).toEqual([]);
+  await s.act(id, 'recheck');
+  await s.turn();
+  expect(s.connection(id)).toMatchObject({ reason: null });
+  expect(s.published).toEqual(['one']);
+});
+
 test('a different account waits for the owner', async () => {
   const { s, id } = await one('claude');
   s.matches(id, 'someone else');

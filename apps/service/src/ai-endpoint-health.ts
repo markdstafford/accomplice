@@ -149,6 +149,14 @@ export class EndpointHealth implements ConnectionHealth {
           ? 'rejected'
           : 'connection';
   }
+  /** Each limit pauses it, and only a test that passes ends the pause. */
+  worksSince(
+    db: ReadDatabase,
+    connection: Connection,
+    { generation }: { generation: number },
+  ) {
+    return this.generation(db, connection) > generation;
+  }
   trial() {
     return undefined;
   }

@@ -64,6 +64,14 @@ export class SessionHealth implements ConnectionHealth {
     if (sessionGate(connection) === 'open') return;
     return connection.availability?.reason ?? 'session';
   }
+  /** A look proves only the sign-in. Another check has to get an answer. */
+  worksSince(
+    _db: ReadDatabase,
+    { availability }: Connection,
+    { sentAt }: { sentAt: number },
+  ) {
+    return (availability?.recoveredAt ?? 0) > sentAt;
+  }
   trial(connection: Connection) {
     return sessionGate(connection) === 'trial'
       ? { suspects: connection.availability?.suspects ?? [] }

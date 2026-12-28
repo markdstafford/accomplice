@@ -300,8 +300,9 @@ export class AiRuntime {
     this.choicesChanged(tx, choices);
     return result;
   }
-  /** The provider accepted the address and key again. */
+  /** The owner asked to try now, and the look at the connection is saved. */
   rechecked(tx: DatabaseTransaction, connectionId: string) {
+    this.retries.retryLimited(tx, connectionId);
     const connection = connectionById(tx.db, connectionId);
     if (connection) this.endpoints.rechecked(tx, connection);
   }
@@ -428,6 +429,9 @@ export class AiRuntime {
     const binding = String(connection.activeBinding);
     const generation = health.generation(tx.db, connection);
     const { basis } = request;
+    const limited = this.retries.limitedBefore(tx.db, basis, binding, (send) =>
+      health.worksSince(tx.db, connection, send),
+    );
     const retry = this.retries.start(
       tx,
       request,
@@ -459,6 +463,7 @@ export class AiRuntime {
       generation,
       basis,
       repeat,
+      ...(limited && { limited }),
       ...(retry && {
         mode: retry.mode,
         sentAt: retry.sentAt,
@@ -518,6 +523,9 @@ export class AiRuntime {
       this.retries.finish(tx, request, { kind: 'retired' });
     } else if (outcome.usable) {
       this.retries.finish(tx, request, { kind: 'ready' });
+      // It was held back and works now, so the limit was not about the check.
+      if (admission.limited === 'scheduled')
+        this.retries.retryLimited(tx, connection.id);
       if (current) health.answered(tx, admission);
     } else if (unanswered) {
       const timeout = failure?.inferenceFailure === 'timeout';
@@ -558,6 +566,7 @@ export class AiRuntime {
     } else if (failure) {
       this.retries.finish(tx, request, {
         kind: 'provider',
+        repeated: !!admission.limited,
         reason:
           failure.failureClass === 'unauthorized'
             ? 'key'

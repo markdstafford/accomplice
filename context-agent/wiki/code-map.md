@@ -881,6 +881,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   API timeouts. `ai-check-retry.ts` owns saved slots, the scoped batch drain
   and producer-owned rebinding of interrupted AI carriers (migration 0047).
   Slots are kept by connection and follow their step to the one it uses now.
+  It also holds back a check that alone keeps meeting a limit; `worksSince` in each health says
+  whether the connection worked meanwhile. Tests: `ai-failing-checks.test.ts`.
   `ai-recover-dead.ts` owns the private versioned audit,
   conservative upgrade spending gate and bounded AI retention, including finished
   retry carriers and genuine execution stops.

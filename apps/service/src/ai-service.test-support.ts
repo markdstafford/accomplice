@@ -424,6 +424,7 @@ export function aiService({
     published,
     answered,
     looks,
+    shown,
     folders,
     browsers,
     signOut,

@@ -166,7 +166,8 @@ type Query = (input: {
 }) => Session;
 /** Only injected by tests. Installed composition supplies neither commands nor environment. */
 export interface ClaudeBoundary {
-  version(launch: Launch): Promise<string>;
+  /** Undefined only when the program is not there. */
+  version(launch: Launch): Promise<string | undefined>;
   account(launch: Launch): Promise<unknown>;
   sdk(): Promise<{ version: string; query: Query }>;
   spawn(launch: Launch, args: readonly string[]): unknown;
@@ -200,6 +201,7 @@ export const installedBoundary: ClaudeBoundary = {
     ).every(Boolean);
   },
   async version({ executable, cwd, env, signal }) {
+    if (await absence(executable)) return;
     const info = await lstat(executable);
     if (!info.isFile() || info.mode & 0o022)
       throw new Error('Unsupported Claude executable');

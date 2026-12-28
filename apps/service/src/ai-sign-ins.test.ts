@@ -247,6 +247,23 @@ test.each([
   },
 );
 
+test('a sign-in without the program says so', async () => {
+  const { s, id, before } = await account();
+  const attempt = await s.open(id);
+  // The sign-in ends at once, and the look afterwards says why.
+  s.shown.set(attempt, {
+    kind: 'incompatible',
+    reason: 'version-unsupported',
+  });
+  s.browsers.get(attempt)!(false);
+  await s.turn(0);
+  expect(s.connection(id).signIn).toMatchObject({
+    state: 'failed',
+    reason: 'version-unsupported',
+  });
+  expect(s.login(id)).toBe(before);
+});
+
 test.each(['waiting', 'confirm'] as const)(
   'a stop while a sign-in is at %s ends it, and a restart forgets it',
   async (state) => {

@@ -246,8 +246,7 @@ export class AiWriter {
                 observed,
               );
             const body = this.runtime ? this.runtime.edit(tx, write) : write();
-            if (edit.kind === 'recheck' && !plan.session)
-              this.runtime?.rechecked(tx, edit.id);
+            if (edit.kind === 'recheck') this.runtime?.rechecked(tx, edit.id);
             this.readinessChanged?.(tx);
             const created = [
               'createAiCredential',

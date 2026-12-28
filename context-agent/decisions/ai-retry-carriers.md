@@ -20,12 +20,18 @@ lease, claim limit, priority, or defer policy.
 - Record authorized execution before admission. Ordinary Jobs exhaustion stops that
   basis; it does not reissue or erase an admitted lease interruption. Completion
   and retirement of the carrier hide its row while bounded cleanup runs.
+- A limit is about the provider until the same question meets one again after the provider worked.
+  Then it uses the unanswered phase and deadlines. `sentAt`, `dueAt`, `reason` and `generation` on
+  the saved row are enough to tell, so there is no new column. `dueAt = sentAt` means due now.
 - A slot belongs to a connection and moves with its step's choice, without moving the
   deadline. See [check choices](ai-check-choices.md).
 
 **Constraints:** Never write a property just to advance a deadline or a batch. Incomplete status
 projects current conversation, source and place proof; omit ownerless work whose complete proof
 cannot be checked.
+
+**Rejected:** Use `repeat-after-healthy-probe` for limits — it marks only the one question that
+opened the pause, turns the failure into a permanent stop, and accounts have no test prompt.
 
 **Rejected:** Raise Jobs' attempt ceiling — it does not preserve an input's retry phase and would
 change execution and recovery policy for unrelated work.

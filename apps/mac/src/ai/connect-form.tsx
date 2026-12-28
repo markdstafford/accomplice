@@ -13,6 +13,7 @@ import {
 import { useRef, useState, type FormEvent } from 'react';
 import type { Connection } from './labels.js';
 import { changeConnection, failureText, isKeyRejected } from './use-ai.js';
+import { versionText } from './providers.js';
 
 type NewConnection = Extract<
   RouteInput<'createAiConnection', 'body'>,
@@ -45,7 +46,8 @@ export const companies = [
 export type Company = (typeof companies)[number];
 
 /** Where a sign-in stands. The service keeps it, so reopening shows the same. */
-export function signInResult({ signIn }: Pick<Connection, 'signIn'>) {
+export function signInResult(connection: Pick<Connection, 'kind' | 'signIn'>) {
+  const { signIn } = connection;
   switch (signIn?.state) {
     case 'timed-out':
       return 'Sign-in timed out. Try signing in again.';
@@ -53,7 +55,7 @@ export function signInResult({ signIn }: Pick<Connection, 'signIn'>) {
       return 'This account is already connected.';
     case 'failed':
       return signIn.reason === 'version-unsupported'
-        ? 'This program version is not supported.'
+        ? versionText(connection, 'try signing in again')
         : signIn.reason === 'account-unverified'
           ? 'Accomplice could not verify this account.'
           : 'Could not sign in. Try signing in again.';

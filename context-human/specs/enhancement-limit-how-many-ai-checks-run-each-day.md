@@ -215,10 +215,10 @@ Use forced clocks and synchronization events, never sleeps. Use fabricated data,
       - [ ] At least seven held checks on one connection, including due retries, finish after reset; a later or unrelated wait cannot strand the batch.
       - [ ] Both probe kinds park without repeated attempts or health or timing changes. API-key and subscription overlap passes in either recovery order.
     - **Dependencies**: Reconcile the daily wake in the writer
-  - [ ] **Task: Report held grouping maintenance cases**
+  - [x] **Task: Report held grouping maintenance cases**
     - **Description**: Stop at the first refused ask or repair and carry the held result through evaluation reporting.
     - **Acceptance criteria**:
-      - [ ] Held and unprocessed cases preserve position and report separately from failures, with no further requests; a later invocation with room can ask.
+      - [x] Held and unprocessed cases preserve position and report separately from failures, with no further requests; a later invocation with room can ask.
     - **Dependencies**: Admit every model send at the writer
 - [ ] **Story: Show and edit the limit without misreporting provider health**
   - [ ] **Task: Publish quota status, estimate, and waiting reads**

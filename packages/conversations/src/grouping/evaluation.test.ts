@@ -74,6 +74,11 @@ test('labels override earlier model agreement; gray and skipped cases have indep
   expect(
     evaluateGrouping(cases, ['witness_budget']).skipped.witnessBudget,
   ).toBe(1);
+  const held = evaluateGrouping(cases, ['held_daily_limit']);
+  expect(held.skipped).toMatchObject({ heldDailyLimit: 1, failed: 0 });
+  expect(
+    held.rows.find((row) => row.approach.includes('configured'))?.stats.scored,
+  ).toBe(0);
   expect(JSON.stringify(report)).not.toMatch(
     /local-synthetic-|Synthetic question/u,
   );

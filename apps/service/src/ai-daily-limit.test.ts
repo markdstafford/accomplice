@@ -510,3 +510,252 @@ test('a wake that lands before the check has parked is not lost', async () => {
   expect(refused).toBe(1);
   expect(s.published).toEqual(['a']);
 });
+
+/** Sends and tests that may have left on this day. */
+const counted = (s: AiService) => status(s).used;
+/** The day is full from here on, whatever it had left. */
+const fill = (s: AiService) =>
+  s.configure({ dailyCheckLimit: Math.max(1, counted(s)) });
+const limitCheck = () => Response.json({}, { status: 429 });
+const many = (n: number) => Array.from({ length: n }, (_, i) => 'check-' + i);
+
+/** One Claude account or one API provider that every check uses. */
+async function using(kind: 'claude' | 'api') {
+  const { s, id } = await one();
+  if (kind === 'api') {
+    s.jobs.start();
+    await s.turn();
+    return { s, id };
+  }
+  const account = await s.signIn('a');
+  await s.configure({ main: await s.profile(account, haiku!) });
+  s.jobs.start();
+  await s.turn();
+  return { s, id: account };
+}
+
+test.each(['claude', 'api'] as const)(
+  'new checks and due retries all finish after the day is over (%s)',
+  async (kind) => {
+    const { s, id } = await using(kind);
+    const { api, claude } = s.answers;
+    s.answers.api = limitCheck;
+    s.answers.claude = () => ({ kind: 'quota' });
+    for (const check of many(4)) {
+      s.ask('summary', check);
+      await s.turn(100);
+    }
+    await s.turn(minute);
+    await fill(s);
+    expect(status(s).reached).toBe(true);
+    for (const check of many(9).slice(4)) s.ask('summary', check);
+    Object.assign(s.answers, { api, claude });
+    const before = counted(s);
+    // Everything becomes due, and nothing goes.
+    await s.turn(8 * hour);
+    expect(counted(s)).toBe(before);
+    expect(s.published).toEqual([]);
+    expect(s.retries().filter(({ batch }) => batch)).toEqual([]);
+    await s.configure({ dailyCheckLimit: 1000 });
+    await s.turn(minute);
+    // The provider's own pause may be what is left.
+    await s.turn(hour);
+    expect(s.published.sort()).toEqual(many(9));
+    expect(s.retries()).toEqual([]);
+    expect(s.connection(id)).toMatchObject({ health: null });
+  },
+);
+
+test('a due retry keeps its reason, its place and its time while the day is full', async () => {
+  const { s } = await using('api');
+  const { api } = s.answers;
+  s.answers.api = (check, call) =>
+    check === 'bad' ? limitCheck() : api(check, call);
+  s.ask('summary', 'bad');
+  // Sent alone with a limit each time, so its delay grows.
+  await s.turn(2 * hour);
+  const [before] = s.retries();
+  expect(before).toMatchObject({ state: 'waiting', reason: 'rate-limited' });
+  expect(before!.phase).toBeGreaterThan(0);
+  await fill(s);
+  const sends = s.sent.length;
+  await s.turn(before!.dueAt! - Date.now() + hour);
+  expect(s.sent).toHaveLength(sends);
+  expect(s.retries()).toMatchObject([
+    {
+      state: 'waiting',
+      phase: before!.phase,
+      dueAt: before!.dueAt,
+      reason: before!.reason,
+      sentAt: before!.sentAt,
+      batch: false,
+    },
+  ]);
+  s.answers.api = api;
+  await s.configure({ dailyCheckLimit: 1000 });
+  await s.turn(5 * minute);
+  expect(s.published).toEqual(['bad']);
+});
+
+test('a second try after an unreadable answer waits without losing it', async () => {
+  const { s } = await using('api');
+  const { api } = s.answers;
+  await s.configure({ dailyCheckLimit: 1 });
+  s.answers.api = () =>
+    Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: 'no' } }],
+    });
+  s.ask('summary', 'one');
+  await s.turn(hour);
+  expect(s.sent).toHaveLength(1);
+  expect(waiting(s)).toHaveLength(1);
+  expect(s.retries()).toMatchObject([
+    { state: 'inline', mode: 'repair', reason: 'unreadable', batch: false },
+  ]);
+  s.answers.api = api;
+  await s.configure({ dailyCheckLimit: 2 });
+  await s.turn();
+  expect(s.sent).toHaveLength(2);
+  expect(s.published).toEqual(['one']);
+});
+
+test('the test of a provider that is down waits for the day, unchanged', async () => {
+  const { s, id } = await using('api');
+  const { api } = s.answers;
+  s.answers.api = () => Response.json({}, { status: 503 });
+  s.ask('summary', 'one');
+  await s.turn();
+  await fill(s);
+  const probes = s.probes.length;
+  const before = s.connection(id);
+  const runtime = () =>
+    s.db.read((db) => db.all(sql`SELECT * FROM ai_endpoint_runtime`));
+  const health = runtime();
+  s.answers.api = api;
+  await s.turn(6 * hour);
+  expect(s.probes).toHaveLength(probes);
+  expect(runtime()).toEqual(health);
+  expect(s.connection(id)).toEqual(before);
+  const tries = () =>
+    s.db.read(
+      (db) =>
+        db.get<{ n: number }>(sql`SELECT count(*) AS n FROM job_attempts`)!.n,
+    );
+  const settled = tries();
+  await s.turn(3 * hour);
+  expect(tries()).toBe(settled);
+  await s.turn(midnight - Date.now() + minute);
+  expect(s.probes).toHaveLength(probes + 1);
+  // The test took the one place. It proved the provider, so the check is next.
+  await s.configure({ dailyCheckLimit: 2 });
+  await s.turn(minute);
+  expect(s.published).toEqual(['one']);
+});
+
+test('the test after a check timed out waits for the day, unchanged', async () => {
+  const { s } = await using('api');
+  const { api } = s.answers;
+  s.answers.api = () => {
+    throw Object.assign(new Error('synthetic timeout'), {
+      name: 'TimeoutError',
+    });
+  };
+  // The check itself takes the last place.
+  await s.configure({ dailyCheckLimit: 1 });
+  s.ask('summary', 'one');
+  await s.turn();
+  const rounds = () =>
+    s.db.read((db) =>
+      db.all<{ state: string; due_at: number }>(
+        sql`SELECT state, due_at FROM ai_timeout_diagnostics`,
+      ),
+    );
+  const before = rounds();
+  expect(before).toMatchObject([{ state: 'pending' }]);
+  s.answers.api = api;
+  const used = counted(s);
+  await s.turn(6 * hour);
+  expect(counted(s)).toBe(used);
+  expect(rounds()).toEqual(before);
+  await s.configure({ dailyCheckLimit: 1000 });
+  await s.turn(10 * minute);
+  expect(rounds()).toMatchObject([{ state: 'completed' }]);
+  expect(s.published).toEqual(['one']);
+});
+
+test.each([
+  ['claude', 'day'],
+  ['claude', 'provider'],
+  ['api', 'day'],
+  ['api', 'provider'],
+] as const)(
+  'on %s, checks go on after both waits when the %s ends first',
+  async (kind, first) => {
+    const { s, id } = await using(kind);
+    const { api, claude } = s.answers;
+    s.answers.api = () => Response.json({}, { status: 503 });
+    s.answers.claude = () => ({ kind: 'quota' });
+    const provider = async () => {
+      Object.assign(s.answers, { api, claude });
+      if (kind === 'claude') s.matches(id, 'a');
+      expect((await s.act(id, 'recheck')).status).toBe(200);
+      await s.turn(minute);
+    };
+    const day = async () => {
+      await s.configure({ dailyCheckLimit: 1000 });
+      await s.turn(minute);
+    };
+    s.ask('summary', 'check-0');
+    await s.turn();
+    await fill(s);
+    for (const check of many(8).slice(1)) s.ask('summary', check);
+    await s.turn(minute);
+    const used = counted(s);
+    await (first === 'day' ? day() : provider());
+    expect(s.published).toEqual([]);
+    if (first === 'provider') expect(counted(s)).toBe(used);
+    await (first === 'day' ? provider() : day());
+    await s.turn(hour);
+    expect(s.published.sort()).toEqual(many(8));
+    expect(s.retries()).toEqual([]);
+  },
+);
+
+test('a retry that is due when a new day starts needs nothing else to wake it', async () => {
+  const { s } = await using('api');
+  const { api } = s.answers;
+  s.answers.api = (check, call) =>
+    check === 'bad' ? limitCheck() : api(check, call);
+  s.ask('summary', 'bad');
+  await s.turn(2 * hour);
+  await fill(s);
+  s.answers.api = api;
+  const [{ dueAt } = { dueAt: 0 }] = s.retries();
+  expect(dueAt).toBeLessThan(midnight);
+  await s.turn(midnight - Date.now() - 1);
+  expect(s.published).toEqual([]);
+  await s.turn(minute);
+  expect(s.published).toEqual(['bad']);
+});
+
+test('a retry that was let go as the day filled up is back in its place', async () => {
+  const gate = sendBarrier('prepare');
+  const { s } = await one({ adapters: gate.hold });
+  const { api } = s.answers;
+  s.jobs.start();
+  s.answers.api = (check, call) =>
+    check === 'bad' ? limitCheck() : api(check, call);
+  s.ask('summary', 'bad');
+  await s.turn(2 * hour);
+  const [before] = s.retries();
+  gate.close();
+  await s.turn(before!.dueAt! - Date.now() + 1000);
+  expect(s.retries()).toMatchObject([{ state: 'released', batch: true }]);
+  await fill(s);
+  gate.open();
+  await s.turn(100);
+  expect(waiting(s)).toHaveLength(1);
+  expect(s.retries()).toEqual([
+    { ...before, changedAt: expect.any(Number) as number },
+  ]);
+});

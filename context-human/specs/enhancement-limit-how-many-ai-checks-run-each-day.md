@@ -209,11 +209,11 @@ Use forced clocks and synchronization events, never sleeps. Use fabricated data,
       - [x] Restart, sleep, a clock or zone change, and a raise reconcile from saved rows without premature admission or a lost park/wake race.
       - [x] Unchanged timer ticks create no recurring job or quota writes. Only room triggers the daily reason and retry-drain wake.
     - **Dependencies**: Admit every model send at the writer
-  - [ ] **Task: Preserve check, retry, and probe obligations**
+  - [x] **Task: Preserve check, retry, and probe obligations**
     - **Description**: Pass the daily block through jobs and both probes, keep retries out of batches while full, preserve saved phase, mode and due time, and cover subscription recovery.
     - **Acceptance criteria**:
-      - [ ] At least seven held checks on one connection, including due retries, finish after reset; a later or unrelated wait cannot strand the batch.
-      - [ ] Both probe kinds park without repeated attempts or health or timing changes. API-key and subscription overlap passes in either recovery order.
+      - [x] At least seven held checks on one connection, including due retries, finish after reset; a later or unrelated wait cannot strand the batch.
+      - [x] Both probe kinds park without repeated attempts or health or timing changes. API-key and subscription overlap passes in either recovery order.
     - **Dependencies**: Reconcile the daily wake in the writer
   - [x] **Task: Report held grouping maintenance cases**
     - **Description**: Stop at the first refused ask or repair and carry the held result through evaluation reporting.

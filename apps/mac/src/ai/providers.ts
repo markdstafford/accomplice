@@ -94,7 +94,7 @@ export const areas = [
   },
   {
     name: 'Summaries and outcomes',
-    checks: ['details', 'summary', 'outcome'],
+    checks: ['details', 'outcome'],
   },
   { name: 'Topics', checks: ['topics'] },
 ].map(({ name, checks }) => ({

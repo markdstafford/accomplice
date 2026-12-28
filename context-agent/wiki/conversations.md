@@ -582,3 +582,12 @@ quoted external link can be evidence without making a vector. An accepted body-o
 change rechecks existing indexed work; do not add it to live reply or placement inputs.
 Grouping keeps channel context in pair and vector lanes only, with type-only direct
 places. Author relationships use existing permission and view evidence, not names.
+
+
+### Grouping answer comparison
+
+Live grouping's compact schema omits pair reasons and split-part outcome text. Only
+those exact echoed keys are stripped; offered IDs and witness rules are unchanged.
+The offline comparison holds both versions to the same inputs and a single cap across
+first sends and repairs. It stores private reports under `data/lab/`; the build does not
+use the private archive or send model requests.

@@ -1,3 +1,4 @@
+import { generatedAimWait } from '@accomplice/conversations';
 import { z } from 'zod';
 import {
   captureProof,
@@ -40,7 +41,6 @@ import {
   sourceRef,
   work,
 } from './context.js';
-import type { FirstEvidenceGate } from './first-evidence-gate.js';
 import { sourceHold } from './fidelity/recovery.js';
 import { captureInputs, permitted } from './inputs.js';
 import {
@@ -51,6 +51,7 @@ import {
 } from './recipe.js';
 import {
   evidenceSchema,
+  evidenceAnswer,
   validEvidence,
   type OutcomeEvidence,
 } from './status.js';
@@ -66,7 +67,7 @@ export interface OutcomeGenerator {
   generate(
     job: JobContext,
     prompt: string,
-    schema: typeof evidenceSchema,
+    schema: typeof evidenceAnswer,
     guards: DomainGuards & {
       dispatchBlock(db: ReadDatabase): string | undefined;
     },
@@ -88,8 +89,8 @@ export function registerOutcomeJob(
   options: OutcomeGenerator & {
     author: AuthorLookup;
     generatedOutcome?: boolean;
+    propertiesOutstanding?(db: ReadDatabase, address: string): boolean;
   },
-  firstEvidence: FirstEvidenceGate | undefined,
   evaluate: (tx: DatabaseTransaction, address: string) => void,
 ) {
   jobs.defineJobType({
@@ -135,13 +136,11 @@ export function registerOutcomeJob(
         basis.push(edge, ...parentSupport);
       }
       const prior = properties.readValue(tx, ref, names.evidence);
-      const admission = firstEvidence?.admit(
-        tx,
-        address,
-        live.sourceId,
-        prior.state === 'set',
-      );
-      if (admission?.kind === 'held') return admission;
+      if (
+        options.generatedOutcome &&
+        options.propertiesOutstanding?.(tx.db, address)
+      )
+        return { kind: 'held', reason: generatedAimWait(address) } as const;
       const { entries, missing } = captureInputs(
         tx,
         properties,
@@ -210,7 +209,6 @@ export function registerOutcomeJob(
         hit,
         legacyHit,
         text,
-        timeout: admission?.kind === 'timeout' ? admission.gate : undefined,
         topology: fences(tx.db, address)?.topology ?? 0,
         support: unique([...basis, ...recipe.support]),
         upstream: text === undefined ? [] : outcome!.support,
@@ -233,20 +231,19 @@ export function registerOutcomeJob(
       upstream,
       outcomeVersion,
       fingerprint,
-      timeout,
       hit,
       legacyHit,
       text,
     } = capture;
     const seq = job.job.lastTriggerSeq;
-    const windowIntact = (db: ReadDatabase) =>
-      !timeout ||
-      firstEvidence!.timeoutIntact(db, address, live.sourceId, timeout);
     const guards = {
       ...(fingerprint === undefined ? {} : { inputFingerprint: fingerprint }),
       dispatchBlock: (db: ReadDatabase) =>
         slackModelOpen(db, live.sourceId)
-          ? undefined
+          ? options.generatedOutcome &&
+            options.propertiesOutstanding?.(db, address)
+            ? generatedAimWait(address)
+            : undefined
           : sourceHold(live.sourceId),
       accessIntact: (db: ReadDatabase) => {
         const current = binding(db);
@@ -277,7 +274,6 @@ export function registerOutcomeJob(
         return (
           selected?.profileId === route?.profileId &&
           selected?.profileRevision === route?.profileRevision &&
-          windowIntact(db) &&
           text ===
             outcomeExcerpt(
               outcomeValue(
@@ -317,7 +313,7 @@ export function registerOutcomeJob(
     const result = await options.generate(
       job,
       recipe.prompt,
-      evidenceSchema,
+      evidenceAnswer,
       guards,
       { address },
       validate,
@@ -327,10 +323,10 @@ export function registerOutcomeJob(
       return;
     }
     if (result.kind !== 'result') return result;
-    const value = evidenceSchema.parse(result.value);
+    const value = evidenceAnswer.parse(result.value);
     if (!validate(value)) throw new Error('Outcome evidence rejected');
     const publication = job.commitIfCurrent(guards, (tx, { stale }) => {
-      if (stale || !windowIntact(tx.db)) return; // A stale completion must not pass an invalidated window.
+      if (stale) return;
       const currentUpstream =
         !stale && text !== undefined ? captureOutcome(tx)!.support : upstream;
       writer.publish(
@@ -362,7 +358,6 @@ export function registerOutcomeJob(
         stale,
         currentUpstream,
       );
-      firstEvidence?.release(tx, address);
       evaluate(tx, address);
     });
     if (publication === 'rejected-access') reconcileRejected(address);
@@ -385,7 +380,7 @@ export function registerOutcomeJob(
 
 function outcomeValue(value: PropertyValue | undefined) {
   return value?.state === 'set' && typeof value.value === 'string'
-    ? value.value
+    ? value.value.trim()
     : undefined;
 }
 

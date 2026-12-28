@@ -4,14 +4,12 @@ import type {
 } from '@accomplice/properties';
 
 export const shortTask = 'conversation-properties';
-export const summaryTask = 'conversation-summary';
-export type GeneratedTask = typeof shortTask | typeof summaryTask;
+export type GeneratedTask = typeof shortTask;
 
 export const generatedNames = {
-  [shortTask]: ['title', 'state', 'mover', 'outcome', 'progress'],
-  [summaryTask]: ['summary'],
+  [shortTask]: ['title', 'summary', 'state', 'mover', 'outcome', 'progress'],
 } as const;
-export const generatedTasks = [shortTask, summaryTask] as const;
+export const generatedTasks = [shortTask] as const;
 
 const common = {
   itemKind: 'conversation',
@@ -44,10 +42,6 @@ export function registerGenerated(properties: Properties) {
     [shortTask]: properties.registerModelBatch(
       common.itemKind,
       generatedNames[shortTask],
-    ),
-    [summaryTask]: properties.registerModelBatch(
-      common.itemKind,
-      generatedNames[summaryTask],
     ),
   };
 }

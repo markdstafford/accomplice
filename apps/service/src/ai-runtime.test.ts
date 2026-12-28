@@ -391,7 +391,7 @@ describe('writer-owned model spending', () => {
       // Another check's model changed: budget-backed stops stay parked.
       f.setup.connect('other', 'other-model');
       const before = f.db.read((r) => f.driver.choices(r));
-      f.setup.configure({ checks: { summary: 'other' } });
+      f.setup.configure({ checks: { properties: 'other' } });
       f.db.transaction((tx) => f.driver.choicesChanged(tx, before));
       expect(f.states()).toEqual([
         { id: 101, state: 'pending' },

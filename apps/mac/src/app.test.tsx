@@ -2029,7 +2029,7 @@ test('first run asks for a limit once a provider is there, and turns on AI with 
   expect(page.indexOf('Daily limit')).toBeGreaterThan(
     page.indexOf('Nothing is sent until you turn on AI.'),
   );
-  expect(page).toContain('About 140 conversations a day');
+  expect(page).toContain('About 170 conversations a day');
   // Nothing is used yet, and nothing starts over.
   expect(page).not.toContain('checks used today');
   expect(page).not.toContain('Resets');

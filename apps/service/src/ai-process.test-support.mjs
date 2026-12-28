@@ -182,7 +182,7 @@ process.once('message', async (init) => {
         : mode === 'invalid' || mode === 'invalid-once'
           ? '{"same":"not boolean"}'
           : mode === 'route-summary'
-            ? '{"summary":"Synthetic API summary."}'
+            ? '{"title":"Synthetic API conversation","summary":"Synthetic API summary.","state":"Open","mover":[],"outcome":null,"progress":null}'
             : '{"same":true}';
     const prompt = data?.messages?.find(({ role }) => role === 'user')?.content;
     const output =

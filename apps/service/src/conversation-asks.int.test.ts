@@ -247,17 +247,14 @@ function fixture(
             sharedCalls.push(task);
             return {
               kind: 'result',
-              value: schema.parse(
-                task === 'conversation-summary'
-                  ? { summary: 'Fixture summary' }
-                  : {
-                      title: 'Fixture',
-                      state: 'Open',
-                      outcome: null,
-                      mover: [],
-                      progress: null,
-                    },
-              ),
+              value: schema.parse({
+                title: 'Fixture',
+                summary: 'Fixture summary',
+                state: 'Open',
+                outcome: null,
+                mover: [],
+                progress: null,
+              }),
               provenance: {
                 task,
                 provider: 'scripted',
@@ -1086,11 +1083,7 @@ test('upgrading a legacy merge checkpoint hydrates origins without any model cal
     value: [first, { mergeOrigin: true }],
   });
   expect(before.sharedCalls).toEqual(
-    expect.arrayContaining([
-      'conversation-properties',
-      'conversation-summary',
-      'outcome-evidence',
-    ]),
+    expect.arrayContaining(['conversation-properties', 'outcome-evidence']),
   );
   await before.shutdown();
   const legacy = new ApplicationDatabase(filename);

@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest';
 import {
   buildPairPrompt,
+  pairAnswer,
+  splitAnswer,
   validatePair,
   validateSplit,
   type PromptSide,
@@ -66,7 +68,6 @@ test('pair and split validation reject foreign, duplicate and wrong-segment cita
   const relation = {
     relation: 'same',
     confidence: 'low',
-    reason: 'uncertain',
   } as const;
   const a = new Set(['A']),
     b = new Set(['B']);
@@ -83,10 +84,9 @@ test('pair and split validation reject foreign, duplicate and wrong-segment cita
     validateSplit(
       {
         segments: [
-          { messageIds: ['1', '3'], outcome: 'old' },
+          { messageIds: ['1', '3'] },
           {
             messageIds: ['2'],
-            outcome: 'new',
             relation: 'related',
             supportingMessageIds: ['2'],
           },
@@ -99,16 +99,14 @@ test('pair and split validation reject foreign, duplicate and wrong-segment cita
     validateSplit(
       {
         segments: [
-          { messageIds: ['1'], outcome: 'old' },
+          { messageIds: ['1'] },
           {
             messageIds: ['2'],
-            outcome: 'new',
             relation: 'related',
             supportingMessageIds: ['3'],
           },
           {
             messageIds: ['3'],
-            outcome: 'other',
             relation: 'unrelated',
             supportingMessageIds: [],
           },
@@ -146,4 +144,30 @@ test('uses the native Slack permalink to clip the text around a normalized witne
     left: 'cite',
     right: 'target',
   });
+});
+
+test('only ignored answer fields are stripped at their former positions', () => {
+  const pair = {
+    relation: 'related',
+    confidence: 'low',
+    supportingMessageIds: ['a', 'b'],
+  };
+  expect(pairAnswer.parse({ ...pair, reason: 'retired' })).toEqual(pair);
+  expect(
+    pairAnswer.safeParse({ ...pair, outcome: 'wrong location' }).success,
+  ).toBe(false);
+  const split = { segments: [{ messageIds: ['a'] }] };
+  expect(
+    splitAnswer.parse({
+      segments: [{ ...split.segments[0], outcome: 'retired' }],
+    }),
+  ).toEqual(split);
+  expect(
+    splitAnswer.safeParse({ ...split, outcome: 'wrong location' }).success,
+  ).toBe(false);
+  expect(
+    splitAnswer.safeParse({
+      segments: [{ ...split.segments[0], reason: 'wrong location' }],
+    }).success,
+  ).toBe(false);
 });

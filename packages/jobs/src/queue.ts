@@ -107,6 +107,7 @@ export class Queue {
     )
       throw new TypeError('Invalid or duplicate job type');
     if (keyFor) assertSynchronousCallback(keyFor);
+    if (definition.onBlocked) assertSynchronousCallback(definition.onBlocked);
     if (definition.onDead) assertSynchronousCallback(definition.onDead);
     if (keyFor && !type.startsWith('property.')) this.#hasArbitraryKeys = true;
     // This is the only erased handler boundary. Calls below always parse with its own schema.
@@ -1134,6 +1135,17 @@ export class Queue {
         } else {
           this.#update(tx, row.id, { ...parked, attempts: budget }, now);
         }
+        const notify = this.type(row.type).onBlocked;
+        if (notify)
+          assertSynchronousResult(
+            notify(
+              tx,
+              this.payload(
+                successor && successor.type === row.type ? successor : row,
+              ),
+              result.reason,
+            ),
+          );
         this.#signal(tx, 'block', row, 'parked', result.reason);
       } else if (
         !failed &&

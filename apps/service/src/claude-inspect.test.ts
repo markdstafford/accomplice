@@ -846,6 +846,29 @@ async function submitFrames(f: ReturnType<typeof fixture>) {
 }
 
 test.each([
+  ['prompt_too_long', { kind: 'input-too-long' }],
+  ['api_error', { kind: 'ambiguous', handedOff: true }],
+] as const)(
+  'uses typed terminal length evidence, not a textual claim (%s)',
+  async (terminal_reason, expected) => {
+    const f = fixture();
+    f.frames.splice(
+      1,
+      f.frames.length - 1,
+      { type: 'assistant', error: 'invalid_request' },
+      {
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        terminal_reason,
+        errors: ['prompt_too_long'],
+      },
+    );
+    expect(await submitFrames(f)).toEqual(expected);
+  },
+);
+
+test.each([
   [
     'session-changed',
     'session',

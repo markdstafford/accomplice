@@ -1,10 +1,13 @@
 import { expect, test, vi } from 'vitest';
-import { generatedReferenceFixture } from './generated-references.test-support.js';
+import {
+  generatedBatch,
+  generatedReferenceFixture,
+} from './generated-references.test-support.js';
 
 const citation = 'Ask [model-authored identity](ac-ref:r1) about **rollout**.';
 
 test('keeps an unenriched account citation and presents a personal rename without regeneration', async () => {
-  const calls = vi.fn(() => ({ summary: citation }));
+  const calls = vi.fn(() => generatedBatch(citation));
   const f = generatedReferenceFixture(
     () => async (_job, task, _prompt, schema) => ({
       kind: 'result',
@@ -97,9 +100,9 @@ test('account-only revocation withdraws the projected wording across regain', as
       if (++calls === 2) await held.promise;
       return {
         kind: 'result',
-        value: schema.parse({
-          summary: calls === 1 ? citation : 'Late [citation](ac-ref:r1)',
-        }),
+        value: schema.parse(
+          generatedBatch(calls === 1 ? citation : 'Late [citation](ac-ref:r1)'),
+        ),
         provenance: {
           task,
           provider: 'fake',

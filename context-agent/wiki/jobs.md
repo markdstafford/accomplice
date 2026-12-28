@@ -177,9 +177,7 @@ Registration parity alone is not execution coverage for the import matrix.
 | `conversations.grouping.judge` | Model and current operands/proof; changed evidence or matching readiness. Vector arrival triggers discovery, not repeated judges per neighbor. |
 | `conversations.generated-seed` | Configured route, import and projection readiness; setup, history/seed readiness or continuation. |
 | `conversations.conversation-properties` | Model and property inputs; recipe material change or matching readiness. |
-| `conversations.conversation-summary` | Model and summary inputs; recipe material change or matching readiness. |
-| `lifecycle.evidence` | Current recipe and model; evidence/activity change, changed outcome text, or the scoped first-evidence readiness wake. |
-| `lifecycle.first-evidence-deadline` | Current row and source-open dependency window; clock plus source-barrier wake. Wakes the row evidence key, never dispatches itself. |
+| `lifecycle.evidence` | Current recipe and model; evidence/activity change, changed outcome text, or the scoped generated-aim readiness wake. |
 | `lifecycle.inactivity` | Current row and deadline; activity replaces deadline and clock fires it. |
 | `lifecycle.seed` | Current projection and admitted rows; recovery/setup/history/seed or continuation. |
 | `lifecycle.original` | Slack read readiness and retry deadline; session readiness, changed missing-original work or clock. |
@@ -227,3 +225,10 @@ send is settled. Only API keys get an `ai.endpoint.probe`.
 A split that ended without a usable answer parks on its input. `Jobs.waitsOnModelInput` tells the
 grouping writer so, and a material change to one of its messages asks again. The failed window is
 never marked as checked.
+
+
+### Combined details dependency
+
+The generated recipe releases the Lifecycle dependency at current publication/no-op. Jobs'
+`onDead` and `onBlocked` hooks let the owner wake it after terminal failure or an actual parked
+provider wait, not after an unsuccessful park race. Normal capacity defers do not release it.

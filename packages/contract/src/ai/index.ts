@@ -46,7 +46,6 @@ export const aiCheckKinds = [
   'search',
   'topics',
   'details',
-  'summary',
   'outcome',
 ] as const;
 const aiCheckKind = z.enum(aiCheckKinds);
@@ -57,7 +56,6 @@ export const aiCheckSteps = [
   { check: 'grouping', step: 'split' },
   { check: 'grouping', step: 'cut-recheck' },
   { check: 'details', step: 'properties' },
-  { check: 'summary', step: 'summary' },
   { check: 'outcome', step: 'evidence' },
   { check: 'topics', step: 'assignment' },
   { check: 'new-requests', step: 'generation' },

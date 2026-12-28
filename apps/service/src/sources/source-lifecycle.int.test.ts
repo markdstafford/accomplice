@@ -448,7 +448,7 @@ test('the emitted detail selector withdraws private outcome evidence while prese
   }
 }, 30_000);
 
-test('queued short properties outlast the soft wait and release one broker evidence request per row', async () => {
+test('queued details release one broker evidence request per row without a timeout', async () => {
   const release = Promise.withResolvers<void>();
   const short: GeneratedTurn[] = [];
   const evidence: OutcomeTurn[] = [];
@@ -480,11 +480,11 @@ test('queued short properties outlast the soft wait and release one broker evide
     undefined,
     undefined,
     async (turn) => {
-      if (turn.task === 'conversation-summary') return { summary: 'Open work' };
       short.push(turn);
       await release.promise;
       return {
         title: 'Fixture',
+        summary: 'Open work',
         state: 'Open',
         outcome: 'Get a sign-off',
         progress: null,

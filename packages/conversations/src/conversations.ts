@@ -1476,8 +1476,8 @@ export class Conversations {
     });
   }
 
-  hasGeneratedPropertiesObligation(tx: DatabaseTransaction, address: string) {
-    return this.#generated?.hasPropertiesObligation(tx, address) ?? false;
+  hasGeneratedPropertiesObligation(db: ReadDatabase, address: string) {
+    return this.#generated?.hasPropertiesObligation(db, address) ?? false;
   }
 
   rebindInterruptedGenerated(

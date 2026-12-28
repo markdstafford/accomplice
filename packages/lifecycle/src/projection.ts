@@ -40,11 +40,11 @@ export function projectLifecycle(
         ? {
             ...slot(status),
             explanation: (() => {
-              const { reason, witnesses } = evidenceSchema.parse(
+              const { verdict, witnesses } = evidenceSchema.parse(
                 evidence.value,
               );
               return {
-                reason,
+                verdict,
                 witnesses,
                 evidenceVersion: evidence.provenance!.valueVersion,
               };

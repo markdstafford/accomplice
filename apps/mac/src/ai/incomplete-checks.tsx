@@ -26,8 +26,7 @@ const checkLabel: Record<AiCheckKind, string> = {
   grouping: 'Grouping',
   search: 'Search',
   topics: 'Topics',
-  details: 'Details',
-  summary: 'Summary',
+  details: 'Summary and details',
   outcome: 'Outcome',
 };
 const ownerlessLabel = {

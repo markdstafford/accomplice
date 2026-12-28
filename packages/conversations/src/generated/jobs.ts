@@ -55,7 +55,6 @@ import {
   type ReferenceLookup,
   shortSchema,
   sourceMaterial,
-  summarySchema,
   type GeneratedOutput,
 } from './recipe.js';
 
@@ -69,6 +68,12 @@ const seedPayload = z.strictObject({
 });
 const seedType = 'conversations.generated-seed';
 const seedKey = seedType + ':installation';
+export const generatedAimWait = (address: string) =>
+  'lifecycle.first-evidence:' + address;
+
+function fallbackAllowed(reason: string) {
+  return /^(ai-failed-input|ai-connection-paused|needs-setup):/.test(reason);
+}
 const keys = (task: GeneratedTask, address: string) =>
   type(task) + ':' + address;
 const type = (task: GeneratedTask) => 'conversations.' + task;
@@ -140,9 +145,9 @@ const text = (value: string | null): PublishedValue =>
 export function values(
   output: GeneratedOutput,
 ): Record<string, PublishedValue> {
-  if ('summary' in output) return { summary: text(output.summary) };
   return {
     title: text(output.title),
+    summary: text(output.summary),
     state: text(output.state),
     outcome: text(output.outcome),
     progress: text(output.progress),
@@ -186,6 +191,12 @@ export class GeneratedJobs {
         retry: { kind: 'safe', maxAttempts: 3, baseDelayMs: 1000 },
         onLeaseExpired: 'reclaim',
         handler: (job, { address }) => this.#generate(job, task, address),
+        onDead: (tx, { address }) =>
+          jobs.unblock(tx, generatedAimWait(address)),
+        onBlocked: (tx, { address }, reason) => {
+          if (fallbackAllowed(reason))
+            jobs.unblock(tx, generatedAimWait(address));
+        },
       });
     jobs.defineJobType({
       type: seedType,
@@ -239,15 +250,29 @@ export class GeneratedJobs {
       });
   }
 
-  hasPropertiesObligation(tx: DatabaseTransaction, address: string): boolean {
-    if (this.options.modelConfigured?.(tx, shortTask) === false) return false;
-    return (
-      this.jobs.hasObligation(tx, keys(shortTask, address)) ||
-      this.jobs.hasObligation(tx, seedKey, true, (input) => {
-        const parsed = seedPayload.safeParse(input);
-        return parsed.success && parsed.data.after < address;
-      })
+  hasPropertiesObligation(db: ReadDatabase, address: string): boolean {
+    const active = db.get<{ reason: string | null; state: string }>(sql`
+      SELECT state, blocked_reason AS reason FROM jobs
+      WHERE key = ${keys(shortTask, address)}
+        AND state IN ('pending', 'blocked', 'running')
+      ORDER BY last_trigger_seq DESC LIMIT 1
+    `);
+    if (active)
+      return active.state !== 'blocked' || !fallbackAllowed(active.reason!);
+
+    const seed = db.get(sql`
+      SELECT json_extract(payload, '$.after') AS "after" FROM jobs
+      WHERE key = ${seedKey} AND state IN ('pending', 'running', 'blocked')
+        AND json_extract(payload, '$.after') < ${address}
+      LIMIT 1
+    `);
+    if (!seed) return false;
+    const value = this.properties.readValue(
+      db,
+      { itemKind: 'conversation', itemId: rowItemId(address) },
+      'title',
     );
+    return value.state === 'pending' || value.stale;
   }
 
   wakeSource(tx: DatabaseTransaction, sourceId: string) {
@@ -337,6 +362,7 @@ export class GeneratedJobs {
         !this.jobs.hasObligation(tx, keys(task, id))
       )
         this.#enqueue(tx, task, id);
+      else this.jobs.unblock(tx, generatedAimWait(id));
     }
   }
 
@@ -503,28 +529,6 @@ export class GeneratedJobs {
         });
         const hit = saved.every((value) => value && value === saved[0]);
         const fingerprint = hit ? saved[0] : route && fingerprintBy(route);
-        // A current v1 batch without a digest can still skip an unchanged
-        // obligation. This is a no-op, not proof that it was computed from v2.
-        const legacyHit =
-          recipe.referenceTargets.length === 0 &&
-          accepted.every(({ state, stale, provenance }) => {
-            const details = provenance?.details;
-            return (
-              state !== 'pending' &&
-              !stale &&
-              details &&
-              'messagesRead' in details &&
-              'promptVersion' in details &&
-              details.promptVersion === 1 &&
-              'task' in details &&
-              details.task === task &&
-              !('coverage' in details && details.coverage) &&
-              !('inputFingerprint' in details && details.inputFingerprint) &&
-              (!route || route.made(details)) &&
-              JSON.stringify(details.messagesRead) ===
-                JSON.stringify(recipe.messagesRead)
-            );
-          });
         return {
           kind: 'captured',
           binding,
@@ -532,7 +536,6 @@ export class GeneratedJobs {
           route,
           fingerprint,
           hit,
-          legacyHit,
         } as const;
       });
     } catch (error) {
@@ -544,15 +547,22 @@ export class GeneratedJobs {
       });
       if (reason) return blocked(reason);
       job.commitIfCurrent({ ...guards, accessIntact: () => false }, () => {});
+      this.db.transaction((tx) =>
+        this.jobs.unblock(tx, generatedAimWait(address)),
+      );
       return;
     }
     if (capture.kind === 'empty-input') {
-      if (job.commitIfCurrent(guards, () => {}) === 'committed-current')
+      if (
+        job.commitIfCurrent(guards, (tx) =>
+          this.jobs.unblock(tx, generatedAimWait(address)),
+        ) === 'committed-current'
+      )
         this.options.onSkip?.(task, capture.counts);
       return;
     }
     if (capture.kind === 'held') return blocked(capture.reason);
-    const { binding, recipe, route, fingerprint, hit, legacyHit } = capture;
+    const { binding, recipe, route, fingerprint, hit } = capture;
     const seq = job.job.lastTriggerSeq;
     const fence: DispatchGuards = {
       ...(fingerprint === undefined ? {} : { inputFingerprint: fingerprint }),
@@ -579,17 +589,19 @@ export class GeneratedJobs {
         );
       },
     };
-    if (hit || legacyHit) {
+    if (hit) {
       job.commitIfCurrent(fence, (tx, { stale }) => {
-        if (hit && fingerprint && !stale)
+        if (hit && fingerprint && !stale) {
           writer.revalidate(tx, itemId, fingerprint, recipe.support, seq);
+          this.jobs.unblock(tx, generatedAimWait(address));
+        }
       });
       return;
     }
-    const schema: z.ZodType<GeneratedOutput> =
-      task === shortTask
-        ? shortSchema(recipe.participantIds, recipe.aliases)
-        : summarySchema(recipe.aliases);
+    const schema: z.ZodType<GeneratedOutput> = shortSchema(
+      recipe.participantIds,
+      recipe.aliases,
+    );
     job.protectPublication?.(fence.dispatchBlock);
     const result = await this.options.generate(
       job,
@@ -599,10 +611,14 @@ export class GeneratedJobs {
       fence,
       { address },
     );
-    if (result.kind === 'finished') return;
+    if (result.kind === 'finished') {
+      this.db.transaction((tx) =>
+        this.jobs.unblock(tx, generatedAimWait(address)),
+      );
+      return;
+    }
     if (result.kind !== 'result') return result;
     const output = resolveOutput(
-      task,
       result.value,
       recipe.participantIds,
       recipe.aliases,
@@ -610,8 +626,8 @@ export class GeneratedJobs {
     job.commitIfCurrent(fence, (tx, { stale }) => {
       // The queue retains/coalesces a successor for a stale turn. A replaced
       // covered body is not an authorized stale completion, however.
-      if (!output || (stale && !coveredBodiesCurrent(tx.db, recipe.covered)))
-        return;
+      if (!output) throw new Error('Generated batch rejected');
+      if (stale && !coveredBodiesCurrent(tx.db, recipe.covered)) return;
       writer.publish(
         tx,
         itemId,
@@ -634,6 +650,7 @@ export class GeneratedJobs {
         seq,
         stale,
       );
+      if (!stale) this.jobs.unblock(tx, generatedAimWait(address));
     });
   }
 }

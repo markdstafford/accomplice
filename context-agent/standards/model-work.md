@@ -50,3 +50,7 @@ sleeps often, and the owner pays for every call. A model call has to buy a chang
   pending replies or serving-index work in that case.
 - A seed restart resets the cursor, not its readiness wait. If the seed is parked,
   keep it parked until the matching dependency wakes it.
+
+- A producer waiting on a model result uses a current input obligation, not an elapsed timer.
+  Wake on a current publication or proven no-op; treat a saved provider retry or terminal
+  result separately from transient preparation capacity and installation-wide AI/day holds.

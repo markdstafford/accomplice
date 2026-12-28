@@ -74,11 +74,13 @@ const ruleProperties = z.strictObject({
 });
 
 const modelProvenance = (
-  task: 'conversation-properties' | 'conversation-summary',
+  task:
+    | 'conversation-properties'
+    | readonly ['conversation-properties', 'conversation-summary'],
 ) =>
   z.strictObject({
     origin: z.literal('model'),
-    task: z.literal(task),
+    task: typeof task === 'string' ? z.literal(task) : z.enum(task),
     provider: text,
     model: text,
     profileId: text,
@@ -103,7 +105,9 @@ const pending = z.strictObject({
   stale: z.literal(false),
 });
 const modelValue = (
-  task: 'conversation-properties' | 'conversation-summary',
+  task:
+    | 'conversation-properties'
+    | readonly ['conversation-properties', 'conversation-summary'],
 ) => ({ provenance: modelProvenance(task), stale: z.boolean() });
 const generatedText = text.refine((value) => value.trim().length > 0);
 const modelSet = <T extends z.ZodType>(
@@ -118,7 +122,10 @@ const generatedProperties = ruleProperties.extend({
   title: z.discriminatedUnion('state', [pending, modelSet(generatedText)]),
   summary: z.discriminatedUnion('state', [
     pending,
-    modelSet(generatedText, modelValue('conversation-summary')),
+    modelSet(
+      generatedText,
+      modelValue(['conversation-properties', 'conversation-summary']),
+    ),
   ]),
   state: z.discriminatedUnion('state', [pending, modelSet(generatedText)]),
   mover: z.discriminatedUnion('state', [
@@ -169,7 +176,12 @@ const lifecycleProperties = {
     lifecycleSet(z.enum(['unachieved', 'achieved', 'abandoned'])).extend({
       explanation: z.strictObject({
         evidenceVersion: time,
-        reason: text.max(500),
+        verdict: z.enum([
+          'achieved',
+          'abandoned',
+          'unachieved_again',
+          'unsettled',
+        ]),
         witnesses: z
           .array(
             z.strictObject({

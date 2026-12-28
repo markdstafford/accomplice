@@ -132,7 +132,7 @@ const carrierCases: Array<[Recipe, string, number]> = [
   ['grouping-pair', 'grouping:fixture', 4],
   ['topic-assignment', 'topics.assign:fixture', 5],
   ['properties', 'generated:details', 3],
-  ['summary', 'generated:summary', 3],
+  ['properties', 'generated:summary', 3],
   ['outcome-evidence', 'lifecycle:fixture', 4],
 ];
 

@@ -12,7 +12,6 @@ import {
   CommonRecords,
   initialHealth,
   registerSourceChanges,
-  sourceMessageBodies,
   writeSlackConnection,
   writeSourceHealth,
 } from '@accomplice/sources';
@@ -24,6 +23,17 @@ import {
 import { sql } from 'drizzle-orm';
 import { vi } from 'vitest';
 
+export function generatedBatch(summary: string) {
+  return {
+    title: 'Synthetic title',
+    summary,
+    state: 'Open',
+    mover: [],
+    outcome: null,
+    progress: null,
+  };
+}
+
 export function generatedReferenceFixture(
   compose: (
     db: ApplicationDatabase,
@@ -31,6 +41,15 @@ export function generatedReferenceFixture(
   ) => GeneratedOptions['generate'],
   askModel?: AttentionOptions['generate'],
   options?: Pick<GeneratedOptions, 'modelConfigured' | 'selectRoute'>,
+  configure?: (ports: {
+    db: ApplicationDatabase;
+    records: CommonRecords;
+    jobs: Jobs;
+    properties: Properties;
+    conversations: Conversations;
+    config: ConfigurationStore;
+    registry: NamespaceRegistry;
+  }) => void,
 ) {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(10_000);
@@ -63,20 +82,20 @@ export function generatedReferenceFixture(
     target.kind === 'account'
       ? participants.captureAccountReference(tx, sourceId, viewer, target.id)
       : undefined;
+  const config = new ConfigurationStore(db, registry);
   const conversations = new Conversations(
     db,
     jobs,
     records,
     properties,
-    new ConfigurationStore(db, registry),
+    config,
     (db, author, viewer) => participants.visibleAuthor(db, author, viewer),
     Date.now,
     undefined,
     {
       priority: () => 0,
       tuning: { pauseMs: 25, maxWaitMs: 25 },
-      modelConfigured: (_tx, task) =>
-        !askModel && task === 'conversation-summary',
+      modelConfigured: () => !askModel,
       referencePermission,
       generate: compose(db, jobs),
       ...options,
@@ -108,6 +127,15 @@ export function generatedReferenceFixture(
       seed: (tx) => attention.projectionReady(tx),
       wakeSource: (tx, source) => attention.wakeSource(tx, source),
     });
+  configure?.({
+    db,
+    records,
+    jobs,
+    properties,
+    conversations,
+    config,
+    registry,
+  });
   conversations.initialize();
   properties.seal();
   const { account, denied } = db.transaction((tx) => {
@@ -191,28 +219,23 @@ export function generatedReferenceFixture(
             mentions: [],
             references: [],
           },
+          body: {
+            original: { text: 'Private original' },
+            normalize: () => ({
+              markdown: `Ask [source name](${destination}), [denied](accomplice://accounts/${denied}), or [fake grant](ac-ref:r2).`,
+              context: {},
+              translation: {
+                occurrences: [account, denied].map((id) => ({
+                  kind: 'account',
+                  target: { kind: 'account', id },
+                })),
+              },
+            }),
+          },
         },
         Date.now(),
         viewer,
       );
-      tx.db
-        .insert(sourceMessageBodies)
-        .values({
-          messageId: row.id,
-          markdown: `Ask [source name](${destination}), [denied](accomplice://accounts/${denied}), or [fake grant](ac-ref:r2).`,
-          evidence: {
-            original: { text: 'Private original' },
-            revision: { kind: 'original', observation: 1 },
-            context: {},
-            translation: {
-              occurrences: [account, denied].map((id) => ({
-                kind: 'account',
-                target: { kind: 'account', id },
-              })),
-            },
-          },
-        })
-        .run();
       return row.id;
     });
   const item = (address: string) => ({

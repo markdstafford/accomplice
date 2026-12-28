@@ -56,11 +56,11 @@ test('seek applies access before stopped ordering, limit and lookahead', () => {
             input: 'synthetic-input',
             basis: '_basis-' + i,
             revision: 'synthetic-revision',
-            task: 'conversation-summary',
+            task: 'conversation-properties',
             destination: 'synthetic-provider',
             binding: 'synthetic-binding',
             generation: 1,
-            checkKind: 'summary',
+            checkKind: 'details',
             viewer,
             source: sourceId,
             address: owner,
@@ -188,9 +188,9 @@ test('AI off, missing setup and local storage replace dates for conversation and
             ...waiting,
             logicalKey: 'summary',
             basis: 'summary',
-            task: 'conversation-summary',
-            checkKind: 'summary',
-            recipe: 'summary',
+            task: 'conversation-properties',
+            checkKind: 'details',
+            recipe: 'properties',
             address,
             jobId: 1,
             trigger: 1,
@@ -347,8 +347,8 @@ test('a stop is listed when the same question was asked again before its answer'
           input: 'input',
           basis: 'summary',
           revision: 'revision',
-          task: 'conversation-summary',
-          checkKind: 'summary',
+          task: 'conversation-properties',
+          checkKind: 'details',
           viewer,
           source: sourceId,
           address,
@@ -385,7 +385,7 @@ test('waiting work is counted once per check and once per conversation', () => {
     referenceFixture(db);
     const setup = chooseModel(db);
     setup.connect('second');
-    setup.configure({ checks: { summary: 'second' } });
+    setup.configure({ checks: { properties: 'second' } });
     const main = setup.connection('scripted').id;
     const second = setup.connection('second').id;
     const denied = 'b'.repeat(43);
@@ -427,8 +427,8 @@ test('waiting work is counted once per check and once per conversation', () => {
             input: 'input',
             basis: name,
             revision: 'revision',
-            task: 'conversation-summary',
-            recipe: 'summary',
+            task: 'conversation-properties',
+            recipe: 'properties',
             viewer,
             source: sourceId,
             // Saved before the owner chose another provider for this step.
@@ -450,7 +450,7 @@ test('waiting work is counted once per check and once per conversation', () => {
           .run();
       };
       save('summary', { address });
-      save('properties', { address, recipe: 'properties' });
+      save('outcome', { address, recipe: 'outcome-evidence' });
       save('hidden', { address: denied });
       save('refused', { address, state: 'stopped', reason: 'refusal' });
       save('sending', { address, state: 'sending' });

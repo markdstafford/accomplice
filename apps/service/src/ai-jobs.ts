@@ -729,7 +729,7 @@ export class AiJobs {
     request: DispatchIdentity,
     outcome: string,
     failure?: FailureDiagnostics,
-    invalid?: InvalidOutputReason,
+    invalid?: InvalidOutputReason | 'invalid-citations',
   ) {
     if (!this.log) return;
     this.database.afterCommit(tx, () =>
@@ -783,8 +783,10 @@ export class AiJobs {
         if (body === null) return;
         try {
           const result = schema.safeParse(JSON.parse(body));
-          if (result.success && validate(result.data))
-            return { value: result.data };
+          if (result.success)
+            return validate(result.data)
+              ? { value: result.data }
+              : { citations: false as const };
         } catch {
           /* Invalid JSON never leaves this boundary. */
         }
@@ -798,7 +800,9 @@ export class AiJobs {
     ctx: JobContext,
     recipe: Recipe,
     inference: Inference,
-    parse: (body: string | null) => { value: T } | undefined,
+    parse: (
+      body: string | null,
+    ) => { value: T } | { citations: false } | undefined,
     guards: AiGuards,
     payload: unknown,
     repairs: number,
@@ -919,6 +923,7 @@ export class AiJobs {
           async (signal) => {
             let parsed: { value: T } | undefined;
             let invalidReason: InvalidOutputReason | undefined;
+            let invalidCitations = false;
             let settledReason: string | undefined;
             const request: CallRequest = {
               ...identity,
@@ -940,7 +945,11 @@ export class AiJobs {
                 if (result.status === 'response') {
                   invalidReason =
                     result.diagnostics?.invalidOutputReason ?? undefined;
-                  if (!invalidReason) parsed = parse(result.body);
+                  if (!invalidReason) {
+                    const answer = parse(result.body);
+                    if (answer && 'value' in answer) parsed = answer;
+                    else invalidCitations = answer?.citations === false;
+                  }
                   if (!parsed && !invalidReason)
                     invalidReason =
                       result.body !== null && !result.body.trim()
@@ -976,7 +985,7 @@ export class AiJobs {
                             ? 'success'
                             : 'invalid-output',
                     settled.failure,
-                    invalidReason,
+                    invalidCitations ? 'invalid-citations' : invalidReason,
                   );
                 });
               },

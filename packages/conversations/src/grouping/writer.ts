@@ -56,8 +56,9 @@ import { recordOperation } from '../identity/storage.js';
 import {
   buildPairPrompt,
   buildSplitPrompt,
-  pairDecision,
+  pairAnswer,
   pairPromptVersion,
+  splitAnswer,
   splitDecision,
   splitPromptVersion,
   validatePair,
@@ -1709,7 +1710,7 @@ export class OutcomeGrouping {
     const judged = await this.call(
       ctx,
       prompt.input,
-      pairDecision,
+      pairAnswer,
       {
         ...guards,
         inputFingerprint: snapshot.revision,
@@ -1721,11 +1722,13 @@ export class OutcomeGrouping {
     );
     if (judged.kind !== 'result')
       return judged.kind === 'finished' ? undefined : judged;
-    if (!validatePair(judged.value, prompt.left, prompt.right))
+    const answer = pairAnswer.parse(judged.value);
+    if (!validatePair(answer, prompt.left, prompt.right))
       throw new Error('Invalid grouping decision');
     ctx.commitIfCurrent(guards, (tx, { stale }) => {
       if (stale) return;
-      const { value, provenance } = judged;
+      const { provenance } = judged;
+      const value = answer;
       const judgment = this.#judgment(
         tx,
         work,
@@ -2176,7 +2179,7 @@ export class OutcomeGrouping {
     const result = await this.call(
       ctx,
       input.prompt,
-      splitDecision,
+      splitAnswer,
       { ...guards, inputFingerprint: revision, statusEvidence: manifest },
       o,
       (value) => validateSplit(value, ids, input.citeable),
@@ -2184,7 +2187,8 @@ export class OutcomeGrouping {
     );
     if (result.kind !== 'result')
       return result.kind === 'finished' ? undefined : result;
-    if (!validateSplit(result.value, ids, input.citeable))
+    const answer = splitAnswer.parse(result.value);
+    if (!validateSplit(answer, ids, input.citeable))
       throw new Error('Invalid split decision');
     ctx.commitIfCurrent(guards, (tx, { stale }) => {
       if (stale) return;
@@ -2195,7 +2199,7 @@ export class OutcomeGrouping {
           work,
           result.provenance,
           splitPromptVersion,
-          result.value,
+          answer,
           manifest,
           [...context.map((message) => message.id), ...ids],
         ));
@@ -2205,7 +2209,7 @@ export class OutcomeGrouping {
         viewer,
         input,
         recordJudgment,
-        result.value,
+        answer,
       );
       const accepted = placement !== false;
       recordJudgment();
@@ -2510,7 +2514,7 @@ export class OutcomeGrouping {
     const result = await this.call(
       ctx,
       prompt,
-      splitDecision,
+      splitAnswer,
       { ...guards, inputFingerprint: revision, statusEvidence: manifest },
       o,
       exact,
@@ -2518,7 +2522,8 @@ export class OutcomeGrouping {
     );
     if (result.kind !== 'result')
       return result.kind === 'finished' ? undefined : result;
-    if (!exact(result.value)) throw new Error('Invalid cut recheck');
+    const answer = splitAnswer.parse(result.value);
+    if (!exact(answer)) throw new Error('Invalid cut recheck');
     ctx.commitIfCurrent(guards, (tx, { stale }) => {
       if (stale) return;
       const judgment = this.#judgment(
@@ -2526,13 +2531,11 @@ export class OutcomeGrouping {
         work,
         result.provenance,
         splitPromptVersion,
-        result.value,
+        answer,
         manifest,
         reviewed,
       );
-      const segments = result.value.segments.map(
-        (segment) => segment.messageIds,
-      );
+      const segments = answer.segments.map((segment) => segment.messageIds);
       if (segments.length === 1) {
         withdraw(tx, judgment);
         return;
@@ -2562,7 +2565,7 @@ export class OutcomeGrouping {
           key,
           viewer,
           side,
-          result.value,
+          answer,
           manifest,
           judgment,
         );
@@ -2624,7 +2627,7 @@ export class OutcomeGrouping {
           owner,
           viewer,
           side,
-          result.value,
+          answer,
           manifest,
           judgment,
         );

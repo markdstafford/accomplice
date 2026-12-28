@@ -8,7 +8,6 @@ import {
   text,
   unique,
 } from 'drizzle-orm/sqlite-core';
-import type { EvidenceGate } from '../first-evidence-gate.js';
 import type { MissingReason } from '../fidelity/disposition.js';
 
 export const lifecycleRows = sqliteTable(
@@ -18,7 +17,8 @@ export const lifecycleRows = sqliteTable(
     topology: integer().notNull(),
     statusEvent: text('status_event'),
     stateEvent: text('state_event'),
-    evidenceGate: text('evidence_gate', { mode: 'json' }).$type<EvidenceGate>(),
+    // Retained migration column; no current writer reads the old timer.
+    evidenceGate: text('evidence_gate', { mode: 'json' }).$type<unknown>(),
   },
   (t) => [check('lifecycle_topology_nonnegative', sql`${t.topology} >= 0`)],
 );

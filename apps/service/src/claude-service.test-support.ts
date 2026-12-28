@@ -128,7 +128,7 @@ export async function setUpSummary(
   const settings = await configureAi(client, {
     mainProfileId: main.profile.id,
     checks: [
-      { check: 'summary', step: 'summary', profileId: summary.profile.id },
+      { check: 'details', step: 'properties', profileId: summary.profile.id },
     ],
   });
   expect(settings.enabled).toBe(false);

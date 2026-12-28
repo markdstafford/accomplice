@@ -76,7 +76,7 @@ import {
 import { project } from './visibility/replay.js';
 import type { AuthorLookup } from './visibility/properties.js';
 import type { GeneratedOptions } from './generated/jobs.js';
-import { shortTask, summaryTask } from './generated/definitions.js';
+import { shortTask } from './generated/definitions.js';
 import { generatedTuning } from './tuning.js';
 
 const viewer = 'U1';
@@ -2696,7 +2696,7 @@ test('the fifth distinct arrival schedules an active check without another unit'
   });
   const f = groupingFixture(
     scripted(async (prompt, ids) => {
-      expect(prompt).toMatch(/^grouping-split:v2/u);
+      expect(prompt).toMatch(/^grouping-split:v3/u);
       if (++calls === 1) throw new Error('Synthetic failed split attempt');
       await retryBarrier;
       return { segments: [{ messageIds: ids, outcome: 'one outcome' }] };
@@ -3814,7 +3814,7 @@ function model(
           task,
           provider: 'scripted',
           model: 'test',
-          profileId: task === summaryTask ? 'stronger' : 'fast',
+          profileId: 'fast',
           profileRevision: 1,
         },
       };
@@ -3823,6 +3823,7 @@ function model(
 }
 const shortOutput = {
   title: 'Rollout',
+  summary: 'Rollout synopsis',
   state: 'Discussion continues',
   mover: [],
   outcome: null,
@@ -3841,9 +3842,10 @@ test.each([false, true])(
   async (split) => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(10_000);
-    const calls = vi.fn((task: string) =>
-      task === summaryTask ? { summary: 'Rollout synopsis' } : shortOutput,
-    );
+    const calls = vi.fn<(task: string) => typeof shortOutput>(() => ({
+      ...shortOutput,
+      summary: 'Rollout synopsis',
+    }));
     const f = fixture(
       ':memory:',
       true,
@@ -3869,7 +3871,7 @@ test.each([false, true])(
           split && n === 5 ? generatedTuning.pauseMs + 10 : 300,
         );
       }
-      expect(calls).toHaveBeenCalledTimes(split ? 2 : 0);
+      expect(calls).toHaveBeenCalledTimes(split ? 1 : 0);
       expect(generatedSlots(f, address!).summary).toMatchObject({
         state: split ? 'set' : 'pending',
         stale: split,
@@ -3878,16 +3880,13 @@ test.each([false, true])(
       expect(
         calls.mock.calls.filter(([task]) => task === shortTask),
       ).toHaveLength(split ? 2 : 1);
-      expect(
-        calls.mock.calls.filter(([task]) => task === summaryTask),
-      ).toHaveLength(split ? 2 : 1);
       const slots = generatedSlots(f, address!);
       expect(slots.summary).toMatchObject({
         state: 'set',
         stale: false,
         provenance: {
           messagesRead: ids.map((id) => ({ id, version: 1 })),
-          profileId: 'stronger',
+          profileId: 'fast',
         },
       });
       for (const name of ['mover', 'outcome', 'progress'])
@@ -3930,11 +3929,10 @@ test('an ordinary update keeps permitted stale text and refreshes through one su
     undefined,
     undefined,
     undefined,
-    model(async (task) => {
-      if (task !== summaryTask) return shortOutput;
+    model(async () => {
       if (++summaryCalls === 1) await first;
       else await successor;
-      return { summary: '**Snapshot** ' + summaryCalls };
+      return { ...shortOutput, summary: '**Snapshot** ' + summaryCalls };
     }),
   );
   f.jobs.start();
@@ -3959,7 +3957,7 @@ test('an ordinary update keeps permitted stale text and refreshes through one su
     const commits = f.db.read((db) =>
       db.all<{ outcome: string }>(sql`
       SELECT a.outcome FROM job_attempts a JOIN jobs j ON a.job_id=j.id
-      WHERE j.type='conversations.conversation-summary' ORDER BY a.job_id`),
+      WHERE j.type='conversations.conversation-properties' ORDER BY a.job_id`),
     );
     expect(commits.map(({ outcome }) => outcome)).toContain('committed-stale');
     expect(generatedSlots(f, address).summary).toMatchObject({
@@ -4023,21 +4021,18 @@ test('access loss clears all consumed results and search and fences an in-flight
     undefined,
     undefined,
     undefined,
-    model(async (task, prompt) => {
+    model(async (_task, prompt) => {
       prompts.push(prompt);
       const privateInput = prompt.includes('classified private text');
-      if (task === summaryTask && holdNext) {
+      if (holdNext) {
         holdNext = false;
         await held;
       }
-      if (task === summaryTask && prompt.includes('unrelated marker'))
-        return { summary: 'Independent synopsis' };
-      if (task === summaryTask)
-        return {
-          summary: privateInput ? 'Classified synopsis' : 'Public synopsis',
-        };
+      if (prompt.includes('unrelated marker'))
+        return { ...shortOutput, summary: 'Independent synopsis' };
       return {
         ...shortOutput,
+        summary: privateInput ? 'Classified synopsis' : 'Public synopsis',
         outcome: privateInput ? 'Classified goal' : null,
       };
     }),
@@ -4132,7 +4127,7 @@ test('access loss clears all consumed results and search and fences an in-flight
     const promptCount = prompts.length;
     revise('4.000001', 'classified private text that must never be sent');
     await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
-    expect(prompts.slice(promptCount)).toHaveLength(2);
+    expect(prompts.slice(promptCount)).toHaveLength(1);
     expect(
       prompts
         .slice(promptCount)
@@ -4146,7 +4141,7 @@ test('access loss clears all consumed results and search and fences an in-flight
     expect(search('Public')).toHaveLength(1);
     revise('5.000001', 'classified private text again');
     await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
-    expect(prompts.slice(promptCount)).toHaveLength(2);
+    expect(prompts.slice(promptCount)).toHaveLength(1);
 
     f.write({
       ...visible,
@@ -4159,7 +4154,7 @@ test('access loss clears all consumed results and search and fences an in-flight
     });
     expect(search('Public')).toEqual([]);
     await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
-    expect(prompts.slice(promptCount)).toHaveLength(2);
+    expect(prompts.slice(promptCount)).toHaveLength(1);
   } finally {
     release();
     const stopped = f.jobs.stop();
@@ -4180,11 +4175,13 @@ test('a continuing split keeps permitted stale results, does not copy them, and 
     undefined,
     undefined,
     undefined,
-    model((task, prompt) => {
+    model((_task, prompt) => {
       const joined = prompt.includes('secondary marker');
-      return task === summaryTask
-        ? { summary: joined ? 'Joint synopsis' : 'Single synopsis' }
-        : { ...shortOutput, outcome: joined ? 'Enjoined goal' : null };
+      return {
+        ...shortOutput,
+        summary: joined ? 'Joint synopsis' : 'Single synopsis',
+        outcome: joined ? 'Enjoined goal' : null,
+      };
     }),
   );
   f.jobs.start();
@@ -4275,9 +4272,7 @@ test('an edit outside coverage marks the old summary stale but leaves its exact 
     undefined,
     undefined,
     undefined,
-    model((task) =>
-      task === summaryTask ? { summary: 'Long summary' } : shortOutput,
-    ),
+    model(() => ({ ...shortOutput, summary: 'Long summary' })),
   );
   f.jobs.start();
   try {
@@ -4332,9 +4327,7 @@ test('generated provenance keeps proof-only witnesses internal but still withdra
     undefined,
     undefined,
     undefined,
-    model((task) =>
-      task === summaryTask ? { summary: 'Joined discussion' } : shortOutput,
-    ),
+    model(() => ({ ...shortOutput, summary: 'Joined discussion' })),
   );
   f.jobs.start();
   try {
@@ -4431,9 +4424,10 @@ test.each(['hold', 'expiry'] as const)(
   async (offline) => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(10_000);
-    const calls = vi.fn((task: string) =>
-      task === summaryTask ? { summary: 'Gate synopsis' } : shortOutput,
-    );
+    const calls = vi.fn<(task: string) => typeof shortOutput>(() => ({
+      ...shortOutput,
+      summary: 'Gate synopsis',
+    }));
     const f = fixture(
       ':memory:',
       true,
@@ -4462,7 +4456,7 @@ test.each(['hold', 'expiry'] as const)(
         f.db.read((db) =>
           db.all<{ id: number; state: string; blocked_reason: string }>(sql`
         SELECT id, state, blocked_reason FROM jobs WHERE type IN
-        ('conversations.conversation-properties', 'conversations.conversation-summary') ORDER BY id`),
+        ('conversations.conversation-properties') ORDER BY id`),
         );
       const gate = (held = false) =>
         f.db.transaction((tx) => {
@@ -4519,7 +4513,7 @@ test.each(['hold', 'expiry'] as const)(
       expect(read()).toEqual(saved);
       expect(jobs()).toEqual(originalJobs);
       expect(f.db.changeLog.head()).toBe(originalLog);
-      expect(calls).toHaveBeenCalledTimes(2);
+      expect(calls).toHaveBeenCalledTimes(1);
 
       await goOffline();
       f.write({
@@ -4534,14 +4528,14 @@ test.each(['hold', 'expiry'] as const)(
         },
       });
       await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
-      const parked = jobs().slice(-2);
-      expect(parked).toHaveLength(2);
+      const parked = jobs().slice(-1);
+      expect(parked).toHaveLength(1);
       if (offline === 'expiry') {
         expect(parked.every(({ state }) => state === 'done')).toBe(true);
-        expect(calls).toHaveBeenCalledTimes(4);
+        expect(calls).toHaveBeenCalledTimes(2);
         gate();
         await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
-        expect(calls).toHaveBeenCalledTimes(4);
+        expect(calls).toHaveBeenCalledTimes(2);
         return;
       }
       expect(
@@ -4551,15 +4545,15 @@ test.each(['hold', 'expiry'] as const)(
             blocked_reason === 'conversation-source-held:test-source',
         ),
       ).toBe(true);
-      expect(calls).toHaveBeenCalledTimes(2);
+      expect(calls).toHaveBeenCalledTimes(1);
       gate();
       await vi.advanceTimersByTimeAsync(10);
       expect(
         jobs()
-          .slice(-2)
+          .slice(-1)
           .map(({ id, state }) => ({ id, state })),
       ).toEqual(parked.map(({ id }) => ({ id, state: 'done' })));
-      expect(calls).toHaveBeenCalledTimes(4);
+      expect(calls).toHaveBeenCalledTimes(2);
       expect(read()).toMatchObject({
         row: { properties: { summary: { state: 'set', stale: false } } },
       });
@@ -4575,9 +4569,7 @@ test.each(['hold', 'expiry'] as const)(
 test('history pages can publish a Browse prefix but defer generation to the quiet refresh', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(10_000);
-  const calls = vi.fn((task: string) =>
-    task === summaryTask ? { summary: 'Imported synopsis' } : shortOutput,
-  );
+  const calls = vi.fn(() => ({ ...shortOutput, summary: 'Imported synopsis' }));
   const f = fixture(
     ':memory:',
     true,
@@ -4614,7 +4606,7 @@ test('history pages can publish a Browse prefix but defer generation to the quie
       f.db.read(
         (db) =>
           db.all<{ n: number }>(
-            sql`SELECT count(*) AS n FROM jobs WHERE type IN ('conversations.conversation-properties','conversations.conversation-summary')`,
+            sql`SELECT count(*) AS n FROM jobs WHERE type IN ('conversations.conversation-properties')`,
           )[0]!.n,
       );
     const projectedRows = () =>
@@ -4651,9 +4643,9 @@ test('history pages can publish a Browse prefix but defer generation to the quie
     expect(readJobs()).toBe(0);
     await vi.advanceTimersByTimeAsync(2);
     expect(projectedRows()).toHaveLength(1);
-    expect(readJobs()).toBe(2);
+    expect(readJobs()).toBe(1);
     await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
-    expect(calls).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveBeenCalledTimes(1);
 
     const address = projectedRows()[0]!.address;
     const scope = () =>
@@ -4672,7 +4664,7 @@ test('history pages can publish a Browse prefix but defer generation to the quie
         markup: { ...first.markup!, text: 'Edited historical input' },
       });
     });
-    expect(readJobs()).toBe(2);
+    expect(readJobs()).toBe(1);
     const marker = () =>
       f.db.read(
         (db) =>
@@ -4684,9 +4676,9 @@ test('history pages can publish a Browse prefix but defer generation to the quie
     await vi.advanceTimersByTimeAsync(251);
     expect(marker()).toBeGreaterThan(before);
     expect(scope()).toMatchObject({ kind: 'row', scope: { address } });
-    expect(readJobs()).toBe(4);
+    expect(readJobs()).toBe(2);
     await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
-    expect(calls).toHaveBeenCalledTimes(4);
+    expect(calls).toHaveBeenCalledTimes(2);
     expect(generatedSlots(f, address).summary).toMatchObject({
       state: 'set',
       stale: false,
@@ -5211,12 +5203,11 @@ test('skips generation when no normalized excerpt is usable', async () => {
     await modelTurn();
     const address = f.address(id);
     expect(calls).not.toHaveBeenCalled();
-    for (const task of [shortTask, summaryTask])
-      expect(onSkip).toHaveBeenCalledWith(task, {
-        missingNormalized: 1,
-        unusable: 1,
-        omitted: 0,
-      });
+    expect(onSkip).toHaveBeenCalledWith(shortTask, {
+      missingNormalized: 1,
+      unusable: 1,
+      omitted: 0,
+    });
     expect(generatedSlots(f, address).title).toEqual({
       state: 'pending',
       stale: false,
@@ -5239,17 +5230,16 @@ test('indexes validated generated Markdown as plain text without destinations', 
   let summary = citation;
   const prompts: string[] = [];
   const f = modelFixture({
-    ...model((task, prompt) => {
+    ...model((_task, prompt) => {
       prompts.push(prompt);
-      return task === summaryTask
-        ? { summary }
-        : {
-            ...shortOutput,
-            title: citation,
-            state: 'See [tracking label](https://example.test/find-me-not)',
-            outcome: '### Aim\n\n**Launch**',
-            progress: '- Initial **testing**',
-          };
+      return {
+        ...shortOutput,
+        summary,
+        title: citation,
+        state: 'See [tracking label](https://example.test/find-me-not)',
+        outcome: '### Aim\n\n**Launch**',
+        progress: '- Initial **testing**',
+      };
     }, true),
     referencePermission: (tx, _sourceId, _viewer, target) =>
       target.kind === 'account' && target.id === id
@@ -5293,7 +5283,7 @@ test('indexes validated generated Markdown as plain text without destinations', 
     );
     const address = f.address(messageId);
     await modelTurn();
-    expect(prompts).toHaveLength(2);
+    expect(prompts).toHaveLength(1);
     for (const prompt of prompts) {
       expect(prompt).toContain('Normalized-only evidence');
       expect(prompt).not.toContain('Literal **legacy**');
@@ -5390,17 +5380,17 @@ test.each([
     });
     let calls = 0;
     const f = modelFixture({
-      ...model(async (task) => {
-        if (task !== summaryTask) return shortOutput;
-        if (++calls === 1) return { summary: 'Accepted **wording**' };
+      ...model(async () => {
+        if (++calls === 1)
+          return { ...shortOutput, summary: 'Accepted **wording**' };
         if (calls === 2) {
           await old;
-          return { summary: 'Obsolete **wording**' };
+          return { ...shortOutput, summary: 'Obsolete **wording**' };
         }
         await fresh;
-        return { summary: 'Successor **wording**' };
+        return { ...shortOutput, summary: 'Successor **wording**' };
       }),
-      modelConfigured: (_tx, task) => task === summaryTask,
+      modelConfigured: () => true,
     });
     try {
       const initial = message('C1', '1.000001');
@@ -5610,8 +5600,8 @@ test('grouping keeps reference-only replies structurally but versions only norma
 });
 
 test('a production body-only write refreshes generated excerpts and asks without a live reply', async () => {
-  const calls = vi.fn<(task: string, prompt: string) => unknown>((task) =>
-    task === summaryTask ? { summary: 'Rollout synopsis' } : shortOutput,
+  const calls = vi.fn<(task: string, prompt: string) => unknown>(
+    () => shortOutput,
   );
   const f = modelFixture(model(calls));
   const row = message('C1', '1.000001');
@@ -5627,7 +5617,7 @@ test('a production body-only write refreshes generated excerpts and asks without
     const id = write(1, '**First**');
     const address = f.address(id);
     await modelTurn();
-    expect(calls).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveBeenCalledTimes(1);
     calls.mockClear();
     const observed = vi.fn();
     f.conversations.observeProjection({
@@ -5643,7 +5633,7 @@ test('a production body-only write refreshes generated excerpts and asks without
     expect(write(2, '**Second**')).toBe(id);
     expect(observed).toHaveBeenCalledExactlyOnceWith(true, []);
     await modelTurn();
-    expect(calls).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveBeenCalledTimes(1);
     for (const [, prompt] of calls.mock.calls)
       expect(prompt).toContain('**Second**');
     calls.mockClear();

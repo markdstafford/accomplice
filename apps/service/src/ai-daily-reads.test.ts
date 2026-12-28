@@ -63,7 +63,7 @@ function waiting({ row, job }: Wait, used = 1) {
       VALUES (${materialRef}, ${sourceId}, 1, 1, 0)`);
     tx.db.run(sql`UPDATE ai_language_settings SET daily_check_limit = 1`);
     for (const [index, value] of [
-      { recipe: 'summary', checkKind: 'summary', address },
+      { recipe: 'properties', checkKind: 'details', address },
       {
         recipe: 'grouping-pair',
         checkKind: 'grouping',
@@ -85,7 +85,7 @@ function waiting({ row, job }: Wait, used = 1) {
           input: 'input',
           basis: name,
           revision: 'revision',
-          task: 'conversation-summary',
+          task: 'conversation-properties',
           viewer,
           source: sourceId,
           destination,
@@ -278,7 +278,7 @@ test("both reads of the providers carry today's count", async () => {
     resetAtMs: reset,
     localDate: '2026-07-01',
     timeZone: 'UTC',
-    checksPerConversation: 7,
+    checksPerConversation: 6,
   };
   expect((await read(false)).dailyLimit).toEqual(dailyLimit);
   expect(await read(true)).toMatchObject({
@@ -319,7 +319,7 @@ test('the average counts finished conversations of the last seven days', () => {
   db.migrate();
   chooseModel(db);
   const average = (at = noon) => db.read((r) => checksPerConversation(r, at));
-  expect(average()).toBe(7);
+  expect(average()).toBe(6);
   conversations({ db }, 0, 49, 200);
   // The same conversation again, one without a job, and what never left.
   conversations({ db }, 0, 1);
@@ -327,11 +327,11 @@ test('the average counts finished conversations of the last seven days', () => {
   record({ db }, 9, { handoff: 'not-sent', at: noon - hour });
   record({ db }, 9, { task: 'embedding', at: noon - hour });
   record({ db }, 9, { ledger: false, at: noon - hour });
-  expect(average()).toBe(7);
+  expect(average()).toBe(6);
   conversations({ db }, 49, 1);
   expect(average()).toBe((49 + 200 + 1 + 5 + 1) / 50);
   // Seven days later all of it is too old.
-  expect(average(noon + 7 * 24 * hour)).toBe(7);
+  expect(average(noon + 7 * 24 * hour)).toBe(6);
 });
 
 test('the average is worked out once an hour, away from the reads', async () => {
@@ -348,19 +348,19 @@ test('the average is worked out once an hour, away from the reads', async () => 
   s.http.start();
   await s.turn(0);
   conversations(s, 0, 50, 100);
-  expect(await read()).toBe(7);
+  expect(await read()).toBe(6);
   await s.turn(hour - 1);
   await read();
   await s.turn(0);
-  expect(await read()).toBe(7);
+  expect(await read()).toBe(6);
   await s.turn(1);
   // The read that starts the work does not wait for it.
-  expect(await read()).toBe(7);
+  expect(await read()).toBe(6);
   await s.turn(0);
   expect(await read()).toBe(3);
   // A clock that is set back a week does not keep an average of the future.
   vi.setSystemTime(noon - 8 * 24 * hour);
   await read();
   await s.turn(0);
-  expect(await read()).toBe(7);
+  expect(await read()).toBe(6);
 });

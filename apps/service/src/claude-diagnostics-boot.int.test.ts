@@ -147,7 +147,7 @@ test('emitted boot logs an injected checked-runtime rejection to its own private
         read<{ due: number }>(`
           SELECT max(run_after, not_before) AS due
           FROM jobs
-          WHERE type = 'conversations.conversation-summary' AND state = 'pending'
+          WHERE type = 'conversations.conversation-properties' AND state = 'pending'
         `),
       {
         description: 'boot fixture summary queued',

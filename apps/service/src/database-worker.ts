@@ -276,7 +276,6 @@ async function start({
     let policyJudgments: AttentionJudgments | undefined;
     const generatedRecipes = {
       'conversation-properties': 'properties',
-      'conversation-summary': 'summary',
     } as const satisfies Record<string, Recipe>;
     const rulesRecipe = attentionRulesRecipe.step;
     const readConfigured = (reader: ReadDatabase) =>
@@ -491,8 +490,9 @@ async function start({
       author: (snapshot, author, viewer) =>
         participants.visibleIdentityAuthor(snapshot, author, viewer),
       generatedOutcome: true,
-      propertiesOutstanding: (tx, address) =>
-        formation.hasGeneratedPropertiesObligation(tx, address),
+      propertiesOutstanding: (reader, address) =>
+        checkConfigured(reader, 'properties') &&
+        formation.hasGeneratedPropertiesObligation(reader, address),
       selectRoute: (reader) => recipeRoute(reader, 'outcome-evidence'),
       modelConfigured: (tx) => canSchedule(tx, 'outcome-evidence'),
       prepareProjection: (tx, viewer) =>

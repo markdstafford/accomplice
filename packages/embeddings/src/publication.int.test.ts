@@ -312,7 +312,7 @@ test('settles empty coverage before a model file or vector storage is available'
 const building = 'space:normalized-v2:local';
 
 /** Topic inputs, a compute the test releases, and every announcement made. */
-function announcements(named: boolean) {
+function announcements(named: boolean, refuse = false) {
   vi.useFakeTimers();
   const db = new ApplicationDatabase(':memory:');
   db.migrate();
@@ -337,8 +337,8 @@ function announcements(named: boolean) {
   });
   const serving = (reader: Parameters<typeof activeSpaces>[0]) =>
     activeSpaces(reader).find(({ status }) => status === 'serving')?.id;
-  // The input announced, or null for the whole space, and the space serving
-  // inside that transaction.
+  // The input announced, or null for the whole space, and the space that serves
+  // by then.
   const announced: [string | null, string | undefined][] = [];
   const waiting = new Map<string, () => void>();
   const embeddings = new Embeddings(db, jobs, {
@@ -346,6 +346,7 @@ function announcements(named: boolean) {
     checkSupport: () => true,
     published: (tx, ref) => {
       announced.push([ref?.id ?? null, serving(tx.db)]);
+      if (refuse) throw new Error('Refused announcement');
     },
     compute: (_ctx, _revision, _text, _guards, { id }) =>
       new Promise((resolve) =>
@@ -449,6 +450,22 @@ test.each([
       [null, building],
       ['a', building],
     ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a space does not serve when its announcement fails', async () => {
+  const f = announcements(true, true);
+  try {
+    f.enable();
+    f.change('a');
+    f.embeddings.start();
+    f.jobs.start();
+    await f.settle();
+    await f.land('a');
+    expect(f.announced).toEqual([[null, building]]);
+    expect(f.serving()).toBeUndefined();
   } finally {
     await f.close();
   }

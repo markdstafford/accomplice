@@ -21371,6 +21371,9 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "waitingForGrouping": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -23446,7 +23449,6 @@
                     "grouping",
                     "topics",
                     "details",
-                    "summary",
                     "outcome"
                   ]
                 },
@@ -23457,7 +23459,6 @@
                     "split",
                     "cut-recheck",
                     "properties",
-                    "summary",
                     "evidence",
                     "assignment",
                     "generation",
@@ -23829,7 +23830,6 @@
                     "grouping",
                     "topics",
                     "details",
-                    "summary",
                     "outcome"
                   ]
                 },
@@ -23840,7 +23840,6 @@
                     "split",
                     "cut-recheck",
                     "properties",
-                    "summary",
                     "evidence",
                     "assignment",
                     "generation",
@@ -24248,7 +24247,7 @@
             "maximum": 999999999
           },
           "checks": {
-            "maxItems": 10,
+            "maxItems": 9,
             "type": "array",
             "items": {
               "type": "object",
@@ -24262,7 +24261,6 @@
                     "grouping",
                     "topics",
                     "details",
-                    "summary",
                     "outcome"
                   ]
                 },
@@ -24273,7 +24271,6 @@
                     "split",
                     "cut-recheck",
                     "properties",
-                    "summary",
                     "evidence",
                     "assignment",
                     "generation",
@@ -26938,7 +26935,6 @@
                     "search",
                     "topics",
                     "details",
-                    "summary",
                     "outcome"
                   ]
                 },
@@ -27274,7 +27270,6 @@
                         "grouping",
                         "topics",
                         "details",
-                        "summary",
                         "outcome"
                       ]
                     },
@@ -27285,7 +27280,6 @@
                         "split",
                         "cut-recheck",
                         "properties",
-                        "summary",
                         "evidence",
                         "assignment",
                         "generation",
@@ -35431,7 +35425,10 @@
                                       },
                                       "task": {
                                         "type": "string",
-                                        "const": "conversation-summary"
+                                        "enum": [
+                                          "conversation-properties",
+                                          "conversation-summary"
+                                        ]
                                       },
                                       "provider": {
                                         "type": "string",
@@ -37763,10 +37760,14 @@
                                         "minimum": 0,
                                         "maximum": 9007199254740991
                                       },
-                                      "reason": {
+                                      "verdict": {
                                         "type": "string",
-                                        "minLength": 1,
-                                        "maxLength": 500
+                                        "enum": [
+                                          "achieved",
+                                          "abandoned",
+                                          "unachieved_again",
+                                          "unsettled"
+                                        ]
                                       },
                                       "witnesses": {
                                         "maxItems": 8,
@@ -37797,7 +37798,7 @@
                                     },
                                     "required": [
                                       "evidenceVersion",
-                                      "reason",
+                                      "verdict",
                                       "witnesses"
                                     ],
                                     "additionalProperties": false
@@ -39493,7 +39494,10 @@
                                       },
                                       "task": {
                                         "type": "string",
-                                        "const": "conversation-summary"
+                                        "enum": [
+                                          "conversation-properties",
+                                          "conversation-summary"
+                                        ]
                                       },
                                       "provider": {
                                         "type": "string",
@@ -40721,10 +40725,14 @@
                                         "minimum": 0,
                                         "maximum": 9007199254740991
                                       },
-                                      "reason": {
+                                      "verdict": {
                                         "type": "string",
-                                        "minLength": 1,
-                                        "maxLength": 500
+                                        "enum": [
+                                          "achieved",
+                                          "abandoned",
+                                          "unachieved_again",
+                                          "unsettled"
+                                        ]
                                       },
                                       "witnesses": {
                                         "maxItems": 8,
@@ -40755,7 +40763,7 @@
                                     },
                                     "required": [
                                       "evidenceVersion",
-                                      "reason",
+                                      "verdict",
                                       "witnesses"
                                     ],
                                     "additionalProperties": false
@@ -43862,7 +43870,10 @@
                                       },
                                       "task": {
                                         "type": "string",
-                                        "const": "conversation-summary"
+                                        "enum": [
+                                          "conversation-properties",
+                                          "conversation-summary"
+                                        ]
                                       },
                                       "provider": {
                                         "type": "string",
@@ -46501,10 +46512,14 @@
                                         "minimum": 0,
                                         "maximum": 9007199254740991
                                       },
-                                      "reason": {
+                                      "verdict": {
                                         "type": "string",
-                                        "minLength": 1,
-                                        "maxLength": 500
+                                        "enum": [
+                                          "achieved",
+                                          "abandoned",
+                                          "unachieved_again",
+                                          "unsettled"
+                                        ]
                                       },
                                       "witnesses": {
                                         "maxItems": 8,
@@ -46535,7 +46550,7 @@
                                     },
                                     "required": [
                                       "evidenceVersion",
-                                      "reason",
+                                      "verdict",
                                       "witnesses"
                                     ],
                                     "additionalProperties": false
@@ -48538,7 +48553,10 @@
                                       },
                                       "task": {
                                         "type": "string",
-                                        "const": "conversation-summary"
+                                        "enum": [
+                                          "conversation-properties",
+                                          "conversation-summary"
+                                        ]
                                       },
                                       "provider": {
                                         "type": "string",
@@ -49766,10 +49784,14 @@
                                         "minimum": 0,
                                         "maximum": 9007199254740991
                                       },
-                                      "reason": {
+                                      "verdict": {
                                         "type": "string",
-                                        "minLength": 1,
-                                        "maxLength": 500
+                                        "enum": [
+                                          "achieved",
+                                          "abandoned",
+                                          "unachieved_again",
+                                          "unsettled"
+                                        ]
                                       },
                                       "witnesses": {
                                         "maxItems": 8,
@@ -49800,7 +49822,7 @@
                                     },
                                     "required": [
                                       "evidenceVersion",
-                                      "reason",
+                                      "verdict",
                                       "witnesses"
                                     ],
                                     "additionalProperties": false

@@ -103,6 +103,11 @@ test.each([
                 finish_reason: 'stop',
                 message: {
                   content: JSON.stringify({
+                    title: 'Rollout',
+                    state: 'Discussing rollout',
+                    mover: [],
+                    outcome: null,
+                    progress: null,
                     summary:
                       attempts.length === 1
                         ? invalid.replace('TARGET', f.destination)
@@ -118,7 +123,7 @@ test.each([
       return async (job, task, prompt, schema, guards, payload) => {
         const result = await ai.generateStructured(
           job,
-          task === 'conversation-summary' ? 'summary' : 'properties',
+          'properties',
           prompt,
           schema,
           guards,
@@ -154,7 +159,7 @@ test.each([
             expect.objectContaining({
               role: 'system',
               content: expect.stringContaining(
-                '"required":["summary"],"additionalProperties":false',
+                '"required":["title","summary","state","mover","outcome","progress"],"additionalProperties":false',
               ),
             }),
           ]),
@@ -168,7 +173,7 @@ test.each([
           db
             .all<{ outcome: string }>(
               sql`
-      SELECT outcome FROM ai_usage WHERE task = 'conversation-summary' ORDER BY rowid
+      SELECT outcome FROM ai_usage WHERE task = 'conversation-properties' ORDER BY rowid
     `,
             )
             .map(({ outcome }) => outcome),

@@ -38,7 +38,7 @@ async function three(options?: Parameters<typeof aiService>[0]) {
   return { s, a, b, key, main };
 }
 const steps = {
-  a: 'summary',
+  a: 'properties',
   b: 'outcome-evidence',
   key: 'topic-assignment',
 } as const;
@@ -115,7 +115,7 @@ const orphan = (s: AiService, connectionId: string) =>
       generation: connection.generation,
       basis: 'orphan',
       input: 'orphan-' + connectionId,
-      recipe: 'summary',
+      recipe: 'properties',
     });
   });
 
@@ -178,7 +178,7 @@ test('an answer to a call that left before Off is still used', async () => {
   const { s, a, main } = await three();
   const answer = Promise.withResolvers<ClaudeCompletion>();
   s.answers.claude = () => answer.promise;
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   await s.configure({ enabled: false });
   answer.resolve({ kind: 'complete', text: '{"ok":true}' });
@@ -198,7 +198,7 @@ test.each([
     const { s, a } = all;
     const answer = Promise.withResolvers<ClaudeCompletion>();
     s.answers.claude = () => answer.promise;
-    s.ask('summary', 'one');
+    s.ask('properties', 'one');
     await s.turn();
     if (choose) await s.configure({ main: await choose(all) });
     else {
@@ -379,9 +379,11 @@ test('one missing model stops only the checks that use it', async () => {
   const { s, a, b } = await three();
   await s.configure({ checks: { properties: await s.profile(a, sonnet!) } });
   s.matches(a, 'a', [haiku!]);
-  s.ask('properties', 'missing');
+  const missing = s.ask('properties', 'missing');
   await s.turn();
-  s.ask('summary', 'kept');
+  expect(s.state(missing)).toBe('blocked');
+  // This step still follows the main model on the same connection.
+  s.ask('ask-generation', 'kept');
   s.ask('outcome-evidence', 'other');
   await s.turn();
   expect(s.sent.map(({ to, check }) => [to, check]).sort()).toEqual(

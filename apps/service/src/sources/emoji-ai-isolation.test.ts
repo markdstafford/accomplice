@@ -21,10 +21,9 @@ const gif = Buffer.from(
 );
 const replacement = Buffer.from(gif);
 replacement[13] = 128; // A different color in the same valid raster.
-const tasks = ['conversation-properties', 'conversation-summary'] as const;
+const tasks = ['conversation-properties'] as const;
 const recipeFor = {
   'conversation-properties': 'properties',
-  'conversation-summary': 'summary',
 } as const;
 const title = 'Ready to ship';
 const summary = 'A release is ready.';
@@ -38,15 +37,17 @@ test('emoji publication and replacement leave provider input, estimate and settl
     const bytes = String(init?.body);
     const body = JSON.parse(bytes);
     const prompt = body.messages[0].content as string;
-    const task = prompt.startsWith('Conversation task conversation-summary')
-      ? 'conversation-summary'
-      : 'conversation-properties';
+    const task = 'conversation-properties';
     expect(prompt).toContain('Conversation task ' + task);
     wire.push({ task, bytes });
-    const answer =
-      task === 'conversation-summary'
-        ? { summary }
-        : { title, state: 'Ready', outcome: null, progress: null, mover: [] };
+    const answer = {
+      title,
+      summary,
+      state: 'Ready',
+      outcome: null,
+      progress: null,
+      mover: [],
+    };
     return Response.json({
       stop_reason: 'end_turn',
       content: [{ type: 'text', text: JSON.stringify(answer) }],
@@ -232,9 +233,8 @@ test('emoji publication and replacement leave provider input, estimate and settl
         ),
       );
     expect(pictures()).toEqual([]);
-    const sortedWire = () =>
-      wire.slice(-2).sort((a, b) => a.task.localeCompare(b.task));
-    expect(fetch).toHaveBeenCalledTimes(2);
+    const sortedWire = () => wire.slice(-1);
+    expect(fetch).toHaveBeenCalledTimes(1);
     const baseline = state();
     const before = sortedWire();
     expect(before.map(({ task }) => task)).toEqual([...tasks]);
@@ -272,7 +272,7 @@ test('emoji publication and replacement leave provider input, estimate and settl
         outcome: 'success',
       });
     }
-    expect(baseline.usage).toHaveLength(2);
+    expect(baseline.usage).toHaveLength(1);
 
     for (const [i, entry] of [
       { address: asset, version: 1, original: gif },
@@ -286,14 +286,14 @@ test('emoji publication and replacement leave provider input, estimate and settl
       // Publication alone, before any deliberate probe, produces no new
       // non-artwork queue row/attempt, freshness change, readiness check or call.
       expect(state()).toEqual(settled);
-      expect(fetch).toHaveBeenCalledTimes((i + 1) * 2);
+      expect(fetch).toHaveBeenCalledTimes(i + 1);
 
       // Deliberately request assembly again, treating the saved answers as
       // another model's so the unchanged-input fingerprint does not apply. A
       // new revision gives the same input a fresh send budget.
       reassemble = true;
       const { id, ...value } = f.db.read(
-        (db) => resolveCheck(db, 'summary').selected!.revision,
+        (db) => resolveCheck(db, 'properties').selected!.revision,
       );
       setup.edit({
         kind: 'profile',
@@ -321,11 +321,11 @@ test('emoji publication and replacement leave provider input, estimate and settl
         }
       });
       await vi.advanceTimersByTimeAsync(6_000);
-      expect(fetch).toHaveBeenCalledTimes((i + 2) * 2);
+      expect(fetch).toHaveBeenCalledTimes(i + 2);
       expect(sortedWire()).toEqual(before);
       reassemble = false;
       const probed = state();
-      expect(probed.usage.slice(-2)).toEqual(baseline.usage);
+      expect(probed.usage.slice(-1)).toEqual(baseline.usage);
       expect(probed.title).toMatchObject({
         state: 'set',
         stale: false,

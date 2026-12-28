@@ -68,7 +68,7 @@ test('two accounts sign in and send at once from folders of their own', async ()
     await release.promise;
     return complete;
   };
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   s.ask('outcome-evidence', 'two');
   await s.turn();
   expect(s.sent.map(({ to }) => to).sort()).toEqual([a, b]);
@@ -89,7 +89,7 @@ test('signing in again to the same account keeps every choice', async () => {
   const { s, id, before } = await account();
   const saved = configuration(s);
   const attempt = await s.open(id);
-  s.ask('summary', 'meanwhile');
+  s.ask('properties', 'meanwhile');
   await s.turn();
   expect(s.published).toEqual(['meanwhile']);
   await s.browse(attempt, 'first');
@@ -97,7 +97,7 @@ test('signing in again to the same account keeps every choice', async () => {
   expect(s.login(id)).toBe(attempt);
   expect(configuration(s)).toEqual(saved);
   expect(s.signOut.asked).toEqual([before]);
-  s.ask('summary', 'after');
+  s.ask('properties', 'after');
   await s.turn();
   expect(s.published).toEqual(['meanwhile', 'after']);
 });
@@ -110,7 +110,7 @@ test('another account waits until the owner confirms it', async () => {
     account: 'first account',
     signIn: { attempt, state: 'confirm', account: 'other account' },
   });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   expect(s.published).toEqual(['one']);
   expect(s.login(id)).toBe(before);
@@ -128,7 +128,7 @@ test('another account waits until the owner confirms it', async () => {
     signIn: null,
   });
   expect([...s.folders]).toEqual([attempt]);
-  s.ask('summary', 'two');
+  s.ask('properties', 'two');
   await s.turn();
   expect(s.published).toEqual(['one', 'two']);
   expect(await s.decide(id, 'confirm-account', attempt)).toMatchObject({
@@ -144,7 +144,7 @@ test.each(['first', 'other'])(
     const attempt = await s.open(id);
     if (name === 'other') await s.browse(attempt, name);
     barrier.close();
-    s.ask('summary', 'held');
+    s.ask('properties', 'held');
     await s.turn();
     await barrier.arrived();
     if (name === 'other') await s.decide(id, 'confirm-account');
@@ -165,7 +165,7 @@ test('an answer to a call from the old account settles its usage and nothing els
     await answer.promise;
     return { ...complete, tokens: { input: 7 } };
   };
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   expect(s.sent).toHaveLength(1);
   await s.decide(id, 'confirm-account');
@@ -240,7 +240,7 @@ test.each([
     else expect(signIn).toBeNull();
     expect([...s.folders]).toEqual([before]);
     expect(s.login(id)).toBe(before);
-    s.ask('summary', 'one');
+    s.ask('properties', 'one');
     await s.turn();
     expect(s.published).toEqual(['one']);
     await expect(s.open(id)).resolves.toBeTruthy();
@@ -291,7 +291,7 @@ test.each(['waiting', 'confirm'] as const)(
     expect(await s.decide(id, 'confirm-account')).toMatchObject({
       status: 409,
     });
-    s.ask('summary', 'one');
+    s.ask('properties', 'one');
     await s.turn();
     expect(s.published).toEqual(['one']);
   },
@@ -329,7 +329,7 @@ test('a result that cannot be saved does not open the browser again', async () =
 test('signing in again does not end a review', async () => {
   const { s, id } = await account();
   s.answers.claude = () => ({ kind: 'identity-or-billing', handedOff: true });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   const { review } = s.connection(id);
   expect(review).toEqual({ call: expect.any(String), ready: false });
@@ -339,7 +339,7 @@ test('signing in again does not end a review', async () => {
     review: { call: review!.call, ready: true },
   });
   s.answers.claude = () => complete;
-  s.ask('summary', 'two');
+  s.ask('properties', 'two');
   await s.turn(3_600_000);
   expect(s.published).toEqual([]);
   await s.change({

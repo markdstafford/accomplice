@@ -126,6 +126,7 @@ export class AiRuntime {
       database,
       wake: (tx) => {
         jobs.unblock(tx, dailyLimitWait);
+        jobs.wakeModelWork(tx);
         this.retries.wakeAll(tx);
       },
       timer,
@@ -349,6 +350,7 @@ export class AiRuntime {
     before: ReturnType<AiRuntime['choices']>,
   ) {
     const after = this.choices(tx.db);
+    this.jobs.wakeModelWork(tx);
     const retired: { recipe: Recipe; revision: string }[] = [];
     for (const recipe of recipes) {
       const prior = before.get(recipe)!;

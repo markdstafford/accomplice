@@ -49,7 +49,14 @@ const success = {
   subtype: 'success',
   is_error: false,
   stop_reason: 'end_turn',
-  result: '{"summary":"Synthetic Claude summary."}',
+  result: JSON.stringify({
+    title: 'Synthetic Claude conversation',
+    summary: 'Synthetic Claude summary.',
+    state: 'Open',
+    mover: [],
+    outcome: null,
+    progress: null,
+  }),
   usage: {
     input_tokens: 8,
     output_tokens: 12,

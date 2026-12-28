@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { connectionById, connectionModels, type Recipe } from '@accomplice/ai';
+import { modelInputWait } from '@accomplice/jobs';
 import { sql } from 'drizzle-orm';
 import { openSend } from './ai-send-ledger.js';
 import {
@@ -48,13 +49,13 @@ test('an account that is out of reach when the service starts keeps its choices'
       generation: connection.generation,
       basis: 'interrupted',
       input: 'interrupted',
-      recipe: 'summary',
+      recipe: 'properties',
     });
   });
   s.shows(id, gone);
   // The start of the service closes the lost send and looks at the account.
   s.db.transaction((tx) => s.dispatch.runtime.settleUnowned(tx));
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn(5000);
   expect(s.looks).toContain(id);
   expect(s.sent).toEqual([]);
@@ -72,7 +73,7 @@ test('an account that is out of reach when the service starts keeps its choices'
 test('a look that cannot be saved is repeated ever more slowly', async () => {
   const { s, id } = await account();
   s.shows(id, gone);
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   s.disk.full = true;
   s.looks.length = 0;
@@ -94,13 +95,13 @@ test('a look that cannot be saved is repeated ever more slowly', async () => {
 test('a used-up allowance is waited out, and one check tries the account first', async () => {
   const { s, id } = await account();
   s.answers.claude = () => ({ kind: 'quota' });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   expect(s.connection(id)).toMatchObject({
     reason: 'allowance-reached',
     review: null,
   });
-  for (const check of ['two', 'three']) s.ask('summary', check);
+  for (const check of ['two', 'three']) s.ask('properties', check);
   await s.turn();
   expect(checks(s)).toEqual(['one']);
 
@@ -126,12 +127,54 @@ test('a used-up allowance is waited out, and one check tries the account first',
   ]);
 });
 
+test('already released retries share one recovery trial and stop behind its refusal', async () => {
+  const { s, id } = await account();
+  s.answers.claude = () => ({ kind: 'quota' });
+  s.ask('properties', 'first');
+  await s.turn();
+  for (const key of ['second', 'third', 'fourth']) s.ask('properties', key);
+  await s.turn();
+  expect(s.sent).toHaveLength(1);
+  const releases = s.retries().filter(({ state }) => state === 'waiting');
+  expect(releases).toHaveLength(4);
+
+  // Model releases accumulated before the pause. Reaching the session's
+  // trial state must not let their carriers race through the permit together.
+  s.db.transaction((tx) => {
+    tx.db.run(sql`UPDATE ai_check_retry SET state = 'released', batch = 1
+      WHERE destination = ${id} AND state = 'waiting'`);
+    for (const { logicalKey } of releases)
+      s.jobs.unblock(tx, modelInputWait(logicalKey));
+    s.dispatch.runtime.observed(tx, {
+      id,
+      generation: connectionById(tx.db, id)!.generation,
+      value: { kind: 'matching', value: s.account('seat') },
+    });
+  });
+
+  const reply = Promise.withResolvers<{ kind: 'quota' }>();
+  s.answers.claude = () => reply.promise;
+  try {
+    await s.turn(5_000);
+    expect(s.sent).toHaveLength(2);
+    expect(
+      s.ledger().filter(({ status }) => status === 'possible'),
+    ).toHaveLength(1);
+  } finally {
+    reply.resolve({ kind: 'quota' });
+  }
+  await s.turn();
+  expect(s.sent).toHaveLength(2);
+  expectNothingOpen(s);
+  expect(s.connection(id)).toMatchObject({ reason: 'allowance-reached' });
+});
+
 const [hour, day] = [3_600_000, 24 * 3_600_000];
 test('a used-up allowance waits until Claude says that it ends', async () => {
   const { s, id } = await account();
   const resetsAtMs = Date.now() + 5 * hour;
   s.answers.claude = () => ({ kind: 'quota', resetsAtMs });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   expect(s.connection(id)).toMatchObject({
     reason: 'allowance-reached',
@@ -173,7 +216,7 @@ test.each([
     kind: 'quota',
     resetsAtMs: Date.now() + ahead,
   });
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   const { reason, nextCheckAtMs } = s.connection(id);
   expect(reason).toBe('allowance-reached');
@@ -188,8 +231,8 @@ test('a check that owes a second try keeps it through a used-up allowance', asyn
   const answer = Promise.withResolvers<typeof unreadable>();
   s.answers.claude = (_to, check) =>
     check === 'limit' ? limit.promise : answer.promise;
-  s.ask('summary', 'limit');
-  s.ask('summary', 'one');
+  s.ask('properties', 'limit');
+  s.ask('properties', 'one');
   await s.turn();
   limit.resolve({ kind: 'quota' });
   await s.turn(0);
@@ -209,7 +252,7 @@ test('a check that owes a second try keeps it through a used-up allowance', asyn
 test('a second try that meets a new outage does not keep its place', async () => {
   const { s, id } = await account();
   s.answers.claude = () => lost;
-  for (const check of ['one', 'two']) s.ask('summary', check);
+  for (const check of ['one', 'two']) s.ask('properties', check);
   await s.turn();
   expect(s.connection(id)).toMatchObject({ reason: 'not-responding' });
   const answers = new Map(
@@ -220,7 +263,7 @@ test('a second try that meets a new outage does not keep its place', async () =>
   );
   s.answers.claude = (_to, check) => answers.get(check)?.promise ?? complete;
   s.sent.length = 0;
-  s.ask('summary', 'fresh');
+  s.ask('properties', 'fresh');
   s.matches(id, 'seat');
   await s.act(id, 'recheck');
   await s.turn(60_000);
@@ -230,7 +273,7 @@ test('a second try that meets a new outage does not keep its place', async () =>
   answers.get('two')!.resolve(unreadable);
   await s.turn(0);
   s.answers.claude = () => complete;
-  for (const check of ['three', 'four', 'five']) s.ask('summary', check);
+  for (const check of ['three', 'four', 'five']) s.ask('properties', check);
   await s.turn(3_600_000);
   expect(s.published.sort()).toEqual(
     ['fresh', 'one', 'two', 'three', 'four', 'five'].sort(),
@@ -241,7 +284,7 @@ test('a second try that meets a new outage does not keep its place', async () =>
 test('a different account sends nothing until the first one is back', async () => {
   const { s, id } = await account();
   s.matches(id, 'somebody-else');
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn(60_000);
   expect(s.connection(id)).toMatchObject({ reason: 'account-changed' });
   await s.act(id, 'recheck');
@@ -262,7 +305,7 @@ test('an answer that could not be saved is asked for again without a restart', a
       WHEN OLD.outcome = 'started'
       BEGIN SELECT RAISE(ABORT, 'synthetic isolated write failure'); END`),
   );
-  const job = s.ask('summary', 'one');
+  const job = s.ask('properties', 'one');
   await s.turn(25);
   const gates = () => s.writer.read({ kind: 'storage-gates' }).body;
   expect(checks(s)).toEqual(['one']);
@@ -288,12 +331,12 @@ test('an answer that could not be saved is asked for again without a restart', a
 test('one check that gets no answer does not stop the account, and two do', async () => {
   const { s, id } = await account();
   s.answers.claude = () => lost;
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn(5000);
   // Its prompt retry is lost as well, and it is still one check.
   expect(checks(s)).toEqual(['one', 'one']);
   expect(s.connection(id)).toMatchObject({ reason: null });
-  s.ask('summary', 'two');
+  s.ask('properties', 'two');
   await s.turn();
   expect(s.connection(id)).toMatchObject({ reason: 'not-responding' });
 });
@@ -301,12 +344,12 @@ test('one check that gets no answer does not stop the account, and two do', asyn
 test('after an outage, a new check goes before the ones that met it', async () => {
   const { s, id } = await account();
   s.answers.claude = () => lost;
-  s.ask('summary', 'slow');
-  s.ask('summary', 'also-slow');
+  s.ask('properties', 'slow');
+  s.ask('properties', 'also-slow');
   await s.turn();
   expect(s.connection(id)).toMatchObject({ reason: 'not-responding' });
   s.shows(id, gone);
-  s.ask('summary', 'fresh');
+  s.ask('properties', 'fresh');
   await s.turn();
   s.sent.length = 0;
 
@@ -328,7 +371,7 @@ test('after an outage, a new check goes before the ones that met it', async () =
 test('a send from the wrong account waits for the owner, not for a look', async () => {
   const { s, id } = await account();
   s.answers.claude = () => wrong;
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   const { review, version } = s.connection(id);
   expect(s.connection(id)).toMatchObject({
@@ -367,7 +410,7 @@ async function inFlight(s: AiService, ...asked: string[]) {
     asked.map((check) => [check, Promise.withResolvers<typeof wrong>()]),
   );
   s.answers.claude = (_to, check) => waiting.get(check)?.promise ?? complete;
-  for (const check of asked) s.ask('summary', check);
+  for (const check of asked) s.ask('properties', check);
   await s.turn();
   expect(checks(s).sort()).toEqual([...asked].sort());
   return async (check: string) => {
@@ -412,7 +455,7 @@ test('a late review counts after another check found the account signed out', as
   const { s, id } = await account();
   const answer = await inFlight(s, 'one');
   s.folders.delete(s.login(id));
-  s.ask('summary', 'two');
+  s.ask('properties', 'two');
   await s.turn();
   expect(s.connection(id)).toMatchObject({ reason: 'sign-in-required' });
   await s.browse(await s.open(id), 'seat');
@@ -497,10 +540,10 @@ test('a question that comes back while its send is under review is asked once th
   await answer('one');
   // Another account takes the step. The question changes, then changes back.
   const other = await moveTo(s, 'other');
-  s.ask('summary', 'one', 1);
+  s.ask('properties', 'one', 1);
   await s.turn(5000);
   expect(s.published).toEqual(['one']);
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn(60_000);
   expect(s.sent.map(({ to }) => to)).toEqual([id, other]);
   await s.act(id, 'recheck');
@@ -523,7 +566,7 @@ test('a start asks again after a send that its next account never saw', async ()
   const path = join(folder, 'test.db');
   const { s, id } = await account(path);
   s.answers.claude = () => lost;
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn(0);
   const other = await moveTo(s, 'other');
   await s.turn(5000);
@@ -539,7 +582,7 @@ test('a start asks again after a send that its next account never saw', async ()
       generation: connection.generation,
       basis: row!.basis,
       input: row!.input,
-      recipe: 'summary',
+      recipe: 'properties',
     });
   });
   s.db.transaction((tx) => s.dispatch.runtime.retries.wake(tx, other));
@@ -567,10 +610,10 @@ test('a permit that its lost attempt never used does not keep the question waiti
     s.jobs.enqueue(tx, {
       type: 'fixture.check',
       key: jobKey,
-      payload: { recipe: 'summary', check: 'one', extra: 0 },
+      payload: { recipe: 'properties', check: 'one', extra: 0 },
     });
   barrier.close();
-  s.ask('summary', 'one');
+  s.ask('properties', 'one');
   await s.turn();
   await barrier.arrived();
   // The process stalls past the lease of the last attempt this work has.

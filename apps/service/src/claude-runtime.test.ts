@@ -29,6 +29,7 @@ import {
   type AppendClaudeRejection,
 } from './claude-diagnostics.js';
 import { CLAUDE_ANSWER_TIMEOUT_MS } from './claude-deadline.js';
+import { claudeContextBytes, framedBytes } from './claude-inspect.js';
 import { openPrivateLog } from './settings.js';
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -172,7 +173,7 @@ test('a smaller ceiling narrows the answer and an oversize request is measured w
   });
   const stop = { status: 'blocked', reason: 'too long' } as const;
   f.aiBegin.mockResolvedValueOnce(stop);
-  f.inference.prompt = 'x'.repeat(64 * 1024);
+  f.inference.prompt = 'x'.repeat(256 * 1024);
   expect(await f.call()).toEqual(stop);
   expect(f.aiBegin.mock.lastCall![0].observed).toMatchObject({
     tooLarge: true,
@@ -181,8 +182,47 @@ test('a smaller ceiling narrows the answer and an oversize request is measured w
   expect(f.close).toHaveBeenCalledTimes(2);
 });
 
+test.each([-1, 0, 1])(
+  'Claude prepares an inclusive whole-request byte limit (%s)',
+  async (offset) => {
+    const f = fixture('ask-generation');
+    const suffix =
+      '\nReturn one complete JSON value without Markdown. Match this schema:\n' +
+      JSON.stringify(f.inference.jsonSchema);
+    const repair =
+      '\nReturn only a complete JSON value matching the requested schema.';
+    const allowance = checkSteps['ask-generation'].output;
+    const room =
+      claudeContextBytes - framedBytes(repair + suffix, allowance) + offset;
+    f.inference.prompt =
+      'é'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2) + repair;
+    if (offset > 0)
+      f.aiBegin.mockResolvedValueOnce({
+        status: 'blocked',
+        reason: 'too long',
+      });
+    await f.call();
+    expect(f.aiBegin.mock.lastCall![0].observed.tooLarge ?? false).toBe(
+      offset > 0,
+    );
+    expect(f.submit).toHaveBeenCalledTimes(offset > 0 ? 0 : 1);
+  },
+);
+
+test('explicit subscription length rejection keeps confirmed handoff', async () => {
+  const f = fixture('properties', { kind: 'input-too-long' });
+  expect(await f.call()).toMatchObject({
+    status: 'failure',
+    diagnostics: {
+      failureClass: 'request-rejected',
+      inferenceFailure: 'input-too-long',
+    },
+    delivery: { handoff: 'confirmed' },
+  });
+});
+
 test('a different seat and a stale admission both send nothing', async () => {
-  const f = fixture('summary');
+  const f = fixture('properties');
   f.runtime.prepare.mockResolvedValueOnce({
     kind: 'matching',
     value: {
@@ -204,7 +244,7 @@ test('a different seat and a stale admission both send nothing', async () => {
 });
 
 test('a missing model reports the account it was missing from', async () => {
-  const f = fixture('summary');
+  const f = fixture('properties');
   const value = { ...account, models: ['claude-sonnet-5-6'] };
   f.runtime.prepare.mockResolvedValueOnce({ kind: 'model-unavailable', value });
   expect(await f.call()).toEqual({ status: 'recheck' });
@@ -225,7 +265,7 @@ test.each([
 ] as const)(
   'preserves %s evidence without synthetic usage or fallback',
   async (kind, diagnostics, handoff) => {
-    const f = fixture('summary', { kind });
+    const f = fixture('properties', { kind });
     const result = await f.call();
     const answered = kind === 'refused' || kind === 'truncated';
     expect(result).toMatchObject({
@@ -240,7 +280,7 @@ test.each([
 );
 
 test('a session that is gone before the prompt leaves reports nothing sent', async () => {
-  const f = fixture('summary', { kind: 'pre-send' });
+  const f = fixture('properties', { kind: 'pre-send' });
   expect(await f.call()).toEqual({ status: 'withdrawn', unavailable: true });
 });
 
@@ -252,7 +292,7 @@ test.each([
   async (delivery, status) => {
     vi.useFakeTimers();
     try {
-      const f = fixture('summary');
+      const f = fixture('properties');
       f.submit.mockImplementationOnce(
         async () =>
           new Promise((resolve) => {
@@ -371,7 +411,7 @@ test.each<[string, unknown]>([
     },
   ],
 ])('drops %s metadata without changing the outcome', async (_, metadata) => {
-  const f = fixture('summary', {
+  const f = fixture('properties', {
     ...rejection,
     diagnostic: metadata,
   } as ClaudeCompletion);
@@ -395,7 +435,7 @@ test('the parent copies a canonical init list before scheduling the append', asy
   const list = ['session-id', 'model', 'duplicate-init'] as const;
   const metadata = { ...initDiagnostic, initCheckCodes: list };
   const append = vi.fn();
-  const f = fixture('summary', {
+  const f = fixture('properties', {
     ...rejection,
     diagnostic: metadata,
   });
@@ -417,7 +457,7 @@ test('an unknown marker requires explicit null, and null survives serialization'
         handoffObserved,
         observedStreamStarts: null,
       };
-      const f = fixture('summary', {
+      const f = fixture('properties', {
         kind: rejection.kind,
         diagnostic: record,
       });
@@ -453,7 +493,7 @@ test.each(['throw', 'reject', 'pending', 'absent'] as const)(
       if (mode === 'reject') return Promise.reject(error);
       return new Promise<void>(() => {});
     });
-    const f = fixture('summary', rejection);
+    const f = fixture('properties', rejection);
     expect(await f.call({}, mode === 'absent' ? {} : { append })).toEqual(
       outcome,
     );
@@ -470,7 +510,7 @@ test('the queued append looks up the live descriptor instead of retaining it', a
   let liveFd: number | undefined = fd;
   try {
     const append = claudeDiagnosticAppender(() => liveFd);
-    const f = fixture('summary', rejection);
+    const f = fixture('properties', rejection);
     expect(await f.call({}, { append })).toEqual(outcome);
     liveFd = undefined;
     await nextImmediate();
@@ -525,7 +565,7 @@ test('an injected reply arriving after the answer cutoff cannot emit a diagnosti
   vi.useFakeTimers();
   try {
     const append = vi.fn();
-    const f = fixture('summary');
+    const f = fixture('properties');
     const entered = Promise.withResolvers<void>();
     const reply = Promise.withResolvers<ClaudeCompletion>();
     f.submit.mockImplementationOnce(() => {
@@ -569,7 +609,7 @@ test.each([
     let stdout = '',
       stderr = '';
     const replies: unknown[] = [];
-    const f = fixture('summary');
+    const f = fixture('properties');
     vi.mocked(fork).mockImplementation((_, __, options) => {
       const child = actual.fork(
         new URL('./claude-private-worker.test-support.mjs', import.meta.url),

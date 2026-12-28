@@ -22,6 +22,14 @@ export class DestinationWaitElapsed extends Error {
   }
 }
 
+export interface DestinationReservation {
+  release(): void;
+  call<T>(
+    signal: AbortSignal,
+    fn: (signal: AbortSignal) => T | PromiseLike<T>,
+  ): Promise<T>;
+}
+
 interface Waiter {
   grant(): void;
   expiresAt: number;
@@ -43,6 +51,74 @@ class Destination {
     this.#refilledAt = clock.now();
   }
 
+  #refill(now: number): void {
+    this.#tokens = Math.min(
+      this.limits.burst,
+      this.#tokens +
+        (Math.max(0, now - this.#refilledAt) * this.limits.ratePerSecond) /
+          1000,
+    );
+    this.#refilledAt = Math.max(this.#refilledAt, now);
+  }
+
+  readyAt(): number {
+    if (this.#waiters.size || this.#inFlight >= this.limits.maxInFlight)
+      return Infinity;
+    const now = this.clock.now();
+    this.#refill(now);
+    return Math.max(
+      now,
+      this.#notBefore,
+      Math.ceil(
+        this.#refilledAt +
+          ((1 - this.#tokens) * 1000) / this.limits.ratePerSecond,
+      ),
+    );
+  }
+
+  reserve(wake: () => void): DestinationReservation | undefined {
+    if (this.readyAt() > this.clock.now()) return;
+    this.#tokens--;
+    this.#inFlight++;
+    let state: 'reserved' | 'calling' | 'released' = 'reserved';
+    const release = (refund: boolean) => {
+      state = 'released';
+      this.#inFlight--;
+      if (refund) {
+        this.#refill(this.clock.now());
+        this.#tokens = Math.min(this.limits.burst, this.#tokens + 1);
+      }
+      this.#dispatch();
+      wake();
+    };
+    return {
+      release() {
+        if (state === 'reserved') release(true);
+      },
+      call: async (signal, fn) => {
+        if (state !== 'reserved') throw new Error('Reservation was released');
+        signal.throwIfAborted();
+        if (this.#notBefore > this.clock.now()) {
+          release(true);
+          throw new DestinationWaitElapsed(this.#notBefore);
+        }
+        state = 'calling';
+        try {
+          return await fn(signal);
+        } catch (error) {
+          if (error instanceof ProviderRetryAfter)
+            this.#notBefore = Math.max(
+              this.#notBefore,
+              this.clock.now() + error.delayMs,
+            );
+          throw error;
+        } finally {
+          release(false);
+        }
+      },
+    };
+  }
+
   #dispatch(): void {
     this.#cancelTimer?.();
     this.#cancelTimer = undefined;
@@ -50,11 +126,7 @@ class Destination {
       return;
     const now = this.clock.now();
     const rate = this.limits.ratePerSecond / 1000;
-    this.#tokens = Math.min(
-      this.limits.burst,
-      this.#tokens + Math.max(0, now - this.#refilledAt) * rate,
-    );
-    this.#refilledAt = Math.max(this.#refilledAt, now);
+    this.#refill(now);
     for (const waiter of this.#waiters) {
       if (now >= waiter.expiresAt) {
         this.#waiters.delete(waiter);
@@ -169,6 +241,14 @@ export class Destinations {
 
   ensure(name: string, limits: DestinationLimits): void {
     if (!this.#destinations.has(name)) this.define(name, limits);
+  }
+
+  readyAt(name: string): number {
+    return this.#destinations.get(name)?.readyAt() ?? Infinity;
+  }
+
+  reserve(name: string, wake: () => void): DestinationReservation | undefined {
+    return this.#destinations.get(name)?.reserve(wake);
   }
 
   call<T>(

@@ -50,3 +50,16 @@ sleeps often, and the owner pays for every call. A model call has to buy a chang
   pending replies or serving-index work in that case.
 - A seed restart resets the cursor, not its readiness wait. If the seed is parked,
   keep it parked until the matching dependency wakes it.
+
+- A producer waiting on a model result uses a current input obligation, not an elapsed timer.
+  Wake on a current publication or proven no-op; treat a saved provider retry or terminal
+  result separately from transient preparation capacity and installation-wide AI/day holds.
+
+- The #88 ordering snapshot is an admission optimization, not an authority check.
+  Keep batch lookups keyed to committed conversation/channel facts; don't issue SQL
+  or prepare a provider for each candidate. Opted-in model jobs reserve connection
+  capacity before taking shared admission. Recheck readiness and rank before send;
+  only the guarded daily gate and permit may record a handoff.
+- Keep temporary grouping waits distinct from retry failures. Derive the hold from
+  current work and active elapsed time rather than persisting bypass flags. Charge
+  neither a job attempt nor daily usage while a check is parked for grouping.

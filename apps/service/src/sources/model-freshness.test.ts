@@ -313,15 +313,14 @@ test.for(['gap', 'endpoint'] as const)(
                 witnesses: [],
                 reason: 'No confirmation',
               }
-            : prompt.startsWith('Conversation task conversation-summary')
-              ? { summary: 'Fixture summary' }
-              : {
-                  title: 'Fixture',
-                  state: 'Open',
-                  outcome: null,
-                  mover: [],
-                  progress: null,
-                };
+            : {
+                summary: 'Fixture summary',
+                title: 'Fixture',
+                state: 'Open',
+                outcome: null,
+                mover: [],
+                progress: null,
+              };
           return Response.json({
             choices: [
               {
@@ -349,7 +348,7 @@ test.for(['gap', 'endpoint'] as const)(
           async generate(job, task, prompt, schema, guards, payload) {
             const result = await ai.generateStructured(
               job,
-              task === 'conversation-summary' ? 'summary' : 'properties',
+              'properties',
               prompt,
               schema,
               guards,
@@ -375,8 +374,8 @@ test.for(['gap', 'endpoint'] as const)(
           now: fixture.clock.now,
           priority: () => 0,
           generatedOutcome: true,
-          propertiesOutstanding: (tx, address) =>
-            formation.hasGeneratedPropertiesObligation(tx, address),
+          propertiesOutstanding: (reader, address) =>
+            formation.hasGeneratedPropertiesObligation(reader, address),
           prepareProjection: (tx, viewer) =>
             formation.prepareProjection(tx, viewer),
           author: () => undefined,
@@ -495,7 +494,7 @@ test.for(['gap', 'endpoint'] as const)(
           }>(sql`
         SELECT j.key,j.state,j.blocked_reason AS reason,count(a.id) AS claims
         FROM jobs j LEFT JOIN job_attempts a ON a.job_id = j.id
-        WHERE j.type IN ('conversations.conversation-properties', 'conversations.conversation-summary')
+        WHERE j.type = 'conversations.conversation-properties'
         GROUP BY j.id ORDER BY j.key
       `),
         );
@@ -523,8 +522,8 @@ test.for(['gap', 'endpoint'] as const)(
         expect(fresh()).toBe(false);
         post(1);
         await advance(1_000);
-        expect(state().map(({ state }) => state)).toEqual(['done', 'done']);
-        expect(calls).toBe(2);
+        expect(state().map(({ state }) => state)).toEqual(['done']);
+        expect(calls).toBe(1);
         expect(
           intake.execute({
             ...connection,
@@ -559,8 +558,8 @@ test.for(['gap', 'endpoint'] as const)(
       await advance(1_000);
       const sourceHold = 'conversation-source-held:' + sourceId;
       const parked = state().filter(({ state }) => state === 'blocked');
-      expect(parked).toHaveLength(100);
-      expect(new Set(parked.map(({ key }) => key)).size).toBe(100);
+      expect(parked).toHaveLength(50);
+      expect(new Set(parked.map(({ key }) => key)).size).toBe(50);
       for (const { key, reason, claims } of parked) {
         expect(claims, key).toBe(1);
         expect(reason, key).toBe(
@@ -646,7 +645,7 @@ test.for(['gap', 'endpoint'] as const)(
             claims: 2,
           })),
         );
-        expect(calls).toBe(before.calls + 100);
+        expect(calls).toBe(before.calls + 50);
         expect(evidenceCalls).toBe(50);
         expect(evidenceCommitted).toBe(50);
       }

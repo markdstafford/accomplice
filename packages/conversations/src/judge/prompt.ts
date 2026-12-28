@@ -1,24 +1,16 @@
 import { z } from 'zod';
 import type { Observation } from '../candidates/signals.js';
 
-export const pairPromptVersion = 'grouping-pair:v2';
-export const splitPromptVersion = 'grouping-split:v2';
+export const pairPromptVersion = 'grouping-pair:v3';
+export const splitPromptVersion = 'grouping-split:v3';
 export const pairDecision = z.strictObject({
   relation: z.enum(['same', 'related', 'neither']),
   confidence: z.enum(['high', 'low']),
-  reason: z.string().trim().min(1).max(240),
   supportingMessageIds: z.array(z.string()).max(200),
 });
 export type PairDecision = z.infer<typeof pairDecision>;
-const outcome = z
-  .string()
-  .trim()
-  .min(1)
-  .max(240)
-  .refine((s) => !/[\r\n]/u.test(s));
 const rootSegment = z.strictObject({
   messageIds: z.array(z.string()).min(1),
-  outcome,
 });
 const nextSegment = rootSegment.extend({
   relation: z.enum(['related', 'unrelated']),
@@ -27,6 +19,33 @@ const nextSegment = rootSegment.extend({
 export const splitDecision = z.strictObject({
   segments: z.array(z.union([nextSegment, rootSegment])).min(1),
 });
+// Providers occasionally echo a retired field. Strip only that exact key
+// and let the same strict schema reject every other extra field.
+function omit(value: unknown, field: string) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value))
+    return value;
+  return Object.fromEntries(
+    Object.entries(value).filter(([key]) => key !== field),
+  );
+}
+export const pairAnswer = z.preprocess(
+  (value) => omit(value, 'reason'),
+  pairDecision,
+);
+export const splitAnswer = z.preprocess((value) => {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value) ||
+    !('segments' in value) ||
+    !Array.isArray(value.segments)
+  )
+    return value;
+  return {
+    ...value,
+    segments: value.segments.map((part: unknown) => omit(part, 'outcome')),
+  };
+}, splitDecision);
 export type SplitDecision = z.infer<typeof splitDecision>;
 export type PromptMessage = {
   id: string;

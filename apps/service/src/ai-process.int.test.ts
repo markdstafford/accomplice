@@ -363,7 +363,7 @@ async function chooseModels(client: Client, enabled = true) {
   await configureAi(client, {
     mainProfileId: fast.id,
     enabled,
-    checks: [{ check: 'summary', step: 'summary', profileId: stronger.id }],
+    checks: [{ check: 'details', step: 'properties', profileId: stronger.id }],
   });
   return { fast, stronger };
 }
@@ -906,7 +906,7 @@ test.each([
     const { checks } = await server.client.getAiConfiguration({});
     const pair = checks.find(({ step }) => step === 'pair')!;
     expect(pair).toMatchObject({ status, reason });
-    expect(checks.find(({ check }) => check === 'summary')).toMatchObject({
+    expect(checks.find(({ check }) => check === 'details')).toMatchObject({
       status: 'ready',
     });
     expect(
@@ -1339,7 +1339,7 @@ const turn = (server: Server, enabled: boolean) =>
 /** Other checks wait for the other account, so look only at the summary. */
 const incompleteSummary = async (server: Server) =>
   (await server.client.listAiIncompleteChecks({ query: {} })).items.find(
-    ({ check }) => check === 'summary',
+    ({ check }) => check === 'details',
   );
 
 function summaryAttempts() {
@@ -1348,7 +1348,7 @@ function summaryAttempts() {
       .prepare(
         `SELECT j.state, j.blocked_reason, a.outcome
          FROM jobs j JOIN job_attempts a ON a.job_id = j.id
-         WHERE j.type = 'conversations.conversation-summary'`,
+         WHERE j.type = 'conversations.conversation-properties'`,
       )
       .all(),
   );
@@ -1377,7 +1377,7 @@ test('a Claude summary waits until AI is turned on and publishes through the nor
                 state: 'set',
                 value: 'Synthetic Claude summary.',
                 provenance: {
-                  task: 'conversation-summary',
+                  task: 'conversation-properties',
                   provider: 'claude-subscription',
                   model: claudeModel,
                   profileId: profile.id,
@@ -1416,7 +1416,7 @@ test('a Claude summary waits until AI is turned on and publishes through the nor
     });
   expect(await server.state()).toMatchObject({
     calls: [],
-    claudeCalls: [{ recipe: 'summary', limit: 4096, login }],
+    claudeCalls: [{ recipe: 'properties', limit: 8192, login }],
     secretReads: 0,
     safe: true,
     diagnosticSafe: true,
@@ -1438,7 +1438,7 @@ test('a Claude summary waits until AI is turned on and publishes through the nor
       cost_kind: 'unknown',
       amount_millionths: null,
       endpoint_id: null,
-      recipe: 'summary',
+      recipe: 'properties',
     },
   ]);
   const usage = await client.getAiUsage({
@@ -1450,7 +1450,7 @@ test('a Claude summary waits until AI is turned on and publishes through the nor
   });
   expect(usage.items).toMatchObject([
     {
-      id: 'conversation-summary',
+      id: 'conversation-properties',
       calls: 1,
       subscription: {
         reservations: 1,
@@ -1559,7 +1559,7 @@ test('after first-run setup, nothing is sent for any step while AI is off', asyn
   await configureAi(client, {
     mainProfileId: profile.id,
     enabled: true,
-    checks: [{ check: 'summary', step: 'summary', profileId: stronger.id }],
+    checks: [{ check: 'details', step: 'properties', profileId: stronger.id }],
   });
   const step = (step: OnboardingStep, action: 'complete' | 'skip') =>
     client.actOnboardingStep({ params: { step }, body: { action } });
@@ -1642,7 +1642,7 @@ test.each([
           await server.state({ advance: 1000 });
           expect(summaryAttempts().at(-1)).toMatchObject({
             state: 'blocked',
-            blocked_reason: 'needs-setup:check:summary',
+            blocked_reason: 'needs-setup:check:properties',
           });
         },
         { timeout: 5_000 },
@@ -1742,7 +1742,7 @@ test.each([false, true])(
             `SELECT r.job_id, r.destination, r.phase, r.sent_at, r.due_at, r.state,
             j.state AS jobState, j.blocked_reason
           FROM ai_check_retry r JOIN jobs j ON j.id = r.job_id
-          WHERE r.check_kind = 'summary'`,
+          WHERE r.check_kind = 'details'`,
           )
           .get(),
       );
@@ -1793,7 +1793,7 @@ test.each([false, true])(
     await server.state({ mode: 'fail-once' });
     await configureAi(client, {
       enabled: true,
-      checks: [{ check: 'summary', step: 'summary', profileId: api.id }],
+      checks: [{ check: 'details', step: 'properties', profileId: api.id }],
     });
     expect(await incompleteSummary(server)).toMatchObject({
       condition: 'dated',
@@ -2232,7 +2232,7 @@ function summarySettlements() {
       u.failure_class, u.input_tokens, u.output_tokens, u.cost_kind, u.amount_millionths
     FROM ai_subscription_calls c
     LEFT JOIN ai_input_budgets b ON b.id = c.basis JOIN ai_usage u ON u.id = c.id
-    WHERE c.recipe = 'summary'
+    WHERE c.recipe = 'properties'
     ORDER BY u.finished_at_ms
   `,
       )
@@ -2353,8 +2353,8 @@ test.each([
     expect(await server.state()).toMatchObject({
       calls: [],
       claudeCalls: Array.from({ length: ambiguous ? 2 : 1 }, () => ({
-        recipe: 'summary',
-        limit: 4096,
+        recipe: 'properties',
+        limit: 8192,
         login,
       })),
       diagnosticSafe: true,
@@ -2466,8 +2466,8 @@ test.each([
     expect(await server.state({ advance: 60 * 60_000 })).toMatchObject({
       calls: [],
       claudeCalls: [
-        { recipe: 'summary', limit: 4096, login },
-        { recipe: 'summary', limit: 4096, login },
+        { recipe: 'properties', limit: 8192, login },
+        { recipe: 'properties', limit: 8192, login },
       ],
       diagnosticSafe: true,
     });

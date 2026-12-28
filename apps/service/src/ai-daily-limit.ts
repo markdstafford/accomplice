@@ -45,7 +45,7 @@ export function dailyCheckStatus(db: ReadDatabase, now: number) {
 }
 
 /** What a conversation takes on average, until there is enough to go by. */
-export const usualChecksPerConversation = 7;
+export const usualChecksPerConversation = 6;
 const enough = { days: 7, conversations: 50 };
 const detailsJob = 'conversations.conversation-properties:';
 /**

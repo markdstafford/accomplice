@@ -44,7 +44,7 @@ function generatedDone(filename: string) {
     filename,
     `SELECT count(*) AS n FROM job_attempts a
     JOIN jobs j ON a.job_id=j.id
-    WHERE j.type IN ('conversations.conversation-properties','conversations.conversation-summary')
+    WHERE j.type = 'conversations.conversation-properties'
       AND a.outcome='committed-current'`,
   )[0]?.n;
 }
@@ -66,7 +66,7 @@ async function configureGeneratedFixture(
     mainProfileId: profiles.fast!,
     enabled: true,
     checks: [
-      { check: 'summary', step: 'summary', profileId: profiles.stronger! },
+      { check: 'details', step: 'properties', profileId: profiles.stronger! },
     ],
   });
   return profiles;
@@ -133,8 +133,7 @@ test.each([false, true])(
       prompt: string;
       schema: Record<string, unknown>;
     }> = [];
-    let summaryCalls = 0;
-    let shortCalls = 0;
+    let detailsCalls = 0;
     const provider: typeof fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       expect(url.hostname).toBe('api.anthropic.com');
@@ -154,7 +153,7 @@ test.each([false, true])(
       const body = JSON.parse(String(init?.body));
       const prompt = body.messages[0].content as string;
       let content: unknown;
-      if (prompt.startsWith('grouping-split:v2')) {
+      if (prompt.startsWith('grouping-split:v3')) {
         const reviewed = JSON.parse(
           prompt.split('\nREVIEWED\n')[1]!.split('\n')[0]!,
         ) as { id: string }[];
@@ -163,7 +162,7 @@ test.each([false, true])(
             { messageIds: reviewed.map(({ id }) => id), outcome: 'Rollout' },
           ],
         };
-      } else if (prompt.startsWith('grouping-pair:v2')) {
+      } else if (prompt.startsWith('grouping-pair:v3')) {
         content = {
           relation: 'neither',
           confidence: 'high',
@@ -191,30 +190,24 @@ test.each([false, true])(
           ),
         };
       } else {
-        // Only the two generated-property tasks may land here: they are counted.
-        expect(prompt).toMatch(/^Conversation task conversation-/);
-        const summary = prompt.startsWith(
-          'Conversation task conversation-summary',
-        );
+        expect(prompt).toMatch(/^Conversation task conversation-properties,/u);
         serialized.push({
           model: body.model,
           prompt,
           schema: body.output_config.format.schema,
         });
-        content = summary
-          ? {
-              summary:
-                ++summaryCalls === 1
-                  ? 'Five customers; monitoring unassigned.'
-                  : 'Monitoring is still open.',
-            }
-          : {
-              title: 'Rollout',
-              state: 'Discussion continues',
-              mover: ++shortCalls === 2 && !split ? ['not-a-participant'] : [],
-              outcome: null,
-              progress: null,
-            };
+        detailsCalls++;
+        content = {
+          title: 'Rollout',
+          summary:
+            detailsCalls === 1
+              ? 'Five customers; monitoring unassigned.'
+              : 'Monitoring is still open.',
+          state: 'Discussion continues',
+          mover: detailsCalls === 2 && !split ? ['not-a-participant'] : [],
+          outcome: null,
+          progress: null,
+        };
       }
       return Response.json({
         id: 'fixture',
@@ -260,9 +253,9 @@ test.each([false, true])(
         await first.database.advanceConversationFixtureClock(60_100);
         await until(
           'the first five messages to generate',
-          () => generatedDone(f.filename) === 2,
+          () => generatedDone(f.filename) === 1,
         );
-        expect([shortCalls, summaryCalls]).toEqual([1, 1]);
+        expect(detailsCalls).toBe(1);
       }
     }
 
@@ -296,9 +289,9 @@ test.each([false, true])(
       await first.database.advanceConversationFixtureClock(60_100);
       await until(
         'the second five messages to generate',
-        () => generatedDone(f.filename) === 4,
+        () => generatedDone(f.filename) === 2,
       );
-      expect([shortCalls, summaryCalls]).toEqual([2, 2]);
+      expect(detailsCalls).toBe(2);
       expect((await first.request(generatedPath)).body).toMatchObject({
         row: {
           properties: {
@@ -306,6 +299,49 @@ test.each([false, true])(
           },
         },
       });
+      // Simulate accepted values saved before the batch prompt changed.
+      // Neither the startup seed nor an unchanged restart should refresh them.
+      await first.stop();
+      const writer = new ApplicationDatabase(f.filename);
+      try {
+        writer.transaction(({ db }) =>
+          db.run(sql`UPDATE property_provenance SET details = json_set(details, '$.promptVersion', 1)
+            WHERE origin = 'model' AND details IS NOT NULL
+              AND property_ref LIKE ${'property:conversation:r-' + address + ':%'}`),
+        );
+      } finally {
+        writer.close();
+      }
+      for (let restart = 0; restart < 2; restart++) {
+        const session = await f.restart(options);
+        try {
+          await hello(session);
+          await liveAgain(session);
+          await session.database.advanceConversationFixtureClock(60_100);
+          await until(
+            'generated seed settled on restart',
+            () =>
+              !query(
+                f.filename,
+                "SELECT id FROM jobs WHERE type IN ('conversations.generated-seed', 'conversations.conversation-properties') AND state IN ('pending', 'running')",
+              ).length,
+          );
+          expect(detailsCalls).toBe(2);
+          expect((await session.request(generatedPath)).body).toMatchObject({
+            row: {
+              properties: {
+                summary: {
+                  state: 'set',
+                  stale: false,
+                  provenance: { promptVersion: 1 },
+                },
+              },
+            },
+          });
+        } finally {
+          await session.stop();
+        }
+      }
       return;
     }
     const windows = () =>
@@ -316,7 +352,7 @@ test.each([false, true])(
         state: string;
       }>(
         f.filename,
-        "SELECT type, run_after, first_triggered_at, state FROM jobs WHERE type IN ('conversations.conversation-properties','conversations.conversation-summary') ORDER BY type",
+        "SELECT type, run_after, first_triggered_at, state FROM jobs WHERE type = 'conversations.conversation-properties' ORDER BY type",
       );
     const pendingWindows = windows();
     expect(pendingWindows).toEqual([]);
@@ -357,8 +393,8 @@ test.each([false, true])(
     const client = generatedFixtureSdk(resumed);
     const profiles = await configureGeneratedFixture(client);
     await until(
-      'route setup to enqueue both model tasks for the existing row',
-      () => new Set(windows().map(({ type }) => type)).size === 2,
+      'route setup to enqueue details for the existing row',
+      () => new Set(windows().map(({ type }) => type)).size === 1,
     );
     await resumed.database.advanceConversationFixtureClock(60_100);
 
@@ -375,15 +411,15 @@ test.each([false, true])(
         result.row.properties.title.state === 'set'
       )
         return result.row.properties;
-    }, settle('both validated tasks, including repair, to publish'));
+    }, settle('all validated fields to publish'));
     expect(ready.summary).toMatchObject({
       value: 'Five customers; monitoring unassigned.',
       stale: false,
       provenance: {
-        task: 'conversation-summary',
+        task: 'conversation-properties',
         profileId: profiles.stronger,
         profileRevision: 1,
-        promptVersion: 2,
+        promptVersion: 3,
         messagesRead: coverage,
       },
     });
@@ -391,7 +427,7 @@ test.each([false, true])(
       state: 'empty',
       provenance: {
         task: 'conversation-properties',
-        profileId: profiles.fast,
+        profileId: profiles.stronger,
         messagesRead: coverage,
       },
     });
@@ -404,7 +440,7 @@ test.each([false, true])(
     const synopsis = serialized.find(
       ({ model }) => model === 'claude-sonnet-4-6',
     )!;
-    expect(synopsis.prompt).toContain('prompt v2');
+    expect(synopsis.prompt).toContain('prompt v3');
     expect(synopsis.prompt).toContain(
       'what was asked, what was decided, and what remains open',
     );
@@ -413,11 +449,10 @@ test.each([false, true])(
       'https://ampcode.com/threads/T-synthetic',
     );
     expect(synopsis.schema).toMatchObject({
-      required: ['summary'],
+      required: ['title', 'summary', 'state', 'mover', 'outcome', 'progress'],
       additionalProperties: false,
     });
-    expect(summaryCalls).toBe(1);
-    expect(shortCalls).toBe(1);
+    expect(detailsCalls).toBe(1);
     const newSocket = resumed.wire.sockets[0]!;
     const newMessage = slackTime(Date.now());
     newSocket.deliver('GenNew', 'GenNew', {
@@ -475,11 +510,10 @@ test.each([false, true])(
       )
         return result.row.properties.summary;
     }, settle('replacement summary from the remaining readable inputs'));
-    expect(summaryCalls).toBe(2);
-    expect(shortCalls).toBe(3);
+    expect(detailsCalls).toBe(3);
     expect(
       serialized
-        .slice(2)
+        .slice(1)
         .every(({ prompt }) => !prompt.includes('Rollout detail 2')),
     ).toBe(true);
     const attempts = query<{
@@ -491,45 +525,17 @@ test.each([false, true])(
       f.filename,
       `SELECT task, outcome AS status, profile_id, revision_number FROM ai_usage
     JOIN ai_profile_revisions r ON r.id=ai_usage.profile_revision_id
-    WHERE task IN ('conversation-properties','conversation-summary') ORDER BY task,status`,
+    WHERE task='conversation-properties' ORDER BY status`,
     );
-    expect(attempts).toMatchObject([
-      {
+    expect(attempts).toEqual(
+      ['invalid-output', 'success', 'success'].map((status) => ({
         task: 'conversation-properties',
-        status: 'invalid-output',
-        profile_id: profiles.fast,
-        revision_number: 1,
-      },
-      {
-        task: 'conversation-properties',
-        status: 'success',
-        profile_id: profiles.fast,
-        revision_number: 1,
-      },
-      {
-        task: 'conversation-properties',
-        status: 'success',
-        profile_id: profiles.fast,
-        revision_number: 1,
-      },
-      {
-        task: 'conversation-summary',
-        status: 'success',
+        status,
         profile_id: profiles.stronger,
         revision_number: 1,
-      },
-      {
-        task: 'conversation-summary',
-        status: 'success',
-        profile_id: profiles.stronger,
-        revision_number: 1,
-      },
-    ]);
-    expect(
-      serialized
-        .filter(({ model }) => model === 'claude-haiku-4-5-20251001')
-        .at(-1)?.prompt,
-    ).toContain(
+      })),
+    );
+    expect(serialized.at(-1)?.prompt).toContain(
       'Return only a complete JSON value matching the requested schema.',
     );
 
@@ -550,7 +556,7 @@ test.each([false, true])(
     });
     expect(await get()).toEqual(beforeHold);
     expect(windows()).toEqual(beforeHoldJobs);
-    expect([shortCalls, summaryCalls]).toEqual([3, 2]);
+    expect(detailsCalls).toBe(3);
 
     // Validation can find a real source-wide loss while already held.
     const { binding } = query<{ binding: string }>(
@@ -583,7 +589,6 @@ test.each([false, true])(
 );
 
 const modelKeyPrefixes = [
-  'conversations.conversation-summary:',
   'conversations.conversation-properties:',
   'lifecycle.evidence:',
 ];
@@ -596,22 +601,16 @@ function recipeCounts(
   generated: readonly GeneratedTurn[],
   evidence: readonly OutcomeTurn[],
 ) {
-  return [
-    generated.filter(({ task }) => task === 'conversation-summary').length,
-    generated.filter(({ task }) => task === 'conversation-properties').length,
-    evidence.length,
-  ];
+  return [generated.length, evidence.length];
 }
-const generatedAnswer = ({ task }: GeneratedTurn) =>
-  task === 'conversation-summary'
-    ? { summary: 'Work continues.' }
-    : {
-        title: 'Fixture',
-        state: 'Open',
-        outcome: 'Get a sign-off',
-        mover: [],
-        progress: null,
-      };
+const generatedAnswer = () => ({
+  title: 'Fixture',
+  summary: 'Work continues.',
+  state: 'Open',
+  outcome: 'Get a sign-off',
+  mover: [],
+  progress: null,
+});
 type Walkthrough = Awaited<ReturnType<typeof outcomeWalkthrough>>;
 const rowClock = (w: Walkthrough, address: string) =>
   w.rows<{ current_version: number }>(
@@ -638,13 +637,13 @@ async function settleRecipes(
     scope + ' recipe obligations reached guarded publication',
     () => {
       const current = recipeCommits(w, address);
-      const expected = scope === 'all' ? current : current.slice(0, 2);
+      const expected = scope === 'all' ? current : current.slice(0, 1);
       return expected.every((count, i) => count > previous[i]!)
         ? current
         : undefined;
     },
   );
-  if (scope === 'generated') expect(commits[2]).toBe(previous[2]);
+  if (scope === 'generated') expect(commits[1]).toBe(previous[1]);
 }
 
 test('unused place metadata and omitted directory resolution are independent zero-call refreshes', async () => {
@@ -675,7 +674,7 @@ test('unused place metadata and omitted directory resolution are independent zer
     undefined,
     (turn) => {
       generated.push(turn);
-      return generatedAnswer(turn);
+      return generatedAnswer();
     },
   );
   await w.places([['CLONG', 'channel']]);
@@ -712,8 +711,8 @@ test('unused place metadata and omitted directory resolution are independent zer
   const address = await w.address(members[0]!);
   await w.said(address, members);
   await w.idle();
-  await settleRecipes(w, address, [0, 0, 0]);
-  expect(recipeCounts(generated, evidence)).toEqual([1, 1, 1]);
+  await settleRecipes(w, address, [0, 0]);
+  expect(recipeCounts(generated, evidence)).toEqual([1, 1]);
   const participantIds = async () => {
     const result = await w.detail(address);
     if (result.kind !== 'row') throw new Error('Missing readable row');
@@ -766,7 +765,7 @@ test('unused place metadata and omitted directory resolution are independent zer
   // on place access, not its caption, and the structural row is unchanged.
   expect(rowClock(w, address)).toBe(row);
   await settleRecipes(w, address, previous, 'generated');
-  expect(recipeCounts(generated, evidence)).toEqual([1, 1, 1]);
+  expect(recipeCounts(generated, evidence)).toEqual([1, 1]);
 
   row = rowClock(w, address);
   previous = recipeCommits(w, address);
@@ -787,7 +786,7 @@ test('unused place metadata and omitted directory resolution are independent zer
   ).toBe(true);
   await w.said(address, members);
   await settleRecipes(w, address, previous);
-  expect(recipeCounts(generated, evidence)).toEqual([1, 1, 1]);
+  expect(recipeCounts(generated, evidence)).toEqual([1, 1]);
 
   // The first message admits this new author to generated metadata. The
   // author's last message is also selected by evidence.
@@ -800,10 +799,10 @@ test('unused place metadata and omitted directory resolution are independent zer
   );
   await w.idle();
   await settleRecipes(w, address, previous);
-  expect(recipeCounts(generated, evidence)).toEqual([2, 2, 2]);
+  expect(recipeCounts(generated, evidence)).toEqual([2, 2]);
   expect(
     generated
-      .slice(-2)
+      .slice(-1)
       .every((turn) =>
         turn.messages.some(
           (entry) => 'id' in entry && entry.id === members[0] && !!entry.author,
@@ -820,7 +819,7 @@ test('unused place metadata and omitted directory resolution are independent zer
     messages: [w.edit(last, w.post('CLONG', 44_500, 'Edited final reply'))],
   });
   await settleRecipes(w, address, previous);
-  expect(recipeCounts(generated, evidence)).toEqual([3, 3, 3]);
+  expect(recipeCounts(generated, evidence)).toEqual([3, 3]);
 
   const response = await w.client.getConversation({
     params: { address },
@@ -865,10 +864,31 @@ test('a grouping judgment can commit another proof for the same members without 
     undefined,
     (turn) => {
       generated.push(turn);
-      return generatedAnswer(turn);
+      return generatedAnswer();
     },
   );
   try {
+    const { mainProfileId } = await w.client.getAiConfiguration({});
+    if (!mainProfileId) throw new Error('Missing fixture model');
+    // Only pair judgment lacks setup while the explicit merge and its
+    // generated checks settle. Restoring its route doesn't change the input.
+    const unavailable = await w.client.createAiConnection({
+      body: { kind: 'claude-subscription' },
+    });
+    const unavailableProfile = await w.client.createAiProfile({
+      body: {
+        name: 'Unavailable pair model',
+        kind: 'language',
+        model: 'claude-haiku-5-5',
+        target: { kind: 'remote', connectionId: unavailable.id },
+        settings: {},
+      },
+    });
+    await configureAi(w.client, {
+      checks: [
+        { check: 'grouping', step: 'pair', profileId: unavailableProfile.id },
+      ],
+    });
     await w.places([
       ['CLEFT', 'channel'],
       ['CRIGHT', 'channel'],
@@ -878,14 +898,18 @@ test('a grouping judgment can commit another proof for the same members without 
       cites: [root],
     });
     const [left, right] = await w.send({ messages: [root, reply] });
-    await w.wait('grouping pair dispatched and held', () => held || undefined);
     await w.merge(left!, right!);
     const address = await w.address(left!);
     await w.said(address, [left!, right!]);
-    await settleRecipes(w, address, [0, 0, 0]);
+    await settleRecipes(w, address, [0, 0]);
     const baseline = recipeCounts(generated, evidence);
     const clock = rowClock(w, address);
-    const previous = recipeCommits(w, address);
+    expect(held).toBe(false);
+    await configureAi(w.client, {
+      checks: [{ check: 'grouping', step: 'pair', profileId: mainProfileId }],
+    });
+    await w.advanceWork(500);
+    await w.wait('grouping pair dispatched and held', () => held || undefined);
     release.resolve();
     await w.wait(
       'same-members grouping proof was committed',
@@ -897,7 +921,15 @@ test('a grouping judgment can commit another proof for the same members without 
         undefined,
     );
     await w.said(address, [left!, right!]);
-    await settleRecipes(w, address, previous);
+    await w.advanceWork(61_100);
+    await w.wait(
+      'no generated or outcome obligation remains after the proof',
+      () =>
+        w.rows(
+          "SELECT id FROM jobs WHERE key IN (?, ?) AND state IN ('pending', 'running', 'blocked')",
+          ...modelKeyPrefixes.map((prefix) => prefix + address),
+        ).length === 0 || undefined,
+    );
     expect(recipeCounts(generated, evidence)).toEqual(baseline);
   } finally {
     release.resolve();

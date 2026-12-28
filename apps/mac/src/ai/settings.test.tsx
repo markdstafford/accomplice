@@ -319,7 +319,6 @@ test('an area takes its own model for every step, and goes back to the main one'
   expect(sent.at(-1)!.body).toMatchObject({
     checks: [
       { check: 'details', profileId: null },
-      { check: 'summary', profileId: null },
       { check: 'outcome', profileId: null },
     ],
   });
@@ -418,6 +417,25 @@ test('the count of waiting conversations is shown but not announced', async () =
   );
   expect(announced).toContain('AI is on.');
   expect(announced.join()).not.toContain('1,250');
+});
+
+test('the grouping explanation follows the existing checked-conversation count', async () => {
+  const { ai } = await open('multiple-stops');
+  const sentence =
+    'Accomplice groups messages into conversations before checking them.';
+  expect(text()).not.toContain(sentence);
+  ai.waiting.grouping = true;
+  await seconds(5);
+  expect(text()).toContain(sentence);
+  ai.waiting.grouping = false;
+  await seconds(5);
+  expect(text()).not.toContain(sentence);
+  ai.waiting.grouping = true;
+  await seconds(5);
+  expect(text()).toContain(sentence);
+  await click('Use AI');
+  await tick(50);
+  expect(text()).not.toContain(sentence);
 });
 
 test('a stopped provider leaves AI on, and shows while AI is off too', async () => {
@@ -635,8 +653,8 @@ const limitText = () =>
 const limits = (sent: { path: string; body: unknown }[]) =>
   sent.filter(({ path }) => path === 'configuration').map(({ body }) => body);
 const help = [
-  'About 140 conversations a day',
-  'A check is one question Accomplice asks AI, such as whether a message needs your reply. A conversation takes about 7 on average.',
+  'About 170 conversations a day',
+  'A check is one question Accomplice asks AI, such as whether a message needs your reply. A conversation takes about 6 on average.',
 ];
 
 test('the daily limit says what it covers, what is used and when it starts over', async () => {
@@ -678,7 +696,7 @@ test('a new limit saves once, on Enter or on leaving, and only then changes', as
   const { input } = limit();
   await act(async () => input.focus());
   await fill(input, ' 2,000 ');
-  expect(limitText()[0]).toBe('About 290 conversations a day');
+  expect(limitText()[0]).toBe('About 330 conversations a day');
   expect(limitText()[2]).toBe('312 of 1,000 checks used today.');
   await seconds(6);
   // Typing sends nothing, and a read does not replace what is typed.
@@ -718,7 +736,7 @@ test('anything that is not a limit goes back to the last one in silence', async 
   ]) {
     await fill(input, text);
     if (text !== '1,000')
-      expect(limitText()[0]).toBe('About 140 conversations a day');
+      expect(limitText()[0]).toBe('About 170 conversations a day');
     // React listens for the event that does bubble.
     await act(async () => {
       input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
@@ -904,7 +922,7 @@ test.each<[string, string, string[]]>([
               {
                 ...row,
                 id: 'check-1',
-                check: 'summary',
+                check: 'details',
                 conversation: { id: 'r-1', label: 'Plan the garden party' },
               },
             ],

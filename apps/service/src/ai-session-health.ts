@@ -120,7 +120,7 @@ export class SessionHealth implements ConnectionHealth {
       ? 'review'
       : failure?.failureClass === 'quota'
         ? 'quota'
-        : failure
+        : failure && failure.inferenceFailure !== 'input-too-long'
           ? 'unanswered'
           : 'answered';
     this.#settle(

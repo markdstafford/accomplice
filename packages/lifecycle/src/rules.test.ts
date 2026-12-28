@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from 'vitest';
-import { evidenceSchema, outcomeStatus, validEvidence } from './status.js';
+import {
+  evidenceAnswer,
+  evidenceSchema,
+  outcomeStatus,
+  validEvidence,
+} from './status.js';
 import { lifecycleState } from './state.js';
 import { isEligibleForSummarizing } from './eligibility.js';
 import { captureRecipe } from './recipe.js';
@@ -22,11 +27,12 @@ test('maps evidence, distinguishes empty and pending, and applies the exact inac
 test('strict output and exact typed witness admission', () => {
   const id = randomUUID();
   const witness = { kind: 'message', id } as const;
-  const accepted = evidenceSchema.parse({
+  const answer = {
     verdict: 'achieved',
     witnesses: [witness],
-    reason: 'Confirmed.',
-  });
+  };
+  const accepted = evidenceAnswer.parse(answer);
+  expect(accepted).toEqual(answer);
   expect(validEvidence(accepted, [witness])).toBe(true);
   expect(validEvidence(accepted, [{ ...witness, kind: 'activity' }])).toBe(
     false,
@@ -39,12 +45,18 @@ test('strict output and exact typed witness admission', () => {
   expect(
     validEvidence({ ...accepted, verdict: 'unsettled', witnesses: [] }, []),
   ).toBe(true);
-  expect(evidenceSchema.safeParse({ ...accepted, reason: ' ' }).success).toBe(
+  const echoed = { ...answer, reason: 'Confirmed.' };
+  expect(evidenceAnswer.parse(echoed)).toEqual(accepted);
+  expect(evidenceSchema.safeParse(echoed).success).toBe(false);
+  expect(evidenceAnswer.safeParse({ ...echoed, estimate: 0.9 }).success).toBe(
     false,
   );
-  expect(evidenceSchema.safeParse({ ...accepted, estimate: 0.9 }).success).toBe(
-    false,
-  );
+  expect(
+    evidenceAnswer.safeParse({
+      ...echoed,
+      witnesses: [{ ...witness, reason: 'Confirmed.' }],
+    }).success,
+  ).toBe(false);
 });
 
 test('packs exact content versions in source order, preferring the latest changes and prior witnesses', () => {

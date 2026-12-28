@@ -72,7 +72,8 @@ import {
   writeSlackConnection,
   writeSourceHealth,
 } from '@accomplice/sources';
-import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
+import { AiDispatchWriter, AiJobs, aiDestination } from './ai-jobs.js';
+import { aiOrderPolicy } from './ai-order.js';
 import { registerDeadAudit } from './ai-recover-dead.js';
 import { AiWorkerPort } from './ai-worker-port.js';
 import { AiWriter, unblockCheck } from './ai-writer.js';
@@ -276,7 +277,6 @@ async function start({
     let policyJudgments: AttentionJudgments | undefined;
     const generatedRecipes = {
       'conversation-properties': 'properties',
-      'conversation-summary': 'summary',
     } as const satisfies Record<string, Recipe>;
     const rulesRecipe = attentionRulesRecipe.step;
     const readConfigured = (reader: ReadDatabase) =>
@@ -296,6 +296,7 @@ async function start({
       identity: made.identity,
     });
     const readiness = (tx: DatabaseTransaction) => {
+      jobs.wakeModelWork(tx);
       const next = readConfigured(tx.db);
       configuring.set(tx, next);
       const added = (recipe: Recipe) =>
@@ -315,7 +316,10 @@ async function start({
       unblockCheck(jobs),
       readiness,
       fixtureClock?.clock.now,
-      (tx) => db.afterCommit(tx, () => send({ type: 'ai_connections' })),
+      (tx) => {
+        jobs.wakeModelWork(tx);
+        db.afterCommit(tx, () => send({ type: 'ai_connections' }));
+      },
       fixtureClock?.clock.timer,
     );
     const calls = new AiJobs(db, jobs, aiPort.call, dispatch, (event) =>
@@ -491,8 +495,9 @@ async function start({
       author: (snapshot, author, viewer) =>
         participants.visibleIdentityAuthor(snapshot, author, viewer),
       generatedOutcome: true,
-      propertiesOutstanding: (tx, address) =>
-        formation.hasGeneratedPropertiesObligation(tx, address),
+      propertiesOutstanding: (reader, address) =>
+        checkConfigured(reader, 'properties') &&
+        formation.hasGeneratedPropertiesObligation(reader, address),
       selectRoute: (reader) => recipeRoute(reader, 'outcome-evidence'),
       modelConfigured: (tx) => canSchedule(tx, 'outcome-evidence'),
       prepareProjection: (tx, viewer) =>
@@ -1188,6 +1193,14 @@ async function start({
           WHEN NEW.state = 'pending' AND NEW.not_before < 4102444800000 AND ${auxiliary('NEW.type')}
           BEGIN UPDATE jobs SET not_before = 4102444800000 WHERE id = NEW.id; END`);
       });
+    jobs.orderModelWork(
+      aiOrderPolicy(
+        db,
+        dispatch.runtime,
+        (id) => aiDestination(jobs, id),
+        fixtureClock ? undefined : () => performance.now(),
+      ),
+    );
     jobs.start();
     let closing = false;
     function readConversation(

@@ -160,25 +160,25 @@ test('nothing runs until a provider, a main model and the switch are all set', a
   const connection = await apiKey('gateway');
   await profile('main', connection);
   // A model that exists but was not chosen is never picked up.
-  expect(resolve('summary').selected).toBeUndefined();
-  expect(read((r) => checkConfigured(r, 'summary'))).toBe(false);
+  expect(resolve('properties').selected).toBeUndefined();
+  expect(read((r) => checkConfigured(r, 'properties'))).toBe(false);
 
   await configure({ main: 'main' });
-  expect(resolve('summary')).toMatchObject({
+  expect(resolve('properties')).toMatchObject({
     status: 'off',
     selected: { revision: { profileId: 'main' } },
   });
-  expect(read((r) => checkConfigured(r, 'summary'))).toBe(true);
+  expect(read((r) => checkConfigured(r, 'properties'))).toBe(true);
   expect(woken).toEqual([]);
 
   await configure({ enabled: true });
-  expect(resolve('summary').status).toBe('ready');
+  expect(resolve('properties').status).toBe('ready');
   expect([...woken].sort()).toEqual([...recipes].sort());
 
   // Clearing the main model turns AI off with it.
   await configure({ main: null });
   expect(settings()).toMatchObject({ enabled: false, mainProfileId: null });
-  expect(resolve('summary')).toMatchObject({
+  expect(resolve('properties')).toMatchObject({
     status: 'needs-setup',
     selected: undefined,
   });
@@ -191,10 +191,10 @@ test('an exception stays put while other steps follow the main model', async () 
   await configure({
     main: 'main',
     enabled: true,
-    checks: { summary: 'main', 'grouping-split': 'other' },
+    checks: { properties: 'main', 'grouping-split': 'other' },
   });
   const chosen = () => ({
-    summary: resolve('summary').profileId,
+    summary: resolve('properties').profileId,
     split: resolve('grouping-split').profileId,
     pair: resolve('grouping-pair').profileId,
   });
@@ -203,11 +203,11 @@ test('an exception stays put while other steps follow the main model', async () 
   // Naming the main model for a step is still that step's own choice.
   await configure({ main: 'other' });
   expect(chosen()).toEqual({ summary: 'main', split: 'other', pair: 'other' });
-  expect(resolve('summary').followsMain).toBe(false);
+  expect(resolve('properties').followsMain).toBe(false);
 
-  await configure({ checks: { summary: null } });
+  await configure({ checks: { properties: null } });
   expect(chosen().summary).toBe('other');
-  expect(resolve('summary').followsMain).toBe(true);
+  expect(resolve('properties').followsMain).toBe(true);
 });
 
 test('a stale or invalid choice changes nothing', async () => {
@@ -222,7 +222,7 @@ test('a stale or invalid choice changes nothing', async () => {
     { main: 'missing' },
     { main: 'fast' }, // A profile from before connections existed.
     { main: 'local' }, // The Search model.
-    { checks: { summary: 'missing' } },
+    { checks: { properties: 'missing' } },
     { main: null, enabled: true },
   ])
     await expect(configure(change)).rejects.toThrow('invalid_config');
@@ -233,12 +233,12 @@ test('confirming the same account again leaves every choice and model working', 
   const id = seat('claude', 'person');
   await profile('main', id);
   await configure({ main: 'main', enabled: true });
-  const before = resolve('summary');
+  const before = resolve('properties');
 
   db.transaction((tx) => {
     activateBinding(tx.db, id, account('person', 'claude:2'));
   });
-  const after = resolve('summary');
+  const after = resolve('properties');
   expect(after).toMatchObject({ status: 'ready', profileId: 'main' });
   expect(after.selected!.identity).toBe(before.selected!.identity);
   // Anything prepared under the earlier sign-in is out of date.
@@ -250,13 +250,13 @@ test('confirming the same account again leaves every choice and model working', 
   const binding = db.transaction((tx) =>
     activateBinding(tx.db, id, account('someone else', 'claude:3')),
   );
-  expect(resolve('summary')).toMatchObject({
+  expect(resolve('properties')).toMatchObject({
     status: 'needs-setup',
     reason: 'unchecked',
     profileId: 'main',
   });
   db.transaction((tx) => list(tx.db, id, binding.id, ['small']));
-  expect(resolve('summary').status).toBe('ready');
+  expect(resolve('properties').status).toBe('ready');
   expect(
     read((r) => r.select().from(aiSubscriptionBindings).all()).map(
       ({ id, ordinal }) => [id, ordinal],
@@ -278,7 +278,7 @@ test('disconnecting one provider leaves the others and their choices alone', asy
   await configure({
     main: 'on-first',
     enabled: true,
-    checks: { summary: 'on-second', properties: 'on-api' },
+    checks: { 'outcome-evidence': 'on-second', properties: 'on-api' },
   });
   const disconnect = (id: string) =>
     edit({
@@ -288,7 +288,7 @@ test('disconnecting one provider leaves the others and their choices alone', asy
     });
 
   await disconnect(second);
-  expect(resolve('summary')).toMatchObject({
+  expect(resolve('outcome-evidence')).toMatchObject({
     status: 'ready',
     profileId: 'on-first',
     followsMain: true,
@@ -298,7 +298,7 @@ test('disconnecting one provider leaves the others and their choices alone', asy
   // Losing the main model turns AI off. It never moves to another provider.
   await disconnect(first);
   expect(settings()).toMatchObject({ enabled: false, mainProfileId: null });
-  expect(resolve('summary').selected).toBeUndefined();
+  expect(resolve('outcome-evidence').selected).toBeUndefined();
   expect(resolve('properties')).toMatchObject({
     status: 'off',
     profileId: 'on-api',
@@ -328,7 +328,7 @@ test('a failed or late refresh keeps the earlier model list', async () => {
   provider = { status: 503 };
   await edit({ kind: 'test', id: 'gateway' });
   expect(models()).toEqual(['large', 'small']);
-  expect(resolve('summary')).toMatchObject({
+  expect(resolve('properties')).toMatchObject({
     status: 'invalid',
     reason: 'unreachable',
   });
@@ -336,7 +336,7 @@ test('a failed or late refresh keeps the earlier model list', async () => {
   provider = { models: ['large'] };
   await edit({ kind: 'test', id: 'gateway' });
   expect(models()).toEqual(['large']);
-  expect(resolve('summary')).toMatchObject({
+  expect(resolve('properties')).toMatchObject({
     status: 'invalid',
     reason: 'model-unavailable',
   });
@@ -373,7 +373,7 @@ test('a provider without a model list uses the names the owner typed', async () 
     });
   await typed(['typed', 'typed', 'other']);
   await configure({ enabled: true });
-  expect(resolve('summary').status).toBe('ready');
+  expect(resolve('properties').status).toBe('ready');
   expect(
     read((r) => connectionModels(r, connection)).map(({ modelId, source }) => [
       modelId,
@@ -403,7 +403,7 @@ test('a provider without a model list uses the names the owner typed', async () 
   const saved = read((r) => connectionById(r, connection))!.version;
   await edit({ kind: 'test', id: 'gateway' });
   expect(read((r) => connectionById(r, connection))!.version).toBe(saved);
-  expect(resolve('summary').status).toBe('ready');
+  expect(resolve('properties').status).toBe('ready');
   for (const names of [
     Array.from({ length: 101 }, (_, i) => 'model-' + i),
     ['é'.repeat(129)],
@@ -420,17 +420,17 @@ test('renaming a key changes nothing, and replacing it needs a fresh check', asy
   const connection = await apiKey('gateway');
   await profile('main', connection);
   await configure({ main: 'main', enabled: true });
-  const before = resolve('summary').selected!;
+  const before = resolve('properties').selected!;
   const change = (stage: boolean) =>
     edit({
       kind: 'credential',
       id: 'gateway-key',
       name: 'Renamed',
       stage,
-      expectedVersion: resolve('summary').selected!.credential!.version,
+      expectedVersion: resolve('properties').selected!.credential!.version,
     });
   await change(false);
-  expect(resolve('summary')).toMatchObject({
+  expect(resolve('properties')).toMatchObject({
     status: 'ready',
     selected: {
       connection: { activeBinding: before.connection.activeBinding },
@@ -439,13 +439,13 @@ test('renaming a key changes nothing, and replacing it needs a fresh check', asy
 
   provider = { status: 401 };
   await change(true);
-  expect(resolve('summary')).toMatchObject({
+  expect(resolve('properties')).toMatchObject({
     status: 'invalid',
     reason: 'unauthorized',
   });
   provider = { models: ['small'] };
   await change(true);
-  const after = resolve('summary');
+  const after = resolve('properties');
   expect(after.status).toBe('ready');
   expect(after.selected!.connection.activeBinding).not.toBe(
     before.connection.activeBinding,
@@ -460,9 +460,9 @@ test('a model the provider refuses stops only the steps that use it', async () =
   await configure({
     main: 'main',
     enabled: true,
-    checks: { summary: 'other' },
+    checks: { properties: 'other' },
   });
-  const { revision, connection: row } = resolve('summary').selected!;
+  const { revision, connection: row } = resolve('properties').selected!;
   const reject = (binding: number) =>
     db.transaction((tx) =>
       rejectModel(
@@ -474,14 +474,14 @@ test('a model the provider refuses stops only the steps that use it', async () =
       ),
     );
   reject(row.activeBinding! + 1);
-  expect(resolve('summary').status).toBe('ready');
+  expect(resolve('properties').status).toBe('ready');
   reject(row.activeBinding!);
-  expect(resolve('summary')).toMatchObject({
+  expect(resolve('properties')).toMatchObject({
     status: 'invalid',
     reason: 'model-unavailable',
     profileId: 'other',
   });
-  expect(resolve('properties').status).toBe('ready');
+  expect(resolve('outcome-evidence').status).toBe('ready');
 });
 
 test('options are checked against the provider, not only the model', async () => {

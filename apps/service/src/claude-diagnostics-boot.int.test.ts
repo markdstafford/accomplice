@@ -147,7 +147,7 @@ test('emitted boot logs an injected checked-runtime rejection to its own private
         read<{ due: number }>(`
           SELECT max(run_after, not_before) AS due
           FROM jobs
-          WHERE type = 'conversations.conversation-summary' AND state = 'pending'
+          WHERE type = 'conversations.conversation-properties' AND state = 'pending'
         `),
       {
         description: 'boot fixture summary queued',
@@ -163,7 +163,7 @@ test('emitted boot logs an injected checked-runtime rejection to its own private
             r.state AS retry, r.reason AS blocker
           FROM ai_subscription_calls c JOIN ai_usage u ON u.id = c.id
           JOIN ai_check_retry r ON r.input = c.input
-          WHERE c.status <> 'possible' AND c.recipe = 'summary'
+          WHERE c.status <> 'possible' AND c.recipe = 'properties'
         `),
       {
         description: 'boot fixture summary settled',

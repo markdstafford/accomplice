@@ -1,7 +1,7 @@
 import type { Properties, PropertyValue } from '@accomplice/properties';
 import type { ReadDatabase } from '@accomplice/store';
 import { rowItemId } from '../visibility/properties.js';
-import { generatedNames, shortTask, summaryTask } from './definitions.js';
+import { generatedNames, shortTask } from './definitions.js';
 
 const pending = { state: 'pending', stale: false } as const;
 const publicSupport = {
@@ -56,10 +56,7 @@ export function generatedProjection(
   address: string,
 ) {
   const item = { itemKind: 'conversation', itemId: rowItemId(address) };
-  const names = [
-    ...generatedNames[shortTask],
-    ...generatedNames[summaryTask],
-  ] as const;
+  const names = generatedNames[shortTask];
   return Object.fromEntries(
     names.map((name) => [name, slot(properties.readValue(db, item, name))]),
   );

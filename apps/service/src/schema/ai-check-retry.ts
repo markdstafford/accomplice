@@ -37,6 +37,9 @@ export const aiCheckRetry = sqliteTable(
     changedAt: integer('changed_at').notNull(),
     dueAt: integer('due_at'),
     batch: integer({ mode: 'boolean' }).default(false).notNull(),
+    lengthRecheck: integer('length_recheck', { mode: 'boolean' })
+      .notNull()
+      .default(false),
     diagnostic: text(),
     phase: integer().notNull(),
     mode: text({ enum: ['initial', 'repair', 'next-day'] }).notNull(),
@@ -77,6 +80,9 @@ export const aiCheckRetry = sqliteTable(
     index('ai_retry_status').on(t.state, t.changedAt, t.logicalKey),
     index('ai_retry_owner').on(t.viewer, t.source, t.address),
     index('ai_retry_revision').on(t.revision),
+    index('ai_retry_length_recheck')
+      .on(t.logicalKey)
+      .where(sql`${t.lengthRecheck} = 1`),
   ],
 );
 

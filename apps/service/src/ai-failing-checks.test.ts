@@ -75,7 +75,7 @@ test.each([429, 402])(
   async (status) => {
     const { s, limit, sends } = await one('api');
     limit(bad, {}, status);
-    s.ask('summary', 'bad');
+    s.ask('properties', 'bad');
     // At once twice more, then after 1, 2, 4 and 8 hours.
     await s.turn(24 * hour);
     expect(sends('bad')).toBe(7);
@@ -95,9 +95,9 @@ test.each([429, 402])(
 test('a check that fails at once does not keep the others waiting', async () => {
   const { s, limit, sends } = await one('api');
   limit(everything);
-  s.ask('summary', 'bad');
+  s.ask('properties', 'bad');
   await s.turn(5000);
-  for (const check of goods) s.ask('summary', check);
+  for (const check of goods) s.ask('properties', check);
   await s.turn();
   limit(bad);
   await s.turn(2 * minute);
@@ -108,9 +108,9 @@ test('a check that fails at once does not keep the others waiting', async () => 
 test('on an account, a check that others get past waits longer each time', async () => {
   const { s, limit, sends } = await one('claude');
   limit(bad);
-  s.ask('summary', 'bad');
+  s.ask('properties', 'bad');
   for (let n = 0; n < 60; n++) {
-    s.ask('summary', 'good-' + n);
+    s.ask('properties', 'good-' + n);
     await s.turn(minute);
   }
   await s.turn(5 * minute);
@@ -126,7 +126,7 @@ test.each(['api', 'claude'] as const)(
     const { s, limit } = await one(kind);
     limit(everything);
     for (const check of goods) {
-      s.ask('summary', check);
+      s.ask('properties', check);
       await s.turn(100);
     }
     await s.turn(3 * hour);
@@ -146,7 +146,7 @@ test('checks that a limit held back by mistake all return with the first', async
   const { s, limit } = await one('api');
   // The small test gets through a limit that no real check does.
   limit((check) => check !== 'probe');
-  for (const check of goods) s.ask('summary', check);
+  for (const check of goods) s.ask('properties', check);
   await s.turn(4 * hour);
   const waits = s.retries().map(({ dueAt }) => dueAt! - Date.now());
   expect(Math.max(...waits)).toBeGreaterThan(hour);
@@ -159,7 +159,7 @@ test('checks that a limit held back by mistake all return with the first', async
 async function heldBack(kind: 'api' | 'saved key' = 'api') {
   const f = await one(kind);
   f.limit(bad);
-  f.s.ask('summary', 'bad');
+  f.s.ask('properties', 'bad');
   await f.s.turn(4 * hour);
   const [row] = f.s.retries();
   expect(row).toMatchObject({ state: 'waiting', reason: 'rate-limited' });
@@ -210,7 +210,7 @@ test('another provider asks a check that was held back', async () => {
 
 test('a changed question does not wait for the old one', async () => {
   const { s } = await heldBack();
-  s.ask('summary', 'bad', 5);
+  s.ask('properties', 'bad', 5);
   await s.turn();
   expect(s.published).toEqual(['bad']);
   expect(s.answered.get('bad')).toBe(5);
@@ -219,7 +219,7 @@ test('a changed question does not wait for the old one', async () => {
 test('the time that the provider names is kept, also after Try now', async () => {
   const { s, id, limit, sends } = await one('api');
   limit(bad, { 'retry-after': '7200' });
-  s.ask('summary', 'bad');
+  s.ask('properties', 'bad');
   await s.turn(2 * hour - minute);
   expect(sends('bad')).toBe(1);
   await s.act(id, 'recheck');
@@ -248,7 +248,7 @@ test('good checks that share a limit on tokens per minute all finish that day', 
   });
   const sizes = [1000, 2000, 3000, 5000, 8000, 12_000, 20_000];
   for (const n of many(200))
-    s.ask('summary', 'good-' + n, sizes[(n * 5 + (n >> 3)) % sizes.length]);
+    s.ask('properties', 'good-' + n, sizes[(n * 5 + (n >> 3)) % sizes.length]);
   await s.turn(8 * hour);
   expect(s.published).toHaveLength(200);
 }, 60_000);
@@ -273,7 +273,7 @@ function trickle(never: (check: string) => boolean) {
 test('checks that are released and refused again do not wait twice as long', async () => {
   const { s, limit } = await one('api');
   limit(trickle(nothing));
-  for (const n of many(20)) s.ask('summary', 'good-' + n);
+  for (const n of many(20)) s.ask('properties', 'good-' + n);
   await s.turn(12 * hour);
   expect(s.published).toHaveLength(20);
 }, 60_000);
@@ -281,8 +281,8 @@ test('checks that are released and refused again do not wait twice as long', asy
 test('others that are released do not let a bad check repeat without end', async () => {
   const { s, limit, sends } = await one('api');
   limit(trickle(bad));
-  s.ask('summary', 'bad');
-  for (const n of many(20)) s.ask('summary', 'good-' + n);
+  s.ask('properties', 'bad');
+  for (const n of many(20)) s.ask('properties', 'good-' + n);
   await s.turn(24 * hour);
   expect(s.published).toHaveLength(20);
   expect(sends('bad')).toBeLessThanOrEqual(20);
@@ -304,9 +304,9 @@ test.each(['Try now', 'another model'])(
 test('a check that was parked before any send has not met a limit', async () => {
   const { s, limit, sends } = await one('api');
   limit((check) => check !== 'probe');
-  s.ask('summary', 'first');
+  s.ask('properties', 'first');
   await s.turn(2000);
-  s.ask('summary', 'bad');
+  s.ask('properties', 'bad');
   await s.turn(2000);
   expect(sends('bad')).toBe(0);
   limit(bad);
@@ -324,7 +324,7 @@ test('Try now keeps the place of a check that waits for want of an answer', asyn
   const { api } = s.answers;
   s.answers.api = (check, call) =>
     check === 'bad' ? Response.json({}, { status: 503 }) : api(check, call);
-  s.ask('summary', 'bad');
+  s.ask('properties', 'bad');
   await s.turn(4 * hour);
   const [before] = s.retries();
   expect(before).toMatchObject({ state: 'waiting', reason: 'connection' });
@@ -353,16 +353,16 @@ test.each([1, 3])(
     const { s, limit } = await one('claude');
     limit((check) => check === 'good');
     // Others are answered meanwhile, so the good check is held back.
-    s.ask('summary', 'good');
+    s.ask('properties', 'good');
     for (const n of many(90)) {
-      s.ask('summary', 'other-' + n);
+      s.ask('properties', 'other-' + n);
       await s.turn(minute);
     }
     const [held] = s.retries();
     expect(held!.dueAt! - held!.sentAt).toBeGreaterThanOrEqual(hour);
     // Its limit ends. Bad checks arrive, and then nothing new does.
     limit(bad);
-    for (const n of many(count)) s.ask('summary', 'bad-' + n);
+    for (const n of many(count)) s.ask('properties', 'bad-' + n);
     await s.turn(48 * hour);
     expect(s.published).toContain('good');
   },

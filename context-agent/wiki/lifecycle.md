@@ -4,13 +4,13 @@
   or redirect. A move across visible cohorts bumps the durable topology generation; appends and
   ordinary ACL loss are not topology clocks. The row's visible-input and consumed permission
   clocks are independent. A reset preserves the model client's accepted sequence high-water mark.
-- The Properties structured value stores the accepted reason and witnesses with the exact recipe
+- The Properties structured value stores the accepted verdict and witnesses with the exact recipe
   manifest. Rule support points at the actual upstream slot version and inherits its permission
   edges. The API projects rule provenance and the matching readable explanation, not the manifest.
   Status/state events contain only a row identifier; a transition to pending requires a safe
   resnapshot even when the conversation survives.
 - Job keys are `lifecycle.evidence:<row>` (debounced), `lifecycle.inactivity:<row>`
-  (replaceable inactivity deadline), `lifecycle.first-evidence-deadline:<row>` (dependency deadline), `lifecycle.seed:installation` (bounded cursor), and
+  (replaceable inactivity deadline), `lifecycle.seed:installation` (bounded cursor), and
   `lifecycle.original:<opaque original key>` (retry schedule). Both seed and live evidence
   refreshes share one background job key per row, so imports cannot jump the directory or
   embeddings queue, and live changes still coalesce with seed work. Jobs' timestamps and AI usage
@@ -52,31 +52,28 @@
 - Run `pnpm nx run @accomplice/lifecycle:test` and
   `pnpm nx run @accomplice/lifecycle:test:integration`. The emitted writer + HTTP permit walkthrough is
   the `emitted detail uses broker evidence` and `emitted detail selector withdraws` cases in
-  `apps/service/src/sources/source-lifecycle.int.test.ts`. `exact-originals.test.ts` verifies the
+  `apps/service/src/sources/source-lifecycle.int.test.ts`. The broker walkthrough deliberately
+  echoes the obsolete provider `reason` but expects the projected verdict and witness. Advance
+  the fixture work clock through the details debounce after message changes or after access loss
+  changes the visible inputs. The queued-details case observes each evidence job blocked on its row's
+  details, then checks one broker send per row with the new aim after details are released.
+  `exact-originals.test.ts` verifies the
   source-owned request bounds and no writes for other originals in the response.
 
-## First evidence and unchanged requests
+## Current aim and unchanged requests
 
-- With short properties enabled, current authorized `set` or `empty` outcome is a
-  one-way release for the lifetime of the row. The short batch marks release in
-  the same transaction; subsequent stale or pending properties do not restore the
-  wait. The handler recaptures current messages and any still-readable outcome.
-- Before release, a job parks on its scoped dependency. At the first otherwise
-  eligible source-open turn, time 120 seconds. An outstanding configured short
-  obligation (including its seed if the cursor has not passed the row) gets up to
-  30 minutes total. A timeout wake is not durable release. Both the property source
-  gate generation and Slack access generation must still match at admission; an
-  intervening hold invalidates the window even if it already reopened. The timer
-  parks on the existing source reason when it finds a gap and resumes on the
-  barrier wake. Recovery and repeated enqueue do not extend an open window.
-- The observer enqueues evidence only when authorized trimmed outcome text
-  changes. The evidence recipe compares only its rendered excerpt, while direct
-  property and inherited support still enforce withdrawal. If the accepted
-  digest matches under the saved prior-witness selector, retain the model answer.
-  Revalidate current proof only if needed. A different rendering can use the
-  latest readable witnesses and store that selector with the new result.
+- Outcome evidence parks on the current conversation's generated-details work, including
+  an outstanding seed, rather than starting a first-result timer. This wait survives normal
+  debounce, in-flight work, AI off and the daily limit. Missing setup, a terminal details stop
+  or a saved provider wait lets evidence use the last permitted aim or no aim.
+- Current details publication and recipe revalidation wake the row in their writer transaction.
+  A changed trimmed aim coalesces pending evidence or schedules a correction after handoff.
+  The evidence recipe compares only what it reads, including the rendered aim excerpt;
+  direct property and inherited support still enforce withdrawal. An equivalent answer or a
+  summary-only publication with the same aim does not schedule evidence.
+- Old first-evidence timer jobs are unregistered and their nullable metadata is not read.
 
-### #107 synthetic request counts
+### Historical #107 synthetic request counts (before #88)
 
 Counts below are provider/fake generator invocations, not job claims.
 
@@ -96,3 +93,8 @@ the new gate normally yields one. This is not a reproduction of #88's aggregate
 import counts. For 1,500 legacy rows, absent fingerprints alone add zero calls;
 necessary healthy calls could learn up to 4,500 fingerprints, and up to 1,500
 late changed outcomes could cause one evidence reassessment each. No paid backfill.
+
+The AI order in #88 ranks outcome evidence after combined details. This is scheduling,
+not an aim dependency: the lifecycle outcome job still waits for the matching current
+aim or its explicitly permitted fallback, even when the ordering overlay can admit it.
+Neither a grouping release nor a newer conversation weakens outcome authority.

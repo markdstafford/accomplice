@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { captureRecipe, outcomeInputBasis, recipeVersion } from './recipe.js';
 
-test('outcome v2 quotes alias-free Markdown and fences missing slots and actor permissions', () => {
+test('outcome v3 quotes alias-free Markdown and fences missing slots and actor permissions', () => {
   const message = {
     materialRef: 'source-message:invented',
     observedVersion: 1,
@@ -28,7 +28,7 @@ test('outcome v2 quotes alias-free Markdown and fences missing slots and actor p
     [],
     '[Private name](accomplice://accounts/opaque) approved **launch**',
   );
-  expect(recipeVersion).toBe(2);
+  expect(recipeVersion).toBe(3);
   expect(recipe.prompt).toContain('Confirmed ✅');
   expect(recipe.prompt).toContain('approved **launch**');
   expect(recipe.prompt).not.toContain('Private name');

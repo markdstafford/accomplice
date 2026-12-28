@@ -14,6 +14,7 @@ export type { GroupingJudge, GroupingVectors } from './grouping/ports.js';
 export {
   buildPairPrompt,
   pairDecision,
+  pairAnswer,
   pairPromptVersion,
   validatePair,
 } from './judge/prompt.js';
@@ -24,7 +25,7 @@ export {
   EvalInputError,
   type GroupingEvalCase,
 } from './grouping/evaluation.js';
-export type { GeneratedOptions } from './generated/jobs.js';
+export { generatedAimWait, type GeneratedOptions } from './generated/jobs.js';
 export { conversationOutputBudget } from './generated/recipe.js';
 export { conversationGeneratedProperties } from './generated/definitions.js';
 
@@ -105,3 +106,10 @@ export {
   type ReferenceLookup,
   type BodyBasis,
 } from './generated/inputs.js';
+export {
+  groupingComparison,
+  groupingRepairSuffix,
+  groupingComparisonCap,
+  type GroupingTurn,
+  type ComparisonAnswer,
+} from './grouping/comparison.js';

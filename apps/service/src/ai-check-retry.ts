@@ -1,18 +1,28 @@
 import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import {
   aiInputBudgets,
+  claudeKind,
+  recipes,
   connectionById,
   languageSettingsRow,
   resolveCheck,
   type Connection,
 } from '@accomplice/ai';
-import { modelInputKey, modelInputWait, type Jobs } from '@accomplice/jobs';
+import {
+  continueWith,
+  modelInputKey,
+  modelInputWait,
+  type Jobs,
+} from '@accomplice/jobs';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { z } from 'zod';
 import type { CallRequest } from './ai-jobs.js';
 import { abandonUsage, unansweredDeadline } from './ai-send-ledger.js';
 import { aiCheckRetry } from './schema/ai-check-retry.js';
 import { aiCheckKind } from './ai-check-kind.js';
+import { retryGroupingOrder } from './ai-order.js';
+import { currentConversationBinding } from '@accomplice/conversations';
+import { provenEvidence, visibleConversation } from './ai-check-authority.js';
 
 const hour = 3_600_000;
 export const nextDayDelayMs = 24 * hour;
@@ -20,6 +30,13 @@ const leaseCheckMs = 10_000;
 /** Work whose step has no usable connection waits here. */
 export const needsSetup = 'needs-setup';
 const drainType = 'ai.retry.drain';
+const lengthType = 'ai.retry.claude-length-transition';
+const lengthWork = {
+  type: lengthType,
+  key: lengthType + ':installation',
+  payload: {},
+};
+const lengthPage = 64;
 export const logicalKeyFor = (key: string) =>
   modelInputKey(
     key.replace(
@@ -283,6 +300,7 @@ export class AiCheckRetries {
       changedAt: now,
       dueAt: null,
       batch: previous?.batch === true && previous.destination === destination,
+      lengthRecheck: false,
       diagnostic: previous?.binding === binding ? previous.diagnostic : null,
       phase: previous?.phase ?? 0,
       mode: previous?.mode ?? 'initial',
@@ -330,6 +348,7 @@ export class AiCheckRetries {
       changedAt: now,
       dueAt: state === 'waiting' ? now : null,
       batch: false,
+      lengthRecheck: false,
       diagnostic: null,
       phase: 0,
       mode: 'initial',
@@ -849,10 +868,42 @@ export class AiCheckRetries {
         AND NOT EXISTS (SELECT 1 FROM jobs WHERE id = ai_check_retry.job_id
           AND (state IN ('running', 'pending') OR
             (state = 'blocked' AND blocked_reason = 'ai-failed-input:' || ai_check_retry.logical_key)))`);
+    // Parked releases must not hold up due work on a healthy connection.
+    // The send gate still serializes a recovering session's trial.
     const outstanding = tx.db.get(sql`
       SELECT 1 FROM ai_check_retry WHERE destination = ${destination} AND batch = 1
+        AND (${capacity?.rows === 1 ? 1 : 0} OR state = 'sending' OR EXISTS (
+          SELECT 1 FROM jobs WHERE id = ai_check_retry.job_id AND state = 'running'))
     `);
     if (capacity && !outstanding) {
+      const dueCheck = tx.db.get(sql`SELECT 1 FROM ai_check_retry WHERE
+        destination = ${destination} AND state = 'waiting' AND due_at <= ${now}
+        AND recipe IS NOT NULL LIMIT 1`);
+      const order = dueCheck ? retryGroupingOrder(tx.db, now) : undefined;
+      const rankedGrouping =
+        order && order.ranks.size
+          ? JSON.stringify(Object.fromEntries(order.ranks))
+          : undefined;
+      const held =
+        order && order.waits.size
+          ? JSON.stringify([...order.waits])
+          : undefined;
+      const borrowedColumn = (column: 'live' | 'latest' | 'address') =>
+        rankedGrouping
+          ? sql`json_extract(${rankedGrouping}, '$."' || ${aiCheckRetry.jobId} || '".' || ${column})`
+          : sql`NULL`;
+      const rankColumn = (column: 'live_sequence' | 'latest_ms') => sql`(
+        SELECT ${sql.raw(column)} FROM ai_conversation_order o
+        WHERE o.viewer = ${aiCheckRetry.viewer} AND o.address = ${aiCheckRetry.address}
+          AND ${
+            column === 'latest_ms'
+              ? sql`1`
+              : sql`EXISTS (
+            SELECT 1 FROM conversation_projected_members p JOIN source_messages s ON s.id = p.message_id
+            WHERE p.viewer = o.viewer AND p.message_id = o.live_message AND p.address = o.address AND s.deleted = 0
+          )`
+          }
+      )`;
       const due = tx.db
         .select()
         .from(aiCheckRetry)
@@ -864,6 +915,10 @@ export class AiCheckRetries {
             sql`NOT EXISTS (SELECT 1 FROM ai_timeout_diagnostics
           WHERE id = ${aiCheckRetry.diagnostic} AND state <> 'completed')`,
             releasableCarrier,
+            held
+              ? sql`(${aiCheckRetry.address} IS NULL OR ${aiCheckRetry.address}
+              NOT IN (SELECT value FROM json_each(${held})))`
+              : undefined,
           ),
         )
         .orderBy(
@@ -875,6 +930,13 @@ export class AiCheckRetries {
                 sql`CASE WHEN ${isRefused} THEN 0 ELSE ${aiCheckRetry.phase} END`,
               ]
             : []),
+          sql`coalesce(${rankColumn('live_sequence')}, ${borrowedColumn('live')}, 0) DESC`,
+          sql`coalesce(${rankColumn('latest_ms')}, ${borrowedColumn('latest')}) DESC NULLS LAST`,
+          sql`coalesce(${aiCheckRetry.address}, ${borrowedColumn('address')})`,
+          sql`CASE ${aiCheckRetry.recipe}
+            WHEN 'ask-generation' THEN 1 WHEN 'ask-reply' THEN 1
+            WHEN 'unstructured-rules' THEN 2 WHEN 'properties' THEN 3
+            WHEN 'outcome-evidence' THEN 4 WHEN 'topic-assignment' THEN 5 ELSE 0 END`,
           aiCheckRetry.dueAt,
           aiCheckRetry.jobId,
         )
@@ -946,7 +1008,77 @@ export class AiCheckRetries {
       this.#schedule(tx, destination, now + leaseCheckMs);
   }
 
+  #reconsiderLength(tx: DatabaseTransaction) {
+    const page = tx.db
+      .select()
+      .from(aiCheckRetry)
+      .where(sql`${aiCheckRetry.lengthRecheck} = 1`)
+      .orderBy(aiCheckRetry.logicalKey)
+      .limit(lengthPage)
+      .all();
+    const binding = currentConversationBinding(tx.db);
+    for (const row of page) {
+      tx.db
+        .update(aiCheckRetry)
+        .set({ lengthRecheck: false })
+        .where(eq(aiCheckRetry.logicalKey, row.logicalKey))
+        .run();
+      if (
+        !binding ||
+        !row.recipe ||
+        !recipes.includes(row.recipe) ||
+        row.state !== 'stopped' ||
+        row.reason !== 'input-too-long'
+      )
+        continue;
+      const live = tx.db.get(sql`
+        SELECT 1 FROM ai_check_retry r
+        JOIN jobs j ON j.id = r.job_id AND j.key = r.job_key
+          AND j.last_trigger_seq = r.trigger AND j.state IN ('pending', 'blocked', 'running')
+        LEFT JOIN conversation_projected_rows c ON c.viewer = r.viewer AND c.address = r.address
+        WHERE r.logical_key = ${row.logicalKey}
+          AND r.viewer = ${binding.viewer} AND r.source = ${binding.sourceId}
+          AND CASE WHEN r.address IS NULL THEN ${provenEvidence}
+            ELSE c.address IS NOT NULL AND ${visibleConversation(sql`r.source`)} END
+      `);
+      if (!live) continue;
+      const { selected } = resolveCheck(tx.db, row.recipe);
+      if (
+        selected?.connection.kind !== claudeKind ||
+        selected.connection.billing !== 'subscription' ||
+        selected.connection.id !== row.destination ||
+        String(selected.connection.activeBinding) !== row.binding ||
+        selected.revision.id !== row.revision
+      )
+        continue;
+      this.#delete(tx, row.logicalKey);
+      this.jobs.wakeChangedModelRoute(tx, modelInputWait(row.logicalKey));
+    }
+    if (page.length === lengthPage) return continueWith({});
+  }
+
   register() {
+    this.jobs.defineJobType({
+      type: lengthType,
+      keyFor: () => lengthWork.key,
+      payload: z.strictObject({}),
+      retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
+      onLeaseExpired: 'reclaim',
+      priorityClass: 'background',
+      debounceMs: 0,
+      maxWaitMs: 0,
+      handler: (ctx) => {
+        const current = () => true;
+        ctx.commitIfCurrent(
+          {
+            accessIntact: current,
+            notSuperseded: current,
+            inputsUnchanged: current,
+          },
+          (tx) => this.#reconsiderLength(tx),
+        );
+      },
+    });
     this.jobs.defineJobType({
       type: drainType,
       payload: z.strictObject({ destination: z.string().min(1) }),
@@ -969,6 +1101,13 @@ export class AiCheckRetries {
       },
     });
     this.jobs.registerRecovery((tx) => {
+      if (
+        tx.db.get(
+          sql`SELECT 1 FROM ai_check_retry WHERE length_recheck = 1 LIMIT 1`,
+        ) &&
+        !this.jobs.hasObligation(tx, lengthWork.key)
+      )
+        this.jobs.enqueue(tx, lengthWork);
       this.follow(tx);
       for (const { destination } of tx.db
         .selectDistinct({ destination: aiCheckRetry.destination })

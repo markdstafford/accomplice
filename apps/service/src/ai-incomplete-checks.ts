@@ -131,9 +131,14 @@ const waitingCheck = sql`(
 
 const forDay = (job: SQL) =>
   sql`(${job}.state = 'blocked' AND ${job}.blocked_reason = ${dailyLimitWait})`;
-/** Asked within its own job, which waits for the day to have room. */
-const heldForDay = sql`(r.state = 'inline' AND j.last_trigger_seq = r.trigger
-  AND ${forDay(sql`j`)})`;
+/**
+ * Its own job waits for the day. A new message changes what that job will ask
+ * without waking it, so the trigger may have moved on. The conversation waits
+ * all the same.
+ */
+const heldForDay = sql`(r.state IN ('inline', 'waiting', 'released') AND ${forDay(sql`j`)})`;
+/** That job will ask something newer than what is saved here. */
+const askedAnew = sql`(${heldForDay} AND j.last_trigger_seq <> r.trigger)`;
 
 /**
  * How many checks wait for each connection, and how many conversations have
@@ -152,7 +157,7 @@ export function countWaiting(db: ReadDatabase) {
     recipe: Recipe;
     address: string | null;
   }>(sql`
-    SELECT r.logical_key AS key, 1 AS saved, r.state = 'inline' AS day, r.recipe AS recipe, r.address AS address
+    SELECT r.logical_key AS key, 1 AS saved, CASE WHEN ${waitingCheck} THEN 0 ELSE 1 END AS day, r.recipe AS recipe, r.address AS address
     FROM ai_check_retry r
     LEFT JOIN jobs j ON j.id = r.job_id
     LEFT JOIN conversation_projected_rows c
@@ -258,13 +263,13 @@ export function readIncompleteChecks(
   // the test of a timeout waits for the test, which may itself wait for the day.
   const day =
     enabled && reached
-      ? sql`(r.recipe IS NOT NULL AND CASE WHEN ${diagnosticPending}
+      ? sql`(r.recipe IS NOT NULL AND CASE WHEN ${askedAnew} THEN 1 WHEN ${diagnosticPending}
           THEN EXISTS(SELECT 1 FROM jobs d
             WHERE d.key = ${diagnosticType + ':'} || r.diagnostic AND ${forDay(sql`d`)})
           ELSE coalesce(r.due_at, 0) <= ${resetAtMs} END)`
       : sql`0`;
   // It was not asked yet, so what is saved here is not a failure.
-  const unasked = sql`(r.sent_at = 0 AND ((${heldForDay} AND r.reason = 'attempts-used-up')
+  const unasked = sql`(${askedAnew} OR r.sent_at = 0 AND ((${heldForDay} AND r.reason = 'attempts-used-up')
     OR (r.reason = 'needs-setup' AND ${setup} IS NULL AND ${day})))`;
   const reason = sql`CASE
     WHEN r.state = 'stopped' THEN r.reason

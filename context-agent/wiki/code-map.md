@@ -944,8 +944,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   disconnect does. `provider-list.tsx` draws the entries, their inline editors and the action a banner
   shares with its entry; `connect-form.tsx` connects a company or an address; `model-field.tsx`
   searches the models of every connection. `choices.tsx` saves the choices and draws the main model,
-  for Settings and first run alike. A save waits for the one before it and is dropped if that failed,
-  because leaving the limit's field saves it as the next button is pressed. `daily-limit.ts` has the words and
+  for Settings and first run alike. A save waits for the one before it and runs whatever became of that,
+  because leaving the limit's field saves it as the next button is pressed. Only turning AI on does not follow a limit that failed. `daily-limit.ts` has the words and
   the number format of the limit, `daily-limit-field.tsx` the field. `readiness.ts` says from the configuration what an empty To do needs:
   a main model, AI turned on, or a model that works.
   `settings/ai.test-support.ts` is the stateful fixture behind both the tests and the screenshots.

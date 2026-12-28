@@ -33,6 +33,20 @@ const firstTime: Wait = {
   job: day,
 };
 
+const list = (db: ApplicationDatabase, storage: string[] = [], at = noon) =>
+  db.readCommitted((snapshot) =>
+    aiIncompleteChecks.parse(
+      readIncompleteChecks(
+        snapshot,
+        Buffer.alloc(32),
+        25,
+        undefined,
+        at,
+        storage,
+      ).body,
+    ),
+  );
+
 /** One conversation check and one grouping check, on a day that is full. */
 function waiting({ row, job }: Wait, used = 1) {
   const db = new ApplicationDatabase(':memory:');
@@ -94,26 +108,17 @@ function waiting({ row, job }: Wait, used = 1) {
     }
   });
   record({ db }, used, { at: noon });
-  const read = (storage: string[] = [], at = noon) =>
-    db.readCommitted((snapshot) => {
-      const { body } = readIncompleteChecks(
-        snapshot,
-        Buffer.alloc(32),
-        25,
-        undefined,
-        at,
-        storage,
-      );
-      const { items, other } = aiIncompleteChecks.parse(body);
-      // Both kinds follow one rule.
-      expect(items).toHaveLength(1);
-      expect(other).toHaveLength(1);
-      const [{ reason, condition, retryAtMs }] = items as [
-        (typeof items)[number],
-      ];
-      expect(other[0]).toMatchObject({ reason, condition, retryAtMs });
-      return [reason, condition, retryAtMs];
-    });
+  const read = (storage: string[] = [], at = noon) => {
+    const { items, other } = list(db, storage, at);
+    // Both kinds follow one rule.
+    expect(items).toHaveLength(1);
+    expect(other).toHaveLength(1);
+    const [{ reason, condition, retryAtMs }] = items as [
+      (typeof items)[number],
+    ];
+    expect(other[0]).toMatchObject({ reason, condition, retryAtMs });
+    return [reason, condition, retryAtMs];
+  };
   const run = (statement: ReturnType<typeof sql>) =>
     db.transaction((tx) => tx.db.run(statement));
   return { db, setup, destination, read, run };
@@ -141,11 +146,50 @@ test('a check that was never asked waits for the day and has not failed', () => 
   expect(read()).toEqual(['needs-setup', 'setup', null]);
 });
 
-test('a job that moved on to a newer question is not listed or counted', () => {
-  const { db, run } = waiting(firstTime);
-  run(sql`UPDATE jobs SET last_trigger_seq = 99`);
-  expect(db.read(countWaiting).conversations).toBe(0);
-});
+test.each<[string, Wait]>([
+  ['a first check', firstTime],
+  [
+    'a second try',
+    {
+      row: {
+        state: 'inline',
+        mode: 'repair',
+        reason: 'unreadable',
+        dueAt: null,
+      },
+      job: day,
+    },
+  ],
+  ['a due retry', { job: day }],
+  [
+    'a retry of another day',
+    { row: { dueAt: reset + 1, reason: 'rate-limited' }, job: day },
+  ],
+])(
+  '%s that waits for the day still does after a new message, and its failure is not the new one',
+  (_, wait) => {
+    const { db, read, run } = waiting(wait);
+    run(sql`UPDATE jobs SET last_trigger_seq = 99`);
+    expect(read()).toEqual(['daily-limit', 'daily-limit', null]);
+    // The new question was never asked, so no provider holds it.
+    expect(db.read(countWaiting)).toEqual({
+      checks: new Map(),
+      conversations: 1,
+    });
+    // Once its job is over, or waits for something else, this row says nothing.
+    const gone = () => {
+      expect(db.read(countWaiting).conversations).toBe(0);
+      expect(list(db)).toEqual({ items: [], next: null, other: [] });
+    };
+    run(sql`UPDATE jobs SET blocked_reason = 'source-paused'`);
+    gone();
+    run(sql`UPDATE jobs SET state = 'done', blocked_reason = NULL`);
+    gone();
+    run(sql`UPDATE jobs SET state = 'blocked', blocked_reason = ${day}`);
+    run(sql`UPDATE ai_check_retry SET state = 'stopped'`);
+    gone();
+  },
+);
 
 test.each<[string, Wait, unknown[]]>([
   [

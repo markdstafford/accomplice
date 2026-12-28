@@ -137,8 +137,10 @@
   The count holds the publication permit, so it has to stay quick: about 30 ms for 6,000 waiting
   checks over 5,000 conversations and 30,000 messages. Its `CROSS JOIN` fixes the join order. Without
   it SQLite took 930 ms.
-- Checks that the daily limit holds are in both the conversation count and the list, but in no connection's
-  `waitingChecks`, since no connection holds them.
+- A check whose job waits for the daily limit is in the conversation count and the list, also after a new
+  message gave that job a newer trigger: the day's wait, unlike a provider's, is not woken by it. The saved
+  row then describes an earlier question, so its old failure is not shown. A question that was never asked
+  is in no connection's `waitingChecks`.
 - `AiHttp.mutate` checks a new key before it saves anything. For `replace-key` and a new API connection,
   a key the provider rejects is refused with `ai_key_rejected`, and one it can't check with
   `ai_provider_unanswered`. The old key, its status, binding and hint stay as they were, permits already
@@ -207,8 +209,10 @@ One number for all connections, `daily_check_limit` on `ai_language_settings`. S
   least every 30 seconds while work waits and AI is on, and reads or writes nothing until the day changed.
 - **A new caller of `begin`** has to pass the reason on. Grouping maintenance returns `held_daily_limit`.
 - **Average.** `checksPerConversation` reads a week, so `AiHttp` does it at most hourly beside the reads.
-- **Cost**, on an M-series Mac with made-up data. `begin` takes 1.5 ms with nothing sent today, as before,
-  and 7 to 9 ms with 15,000 sends and 5,000 local searches today. 10,000 held checks and a raise by 100: one
+- **Cost**, on an M-series Mac with made-up data. One count of the day takes 0.3 ms with
+  1,000 sends today and 4 to 5 ms with 15,000 sends and 5,000 local searches. A check asks about four times, so
+  it costs about 1 ms at the default limit and 15 to 30 ms on such a busy day. `begin` alone, one of the four, takes
+  1.5 ms with nothing sent today, as before, and 7 to 9 ms on the busy day. 10,000 held checks and a raise by 100: one
   wake of 0.95 s in the writer, 10,001 claims, 100 preparations, 100 sends, and 57 s until the rest is
   parked again. Turning AI on with 10,000 waiting costs the same per check.
 

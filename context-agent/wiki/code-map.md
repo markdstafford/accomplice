@@ -928,7 +928,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   few hundred more with `SEQUENCES`, as its header shows, and give each mistake its own named test.
   `ai-process.int.test.ts` uses it to check shared pauses and probe backoff at
   1,000 parked keys and streak recovery after five distinct bare 400s. The
-  private fixture clock changes scheduling, not usage timestamps or Slack access.
+  private fixture clock changes scheduling and when a check counts as sent, not Slack access.
 - `packages/contract/src/ai/` defines wire schemas; the SDK projects methods
   from the catalog. Credential writes do not automatically retry a lost
   response; replay requires the original action key and re-entered key.

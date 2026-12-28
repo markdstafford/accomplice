@@ -1444,7 +1444,7 @@ test('a Claude summary waits until AI is turned on and publishes through the nor
   const usage = await client.getAiUsage({
     query: {
       from: new Date(0).toISOString(),
-      to: new Date(Date.now() + 60_000).toISOString(),
+      to: '2099-01-01T00:00:00Z',
       groupBy: 'task',
     },
   });

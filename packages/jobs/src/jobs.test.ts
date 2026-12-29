@@ -1971,18 +1971,17 @@ test('writer permit contention defers a claim and recovers an unstarted publicat
   const { db, jobs, clock, queue, define, rows, history, fatal } = harness();
   const external = vi.fn();
   const published = vi.fn();
-  const reconcile = vi.fn((ctx: JobContext) => {
-    ctx.commitIfCurrent(noDomainGuards, published);
-  });
   define(
     (ctx) => {
       external();
-      vi.spyOn(db, 'transaction').mockImplementationOnce(() => {
-        throw new WriterGateContention();
-      });
+      const gate = vi.spyOn(db, 'transaction');
+      for (let attempt = 0; attempt < 6; attempt++)
+        gate.mockImplementationOnce(() => {
+          throw new WriterGateContention();
+        });
       ctx.commitIfCurrent(noDomainGuards, published);
     },
-    { retry: { kind: 'never' }, onLeaseExpired: 'reconcile-only', reconcile },
+    { onLeaseExpired: 'reclaim' },
   );
   queue(1);
   jobs.start();
@@ -1995,11 +1994,69 @@ test('writer permit contention defers a claim and recovers an unstarted publicat
   expect(external).not.toHaveBeenCalled();
   await clock.to(clock.time + 40);
   expect(external).toHaveBeenCalledTimes(1);
-  expect(reconcile).toHaveBeenCalledTimes(1);
+  expect(published).not.toHaveBeenCalled();
+  await clock.to(clock.time + 200);
   expect(published).toHaveBeenCalledTimes(1);
   expect(fatal.count).toBe(0);
-  expect(rows()[0]?.state).toBe('done');
+  expect(rows()[0]).toMatchObject({ state: 'done', attempts: 1 });
   const stop = jobs.stop();
   await clock.to();
   await stop;
 });
+
+test.each(['finalization', 'destination timeout'] as const)(
+  '%s keeps the running key tracked past the first four contended saves',
+  async (stage) => {
+    const { db, jobs, clock, queue, define, rows, history, fatal } = harness({
+      tuning: { destinationMs: 20, abortGraceMs: 50 },
+    });
+    const reconcile = vi.fn((ctx: JobContext) => {
+      done(ctx);
+    });
+    const rejected = vi.fn(() => {
+      throw new WriterGateContention();
+    });
+    const handler = vi.fn(async (ctx: JobContext) => {
+      const gate = vi.spyOn(db, 'transaction');
+      for (let attempt = 0; attempt < 6; attempt++)
+        gate.mockImplementationOnce(rejected);
+      if (stage === 'destination timeout')
+        await ctx.call(
+          'fixture',
+          (signal) =>
+            new Promise<void>((resolve) =>
+              signal.addEventListener('abort', () => resolve(), { once: true }),
+            ),
+        );
+      return blocked('fixture-hold');
+    });
+    jobs.defineDestination('fixture', {
+      burst: 1,
+      maxInFlight: 1,
+      ratePerSecond: 1,
+    });
+    define(handler, { onLeaseExpired: 'reconcile-only', reconcile });
+    queue(1);
+    jobs.start();
+    await clock.to(1100);
+    expect(rejected.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(rows()[0]?.state).toBe('running');
+    expect(fatal.count).toBe(0);
+    await clock.to(1400);
+    expect(handler).toHaveBeenCalledOnce();
+    if (stage === 'destination timeout') {
+      expect(reconcile).toHaveBeenCalledOnce();
+      expect(rows()[0]?.state).toBe('done');
+      expect(history()[0]).toMatchObject({
+        outcome: 'lease-expired-reconcile',
+      });
+    } else {
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(rows()[0]?.state).toBe('blocked');
+    }
+    expect(fatal.count).toBe(0);
+    const stop = jobs.stop();
+    await clock.to();
+    await stop;
+  },
+);

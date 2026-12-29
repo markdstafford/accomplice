@@ -60,6 +60,7 @@ export type PrepareViewRead = (
   optionalExpired?: () => boolean,
   report?: undefined,
   emoji?: PreviewEmojiInput,
+  checkPreparation?: CheckBudget,
 ) => RestViewRead;
 
 export interface ViewProjection {

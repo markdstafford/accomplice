@@ -84,7 +84,7 @@ import { SetupWriter } from './onboarding.js';
 import { activateSecret, performAction } from './actions.js';
 import { registerScratch } from './dev/scratch/actions.js';
 import { WriterGateTimeout, writerPermit } from './live/permit.js';
-import { gateTelemetryAt } from './live/permit-telemetry.js';
+import { publicationDiagnostic } from './live/permit-telemetry.js';
 import {
   ConversationReservation,
   conversationNow,
@@ -156,12 +156,12 @@ async function start({
         (event) =>
           send({
             type: 'gate_timeout',
-            event: { ...event, ...gateTelemetryAt(publicationTelemetry) },
+            event: publicationDiagnostic(event, publicationTelemetry),
           }),
         (event) =>
           send({
             type: 'gate_diagnostic',
-            event: { ...event, ...gateTelemetryAt(publicationTelemetry) },
+            event: publicationDiagnostic(event, publicationTelemetry),
           }),
       );
     const traceRebuild =

@@ -12,6 +12,6 @@ superseded_by: null
 - A save expires after one second. A younger owner is watched separately on its own one-second deadline by the writer isolate, including during later blocking waits.
 - Release matches the acquisition and can latch its own overlong watched hold before a successor, even if the watcher has not run.
 
-**Constraints:** Contention is a pre-transaction storage result, not permission to rerun the whole action. Jobs may retry bookkeeping only and use existing lease recovery for an unstarted publication. Keep the FIFO, fixed diagnostic kinds/fields and the reader CPU guard. No SQLite from the timer, telemetry or CAS.
+**Constraints:** Contention is a pre-transaction storage result, not permission to rerun the whole action. Retry the unstarted publication or AI settlement only inside the original lease or call deadline. Keep the claim tracked until deferred bookkeeping succeeds, without holding a runnable slot or renewing a finished handler's lease. On drain, a claim still running is recovered by the next worker as before. Keep the FIFO, fixed diagnostic kinds/fields and the reader CPU guard. No SQLite from the permit watch, telemetry or CAS.
 
 **Rejected:** Treating queue intent as ownership; waiting past the save deadline for a younger read; stealing an owned permit; WAL plus a second head check.

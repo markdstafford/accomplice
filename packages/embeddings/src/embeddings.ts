@@ -24,6 +24,7 @@ import {
 } from '@accomplice/jobs';
 import {
   readLogHead,
+  WriterGateContention,
   type ApplicationDatabase,
   type DatabaseTransaction,
   type ReadDatabase,
@@ -143,6 +144,7 @@ export class Embeddings {
   #needsRecovery = true;
   #closed = false;
   #wakeTurn: NodeJS.Immediate | undefined;
+  #retryWake: NodeJS.Timeout | undefined;
   #reservedSpace: string | undefined;
   #reservedKeys = new Set<string>();
 
@@ -315,14 +317,27 @@ export class Embeddings {
   close(): void {
     this.#closed = true;
     clearImmediate(this.#wakeTurn);
+    clearTimeout(this.#retryWake);
     this.#unsubscribe?.();
   }
 
   wake(): void {
-    if (!this.#started || this.#closed || this.#wakeTurn) return;
+    if (!this.#started || this.#closed || this.#wakeTurn || this.#retryWake)
+      return;
     this.#wakeTurn = setImmediate(() => {
       this.#wakeTurn = undefined;
-      this.#signalWork();
+      try {
+        this.#signalWork();
+      } catch (error) {
+        if (!(error instanceof WriterGateContention)) throw error;
+        // The transaction never started; keep recovery/readiness pending.
+        this.#retryWake = setTimeout(() => {
+          this.#retryWake = undefined;
+          this.wake();
+        }, 40);
+        this.#retryWake.unref();
+        return;
+      }
       this.#refreshReservation();
     });
   }

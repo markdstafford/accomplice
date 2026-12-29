@@ -1,6 +1,7 @@
-import { streamEvent } from '@accomplice/contract';
+import { routes, streamEvent } from '@accomplice/contract';
 import {
   builtinDefinition,
+  builtinKeys,
   groupId,
   groupingBasis,
   viewGroupsChanged,
@@ -31,6 +32,10 @@ import {
   readLogHead,
 } from '@accomplice/store';
 import { BrowseProofBasis } from './browse-proof-basis.js';
+import { prepareConversationRead } from './view-rest.js';
+import { RestBody } from './live/rest-body.js';
+import { encodeMarker } from './live/marker.js';
+import type { ReadDatabase } from '@accomplice/store';
 
 const viewer = 'UFIXTURE';
 const address = 'a'.repeat(43);
@@ -46,6 +51,41 @@ const proof = (materialRef: string) =>
     ],
   ]);
 const material = (ref: string) => `('${ref}',1,1)`;
+const itemId = 'r-' + address;
+const summaryRef = 'property:conversation:' + itemId + ':summary';
+const supportLoss = `DELETE FROM supporting_material WHERE property_ref='${summaryRef}' AND material_ref='source-message:m'`;
+const bodySentinel = 'Synthetic first body';
+const summarySentinel = 'Synthetic supported summary';
+
+function payload(db: ReadDatabase, basis?: BrowseProofBasis, preview?: string) {
+  const body = new RestBody();
+  const { databaseId, head } = readLogHead(db);
+  const read = prepareConversationRead(
+    () => db,
+    body,
+    'local-all',
+    encodeMarker(databaseId, head),
+    false,
+    preview,
+    undefined,
+    undefined,
+    undefined,
+    basis,
+  );
+  while (!read.steps.next().done) {
+    /* fresh payload authorization */
+  }
+  const assembly = body.assemble();
+  for (;;) {
+    const next = assembly.next();
+    if (next.done)
+      return (
+        preview
+          ? routes.getItemPreview.responses[200].schema
+          : routes.getViewSnapshot.responses[200].schema
+      ).parse(JSON.parse(next.value.toString()));
+  }
+}
 
 function fixture() {
   const path = mkdtempSync(join(tmpdir(), 'accomplice-browse-keys-'));
@@ -134,16 +174,50 @@ function fixture() {
   };
 }
 
-test('quiet SQLite inputs agree with the complete placement predicate across all witness adapters', () => {
+test('P1–P12 and G1–G5: reused placement agrees with current proof and fresh payload authorization', () => {
   const f = fixture();
   try {
+    const save = f.raw.prepare('INSERT INTO views VALUES (?,?,?,?)');
+    for (const key of builtinKeys) {
+      const { id, ...definition } = builtinDefinition(viewOwner, key);
+      save.run(
+        id,
+        viewOwner,
+        key,
+        JSON.stringify(
+          key === 'all'
+            ? {
+                ...definition,
+                rowProperties: ['summary'],
+                pinnedPreviewProperties: ['summary'],
+              }
+            : definition,
+        ),
+      );
+    }
+    f.raw.exec(`
+      INSERT INTO view_projection_state VALUES ('local-all',1,0,0);
+      INSERT INTO source_messages(id,source_id,identifier,source_version,material_version,place_id,
+        timestamp,source_time_ms,text,mentions,links,reactions,attachment_names,deleted)
+      VALUES ('backup','s','native-2','{}',1,'C','2.000001',2,'Backup','[]','[]','[]','[]',0);
+      INSERT INTO source_message_bodies VALUES ('m','${bodySentinel}','{}'), ('backup','Synthetic backup body','{}');
+      INSERT INTO property_values_shared(item_kind,item_id,property_name,state,value_json,value_version)
+      VALUES ('conversation','${itemId}','summary','set','"${summarySentinel}"',1);
+      INSERT INTO property_provenance VALUES ('shared','${summaryRef}',1,'base','model',
+        '{"task":"conversation-properties","provider":"fixture","model":"fixture","profileId":"fixture","profileRevision":1}',0,2);
+      INSERT INTO material_state(material_ref,current_version,accessible,content_version)
+      VALUES ('${summaryRef}',1,1,1), ('conversation-row:${itemId}',1,1,NULL);
+      INSERT INTO supporting_material VALUES
+        ('shared','${summaryRef}',1,'base','conversation-row:${itemId}','direct',1,NULL,0),
+        ('shared','${summaryRef}',1,'base','source-message:m','direct',1,NULL,0);
+    `);
     const copy = join(f.path, 'basis.sqlite');
     f.raw.prepare('VACUUM INTO ?').run(copy);
     const compact = new Sqlite(copy);
     compact.pragma('journal_mode = DELETE');
     const original = compact.serialize();
     compact.close();
-    const scenarios: [string, string, string, boolean][] = [
+    const scenarios: [string, string, string, boolean, 'fence'?][] = [
       [
         'P1/P8 grant denial',
         'source-message:m',
@@ -169,21 +243,28 @@ test('quiet SQLite inputs agree with the complete placement predicate across all
         false,
       ],
       [
+        'P4 accepted deletion with a permission reconciliation fence',
+        'source-message:m',
+        "UPDATE source_messages SET deleted=1 WHERE id='m'",
+        true,
+        'fence',
+      ],
+      [
         'P5 message disappeared',
         'source-message:m',
-        'DELETE FROM source_messages',
+        "DELETE FROM source_messages WHERE id='m'",
         false,
       ],
       [
         'P5 wrong source',
         'source-message:m',
-        "UPDATE source_messages SET source_id='other'",
+        "UPDATE source_messages SET source_id='other' WHERE id='m'",
         false,
       ],
       [
         'P5 denied destination',
         'source-message:m',
-        "UPDATE source_messages SET place_id='D'",
+        "UPDATE source_messages SET place_id='D' WHERE id='m'",
         false,
       ],
       [
@@ -203,6 +284,7 @@ test('quiet SQLite inputs agree with the complete placement predicate across all
         'participant-view:a',
         "UPDATE slack_connections SET slack_user_id='UOTHER'; UPDATE conversation_projected_rows SET viewer='UOTHER'",
         true,
+        'fence',
       ],
       [
         'P9 evidence removed',
@@ -247,6 +329,13 @@ test('quiet SQLite inputs agree with the complete placement predicate across all
         false,
       ],
       [
+        'P11 observed property support withdrawal with a live fence',
+        'source-message:m',
+        supportLoss,
+        true,
+        'fence',
+      ],
+      [
         'P12 malformed candidate',
         'source-message:m',
         "UPDATE conversation_projected_rows SET explanations='{}'",
@@ -273,13 +362,19 @@ test('quiet SQLite inputs agree with the complete placement predicate across all
       [
         'G2 visible tombstone',
         'source-message:m',
-        'UPDATE source_messages SET deleted=1',
+        "UPDATE source_messages SET deleted=1 WHERE id='m'",
         true,
       ],
       [
         'G3 missing original',
         'source-message:m',
-        'UPDATE source_messages SET original_missing=1',
+        "UPDATE source_messages SET original_missing=1 WHERE id='m'",
+        true,
+      ],
+      [
+        'G5 silent field support-edge loss leaves placement but not the unsupported field',
+        'source-message:m',
+        supportLoss,
         true,
       ],
       [
@@ -301,7 +396,7 @@ test('quiet SQLite inputs agree with the complete placement predicate across all
         true,
       ],
     ];
-    for (const [name, ref, change, authorized] of scenarios) {
+    for (const [name, ref, change, authorized, fence] of scenarios) {
       const raw = new Sqlite(original);
       raw.pragma('foreign_keys = OFF');
       const db = drizzle(raw);
@@ -311,9 +406,22 @@ test('quiet SQLite inputs agree with the complete placement predicate across all
             'INSERT INTO conversation_projected_rows(viewer,address,born,explanations) VALUES (?,?,1,?)',
           )
           .run(viewer, address, proof(ref));
+        raw.exec(`
+          INSERT INTO conversation_projected_members VALUES
+            ('${viewer}','m','${address}',0,NULL),
+            ('${viewer}','backup','${address}',1,NULL);
+          INSERT INTO view_membership VALUES ('local-all','conversation','${itemId}',0,1);
+        `);
         const basis = new BrowseProofBasis();
-        basis.require(db, 'placement', () => {}, false);
-        const head = readLogHead(db).head;
+        const provider = createAttentionLive();
+        const check = () => {};
+        basis.require(db, 'directory', check, false);
+        provider.read(db, check).visibility.provePlacements!();
+        const { databaseId, head } = readLogHead(db);
+        if (name.startsWith('G5'))
+          expect(JSON.stringify(payload(db, basis)), name).toContain(
+            summarySentinel,
+          );
         expect(() => raw.exec(change), name).not.toThrow();
         expect(readLogHead(db).head, name).toBe(head);
         const binding = conversations.currentConversationBinding(db)!;
@@ -326,6 +434,63 @@ test('quiet SQLite inputs agree with the complete placement predicate across all
         } else {
           expect(oracle, name).toThrow(conversations.UnprovedBrowseProjection);
           expect(cached, name).toThrow(conversations.UnprovedBrowseProjection);
+        }
+        if (fence) {
+          // The writer fixtures exercise the origins of these committed
+          // fences. A successful cached proof must not admit bytes past one.
+          raw
+            .prepare('INSERT INTO change_log VALUES (?,1,?,?,?,?,0,0,?)')
+            .run(
+              head + 1,
+              'views.fenced',
+              'conversation',
+              viewOwner,
+              '["local-all"]',
+              '{}',
+            );
+          raw.prepare('UPDATE meta SET change_log_head=?').run(head + 1);
+          const rendered = renderBatch(
+            db,
+            new LiveProviders([{ ...provider, ready: () => true }]),
+            new Set(['local-all']),
+            { databaseId, position: head },
+            true,
+            100,
+            check,
+            true,
+          );
+          expect(rendered.reason, name).toBe('not-replayable');
+          expect(rendered.frames, name).toBe(1);
+        } else if (authorized) {
+          const snapshot = payload(db, basis);
+          expect(snapshot, name).toEqual(payload(db));
+          if ('items' in snapshot)
+            expect(
+              provider.read(db, check).view('local-all').snapshot(),
+              name,
+            ).toEqual(snapshot.items);
+          if (name.startsWith('G')) {
+            const preview = JSON.stringify(payload(db, undefined, itemId));
+            if (name.startsWith('G2') || name.startsWith('G3')) {
+              expect(preview, name).not.toContain(bodySentinel);
+              expect(JSON.stringify(snapshot), name).not.toContain(
+                bodySentinel,
+              );
+            } else {
+              expect(preview, name).toContain(bodySentinel);
+            }
+            if (name.startsWith('G5')) {
+              expect(preview, name).not.toContain(summarySentinel);
+              expect(JSON.stringify(snapshot), name).not.toContain(
+                summarySentinel,
+              );
+            }
+          }
+        } else {
+          expect(
+            () => provider.read(db, check).view('local-all').snapshot(),
+            name,
+          ).toThrow(conversations.UnprovedBrowseProjection);
         }
       } finally {
         raw.close();

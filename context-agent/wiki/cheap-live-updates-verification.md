@@ -29,3 +29,33 @@ Do not treat a successful focused run as a release pass.
   and 250 ms limits, but were not run here. The actual open, incoming-message,
   and AI result input traces are wired into the existing synthetic integration
   walkthrough and await CI. The unit padded-store test is not that trace.
+
+## Round 2
+
+- Clean focused runs: 82 service tests (permit, replay, transport, REST,
+  Browse basis and AI settlement), 42 Jobs tests, and 2 embeddings tests.
+  The contention fixtures cover six refusals at the Jobs boundary and five
+  after an AI reply; no extra external call is sent. The permit race suite
+  uses real workers and shared-state barriers. The access table checks live
+  placement against the complete predicate and compares row payloads with
+  uncached snapshot presentation. G5 requires an initially visible,
+  supported summary to disappear from both the snapshot and the preview
+  after silent support loss.
+- The latest clean synthetic group run was 5.261 ms group / 6.708 ms batch
+  for disjoint buckets and 3.459 ms / 4.508 ms for overlapping buckets.
+  Exact frames and order passed. The disjoint case still missed 5 ms; the
+  budget is unchanged and the operator gate remains open.
+- Checked timer-started writes: the Jobs pump/timeout and embeddings wake now
+  recover contention; the model probe, local batch admission, daily-limit
+  wake and AI storage retry already have error boundaries. Other scheduled
+  source/secret work goes through guarded database requests.
+- Format, migration drift, OpenAPI drift, build, lint and type checks passed
+  in the final static-unit run. `pnpm verify --only static-unit` was not green:
+  the verification parity fixtures require IPv4 loopback and nested
+  `sandbox-exec`, both denied by this runner. All unit targets passed,
+  including 773 service tests. An earlier run of Conversations'
+  `an impossible prompt finishes one guarded generation and retries only
+  changed inputs` received generation 3 instead of 1; it also reproduced
+  with the checked-in Jobs worker, then passed in the final static-unit run.
+  Integration is CI-only; the
+  browser, native Mac and packaging groups and the operator trials did not run.

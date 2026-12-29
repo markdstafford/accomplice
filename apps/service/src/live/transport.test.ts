@@ -12,7 +12,14 @@ import { EventEmitter } from 'node:events';
 import { sql } from 'drizzle-orm';
 
 import Fastify, { type FastifyReply } from 'fastify';
-import { streamEvent } from '@accomplice/contract';
+import { routes, streamEvent } from '@accomplice/contract';
+import * as conversations from '@accomplice/conversations';
+import { createAttentionLive } from '../attention-live.js';
+import {
+  addMessage,
+  referenceFixture,
+  viewer,
+} from '../reference-resolution.test-support.js';
 import { groupingDateChanged, type ViewHandoff } from '@accomplice/views';
 import {
   ApplicationDatabase,
@@ -989,6 +996,70 @@ test('advance packs cheap steps to the soft target and checks the hard guard eve
   expect(() => advance(costly(), () => work)).toThrow(WorkBudgetExceeded);
 });
 
+test('a costly cold proof page yields at the snapshot turn target and still sends the full body', async () => {
+  vi.useRealTimers();
+  referenceFixture(writer);
+  writer.transaction((tx) => {
+    addMessage(tx, 0, 'Synthetic visible snapshot');
+    tx.db.run(sql`
+      INSERT INTO material_state(material_ref,current_version,accessible)
+      VALUES ('source-message:message-0',1,1)
+    `);
+    const proof = JSON.stringify([
+      [
+        {
+          materialRef: 'source-message:message-0',
+          observedVersion: 1,
+          accessEpoch: 0,
+        },
+      ],
+    ]);
+    tx.db.run(sql`
+      WITH RECURSIVE pages(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM pages WHERE n < 32)
+      INSERT INTO conversation_projected_rows(viewer,address,born,explanations)
+        SELECT ${viewer},printf('%043d',n),1,${proof} FROM pages
+    `);
+  });
+  let cpu = 0;
+  const original = conversations.proveBrowsePlacement;
+  const prove = vi
+    .spyOn(conversations, 'proveBrowsePlacement')
+    .mockImplementation((...args) => {
+      original(...args);
+      cpu += 3;
+    });
+  const stats = { debug: vi.fn(), warn: vi.fn() };
+  const instance = new LiveTransport(
+    reader,
+    new PublicationPermit(),
+    new LiveProviders([{ ...createAttentionLive(), ready: () => true }]),
+    20,
+    stats,
+    undefined,
+    () => cpu,
+  );
+  const socket = new SocketResponse();
+  try {
+    await instance.snapshot('local-all', socket.reply());
+    const snapshot = routes.getViewSnapshot.responses[200].schema.parse(
+      JSON.parse(socket.bytes.map(String).join('')),
+    );
+    expect(snapshot.items).toHaveLength(1);
+    expect(snapshot.items[0]?.fields.title).toBe('Synthetic visible snapshot');
+    expect(
+      prove.mock.results.filter(({ type }) => type === 'return'),
+    ).toHaveLength(32);
+    const admitted = stats.debug.mock.calls
+      .map(([event]) => event)
+      .find(({ code }) => code === 'snapshot_admitted');
+    expect(admitted).toMatchObject({ workMs: 18 });
+    expect(admitted?.turns).toBeGreaterThan(3);
+  } finally {
+    prove.mockRestore();
+    instance.closeStreams();
+  }
+});
+
 test('preview optional work stops at 1.2 s but finishing uses the existing request deadline', async () => {
   let wall = 0;
   let optionalSteps = 0;
@@ -1112,6 +1183,97 @@ test.each([false, true])(
     expect(resumed.events().map(({ type }) => type)).toEqual([
       denied ? 'snapshot-required' : 'caught-up',
     ]);
+  },
+);
+
+test.each(['late join', 'temporary permit refusal'] as const)(
+  'opening Browse proof can reach caught-up after %s',
+  async (scenario) => {
+    vi.useRealTimers();
+    const gate = new PublicationPermit();
+    const run = vi.spyOn(gate, 'run');
+    const firstProof = Promise.withResolvers<void>();
+    const first = new SocketResponse();
+    const late = new SocketResponse();
+    const view = 'local-all';
+    const all = new Set([view]);
+    const isLate = scenario === 'late join';
+    let turns = 0;
+    let cpu = 0;
+    let wall = 0;
+    let proved = false;
+    let refused = false;
+    const provider: LiveProvider = {
+      kind: 'conversation',
+      views: [view],
+      continueProof() {
+        if (++turns === 1 && isLate) {
+          cpu += 12;
+          wall = 1900;
+          firstProof.resolve();
+          return false;
+        }
+        proved = true;
+        return true;
+      },
+      read() {
+        return {
+          view: () => ({ snapshot: () => [] }),
+          visibility: {
+            isVisible: () => true,
+            denied: () => [],
+            withdrawal: () => undefined,
+            project: () => [],
+            prepareRows() {
+              if (proved) return;
+              if (!isLate && !refused) {
+                refused = true;
+                run.mockRejectedValueOnce(new PublicationUnavailable());
+              }
+              throw new BrowseProofPending('placement');
+            },
+          },
+        };
+      },
+    };
+    const instance = new LiveTransport(
+      reader,
+      gate,
+      new LiveProviders([provider]),
+      20,
+      log,
+      undefined,
+      () => cpu,
+      undefined,
+      () => wall,
+    );
+    const { databaseId, head } = reader.readCommitted(readLogHead);
+    const marker = { databaseId, position: head };
+    try {
+      const opening = instance.stream(all, marker, first.reply());
+      if (isLate) {
+        await firstProof.promise;
+        const joining = instance.stream(all, marker, late.reply());
+        // Let the later request attach to the original flight before its next
+        // turn, then pass the first request's deadline but not the second's.
+        await Promise.resolve();
+        wall = 2000;
+        await Promise.all([opening, joining]);
+        expect(first.events().map(({ type }) => type)).toEqual([
+          'snapshot-required',
+        ]);
+        expect(late.events().map(({ type }) => type)).toEqual(['caught-up']);
+        expect(turns).toBe(2);
+      } else {
+        await opening;
+        expect(first.events().map(({ type }) => type)).toEqual(['caught-up']);
+        expect(
+          run.mock.calls.filter(([, , kind]) => kind === 'browse-proof'),
+        ).toHaveLength(2);
+      }
+    } finally {
+      instance.closeStreams();
+    }
   },
 );
 

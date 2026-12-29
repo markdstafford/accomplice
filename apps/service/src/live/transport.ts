@@ -163,7 +163,7 @@ export class LiveTransport {
   readonly #streams = new Set<() => void>();
   readonly #preparing = new Set<AbortController>();
   #closed = false;
-  #proofFlight: Promise<boolean> | undefined;
+  #proofFlight: Promise<void> | undefined;
   #proofWork: 'placement' | 'directory' = 'placement';
 
   #continueBrowse(work: 'placement' | 'directory') {
@@ -182,52 +182,60 @@ export class LiveTransport {
           this.elapsedNow() < deadline
         ) {
           await yieldTurn();
-          if (this.#closed || signal.aborted) break;
-          const done = await this.permit.run(
-            () => {
-              const start = this.workNow();
-              const check = budget(start, this.workNow);
-              return this.reader.readCommitted((db) => {
-                if (!browseGateOpen(db)) return true;
-                const bounded = () => {
-                  check();
-                  if (this.workNow() - start >= turnTargetMs) defer();
-                };
-                try {
-                  do {
+          if (this.#closed || signal.aborted || this.elapsedNow() >= deadline)
+            break;
+          try {
+            const done = await this.permit.run(
+              () => {
+                const start = this.workNow();
+                const check = budget(start, this.workNow);
+                return this.reader.readCommitted((db) => {
+                  if (!browseGateOpen(db)) return true;
+                  const bounded = () => {
+                    check();
+                    if (this.workNow() - start >= turnTargetMs) defer();
+                  };
+                  try {
+                    do {
+                      if (
+                        this.providers.continueProof(
+                          db,
+                          this.#proofWork,
+                          bounded,
+                        )
+                      ) {
+                        check();
+                        return true;
+                      }
+                    } while (this.workNow() - start < turnTargetMs);
+                    return false;
+                  } catch (error) {
+                    if (error instanceof BrowseProofPending) return false;
                     if (
-                      this.providers.continueProof(db, this.#proofWork, bounded)
+                      error instanceof UnprovedBrowseProjection ||
+                      error instanceof UnsafeProjection
                     )
-                      return true;
-                  } while (this.workNow() - start < turnTargetMs);
-                  return false;
-                } catch (error) {
-                  if (error instanceof BrowseProofPending) return false;
-                  if (
-                    error instanceof UnprovedBrowseProjection ||
-                    error instanceof UnsafeProjection
-                  )
-                    return true; // replay the durable fences before the rejection
-                  throw error;
-                }
-              });
-            },
-            signal,
-            'browse-proof',
-          );
-          if (done) return true;
+                      return true; // replay the durable fences before the rejection
+                    throw error;
+                  }
+                });
+              },
+              signal,
+              'browse-proof',
+            );
+            if (done) return;
+          } catch (error) {
+            if (!(
+              error instanceof PublicationUnavailable ||
+              error instanceof WorkBudgetExceeded
+            ))
+              throw error;
+            // Neither refusal disproves placement. Yield and try another turn.
+          }
         }
-      } catch (error) {
-        if (!(
-          error instanceof PublicationUnavailable ||
-          error instanceof WorkBudgetExceeded
-        ))
-          this.log.warn(
-            { code: 'browse_proof_failed' },
-            'Browse proof refused',
-          );
+      } catch {
+        this.log.warn({ code: 'browse_proof_failed' }, 'Browse proof refused');
       }
-      return false;
     };
     this.#proofFlight = run().finally(() => {
       this.#proofFlight = undefined;
@@ -608,6 +616,11 @@ export class LiveTransport {
       for (let restart = 0; restart <= 2;) {
         const body = new RestBody();
         let scope: ReadDatabase | undefined;
+        let elapsedInScope: (() => number) | undefined;
+        const target =
+          viewId !== undefined && previewId === undefined
+            ? fullSnapshotTargetMs
+            : turnTargetMs;
         let fence: Fence | undefined;
         let plan: RestViewRead | undefined;
         let catchingUp = false;
@@ -642,19 +655,23 @@ export class LiveTransport {
                     optionalExpired,
                     undefined,
                     emoji,
+                    () => {
+                      if (!elapsedInScope)
+                        throw new Error('View read outside its turn');
+                      const work = elapsedInScope();
+                      if (work >= maxWorkMs) throw new WorkBudgetExceeded();
+                      if (work >= target)
+                        throw new BrowseProofPending('directory');
+                    },
                   );
                 }
                 scope = db;
+                elapsedInScope = elapsed;
                 try {
-                  return advance(
-                    plan!.steps,
-                    elapsed,
-                    viewId !== undefined && previewId === undefined
-                      ? fullSnapshotTargetMs
-                      : turnTargetMs,
-                  ).done;
+                  return advance(plan!.steps, elapsed, target).done;
                 } finally {
                   scope = undefined;
+                  elapsedInScope = undefined;
                 }
               });
               if (finish() >= maxWorkMs) throw new WorkBudgetExceeded();
@@ -845,10 +862,7 @@ export class LiveTransport {
     };
 
     // `expired`: the opening stream has waited a whole heartbeat interval.
-    const admit = async (
-      expired = false,
-      proofExpired = false,
-    ): Promise<void> => {
+    const admit = async (expired = false): Promise<void> => {
       const admission = await this.permit.run(
         () => {
           if (closed || !checkAdmission(reply)) return;
@@ -904,7 +918,7 @@ export class LiveTransport {
                 : rejection(observedHead, 'not-replayable');
             } catch (error) {
               if (!(error instanceof BrowseProofPending)) throw error;
-              return proofExpired
+              return initial && this.elapsedNow() >= proofDeadline
                 ? rejection(observedHead, 'not-replayable')
                 : error;
             }
@@ -966,9 +980,25 @@ export class LiveTransport {
       if (admission && 'proof' in admission && admission.proof) {
         const proof = this.#continueBrowse(admission.proof);
         if (admission.initial) {
-          const done = await proof;
-          if (!closed)
-            await admit(expired, !done || this.elapsedNow() >= proofDeadline);
+          // A shared run may have started for another request much earlier.
+          // Wait at most our own remaining time, then replay the durable
+          // fences before refusing any still-pending proof.
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              proof,
+              new Promise<void>((resolve) => {
+                timeout = setTimeout(
+                  resolve,
+                  Math.max(0, Math.ceil(proofDeadline - this.elapsedNow())),
+                );
+                timeout.unref();
+              }),
+            ]);
+          } finally {
+            clearTimeout(timeout);
+          }
+          if (!closed) await admit(expired);
         }
       } else if (admission && 'waiting' in admission)
         this.log.debug(

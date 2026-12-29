@@ -1658,11 +1658,20 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `apps/service/src/browse-proof-basis.ts` owns reverse dependencies, deferred work and
   keyed count contributions for the `attention-live.ts` provider; `live/transport.ts`
   owns the single-flight proof turns, Slack expiry wake and same-marker holdback.
-  `view-rest.ts` keeps exact fenced bytes and independently counts corrected cohorts.
+  A shared proof flight is not an opening stream's deadline. Temporary refusals
+  yield; a later stream can join another flight within its own limit.
+  `view-rest.ts` checks the current turn budget inside proof pages, keeps exact
+  fenced bytes, and independently counts corrected cohorts.
   Scoped replacement groups use `view_group_member_order` via Views' `projection.ts`.
 - `live/permit.ts` implements ownership and the writer-side hold watch. The companion
-  `permit-telemetry.ts` publishes numeric samples without waiting for the main isolate.
+  `permit-telemetry.ts` publishes numeric samples without waiting for the main isolate
+  and selects the log fields explicitly.
   `database-worker.ts` maps typed pre-transaction contention to storage unavailable;
-  Jobs defers bookkeeping or expires the original lease without retrying a handler inline.
+  `packages/jobs/src/worker.ts` keeps a locally tracked key until deferred bookkeeping
+  succeeds or the worker drains. It may retry an unstarted publication under the
+  original lease, not the handler. `ai-jobs.ts` retains the returned answer while
+  retrying its unstarted settlement within the original call lifetime.
+  `packages/embeddings/src/embeddings.ts` coalesces a new wake after contention
+  without consuming its pending readiness and recovery state.
 
 See [#258 verification evidence](cheap-live-updates-verification.md) for the local checks and unverified release gates.

@@ -12,6 +12,24 @@ type Telemetry = {
 };
 export type PublicationDiagnostic = GateDiagnostic & Telemetry;
 
+/** Project only the declared fields across the worker log boundary. */
+export function publicationDiagnostic(
+  event: GateDiagnostic,
+  telemetry?: SharedArrayBuffer,
+): PublicationDiagnostic {
+  const { code, writerWaitMs, readerState, readerKind, heldMs, queuedMs } =
+    event;
+  return {
+    code,
+    writerWaitMs,
+    readerState,
+    readerKind,
+    heldMs,
+    queuedMs,
+    ...gateTelemetryAt(telemetry),
+  };
+}
+
 const interval = 100;
 const scale = 1000;
 const tick = () => BigInt(Math.floor(performance.now() * scale));

@@ -1,4 +1,7 @@
-import type { BrowseProofBasis } from './browse-proof-basis.js';
+import {
+  BrowseProofPending,
+  type BrowseProofBasis,
+} from './browse-proof-basis.js';
 import { sql } from 'drizzle-orm';
 import {
   emojiCandidates,
@@ -852,6 +855,7 @@ export function prepareConversationRead(
   report?: (sample: BrowseReconstruction) => void,
   emoji?: PreviewEmojiInput,
   basis?: BrowseProofBasis,
+  checkPreparation: () => void = () => {},
 ): RestViewRead {
   const now = Date.now();
   let status: 200 | 404 = 200;
@@ -882,7 +886,14 @@ export function prepareConversationRead(
       browseInputRevision(db()) !== undefined
     ) {
       try {
-        while (!basis.step(db(), 'directory', () => {})) yield;
+        for (;;) {
+          try {
+            if (basis.step(db(), 'directory', checkPreparation)) break;
+          } catch (error) {
+            if (!(error instanceof BrowseProofPending)) throw error;
+          }
+          yield;
+        }
         certified = new Map(
           viewIds.map((id) => [
             id,

@@ -76,7 +76,7 @@ class SharedPermit {
     if (turn === writer) Atomics.store(this.words, 1, at + grace);
     else {
       Atomics.store(this.words, 2, at);
-      Atomics.store(this.words, 3, BigInt(kinds.indexOf(kind)));
+      Atomics.store(this.words, 3, BigInt(Math.max(0, kinds.indexOf(kind))));
     }
     Atomics.or(this.words, 0, turn);
     Atomics.notify(this.words, 0);
@@ -102,7 +102,7 @@ class SharedPermit {
       (state & (writer | reader) & ~turn) |
       (turn === writer
         ? heldWriter | preferReader
-        : heldReader | (BigInt(kinds.indexOf(kind)) << kindShift));
+        : heldReader | (BigInt(Math.max(0, kinds.indexOf(kind))) << kindShift));
     if (this.swap(state, next)) return next;
   }
 

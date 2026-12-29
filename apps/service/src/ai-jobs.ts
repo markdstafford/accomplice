@@ -36,6 +36,7 @@ import {
   type JobEvent,
   type Jobs,
 } from '@accomplice/jobs';
+import { WriterGateContention } from '@accomplice/store';
 import type {
   ApplicationDatabase,
   DatabaseTransaction,
@@ -170,6 +171,23 @@ function usageOf(
 }
 type Reply = Extract<CallResult, { status: 'response' | 'failure' }>;
 
+/** A refused gate has not entered SQLite. Keep the reply inside this call's
+ * original lifetime and retry only its settlement, not admission or send. */
+async function settleWhenWritable<T>(signal: AbortSignal, write: () => T) {
+  let delay = 10;
+  for (;;) {
+    try {
+      return write();
+    } catch (error) {
+      if (!(error instanceof WriterGateContention) || signal.aborted)
+        throw error;
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      if (signal.aborted) throw error;
+      delay = Math.min(delay * 2, 40);
+    }
+  }
+}
+
 export class AiDispatchWriter {
   readonly #failedSettlements = new Map<string, (() => void)[]>();
   #storageTimer: ReturnType<typeof setTimeout> | undefined;
@@ -284,28 +302,30 @@ export class AiDispatchWriter {
       // Without a permit there is nothing to settle.
       if (!admission) return result;
       try {
-        if (result.status === 'response' || result.status === 'failure') {
-          settle(result, admission);
-          return result;
-        }
-        this.database.transaction((tx) => {
-          const withdrawn = result.status === 'withdrawn';
-          if (withdrawn)
-            this.runtime.withdrawn(
-              tx,
-              request,
-              admission,
-              !!result.unavailable,
+        return await settleWhenWritable(signal, () => {
+          if (result.status === 'response' || result.status === 'failure') {
+            settle(result, admission);
+            return result;
+          }
+          this.database.transaction((tx) => {
+            const withdrawn = result.status === 'withdrawn';
+            if (withdrawn)
+              this.runtime.withdrawn(
+                tx,
+                request,
+                admission,
+                !!result.unavailable,
+              );
+            else this.runtime.interrupted(tx, request, admission);
+            finishCall(
+              tx.db,
+              usageOf(request, admission.target),
+              this.workNow(),
+              withdrawn ? 'failed' : 'indeterminate',
             );
-          else this.runtime.interrupted(tx, request, admission);
-          finishCall(
-            tx.db,
-            usageOf(request, admission.target),
-            this.workNow(),
-            withdrawn ? 'failed' : 'indeterminate',
-          );
+          });
+          return result.status === 'withdrawn' ? { status: 'recheck' } : result;
         });
-        return result.status === 'withdrawn' ? { status: 'recheck' } : result;
       } catch (error) {
         const identity = omit(request, 'inference');
         if (!request.probe && request.basis) {
@@ -330,19 +350,21 @@ export class AiDispatchWriter {
       this.#requests.delete(request.id);
       if (state.basisWait || (state.admission && !request.probe)) {
         try {
-          this.database.transaction((tx) => {
-            if (state.basisWait) this.jobs.retireWake(tx, state.basisWait);
-            if (state.admission && !request.probe)
-              this.jobs.unblock(
-                tx,
-                rejectionCapacityWait(
-                  state.admission.target.connection.id,
-                  request.inference.kind,
-                ),
-              );
-          });
-        } catch {
-          if (state.admission)
+          await settleWhenWritable(signal, () =>
+            this.database.transaction((tx) => {
+              if (state.basisWait) this.jobs.retireWake(tx, state.basisWait);
+              if (state.admission && !request.probe)
+                this.jobs.unblock(
+                  tx,
+                  rejectionCapacityWait(
+                    state.admission.target.connection.id,
+                    request.inference.kind,
+                  ),
+                );
+            }),
+          );
+        } catch (error) {
+          if (state.admission && !(error instanceof WriterGateContention))
             this.runtime.failClosed(state.admission.target.connection.id);
         }
       }

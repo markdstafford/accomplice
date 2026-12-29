@@ -102,7 +102,12 @@ export function selection(root, comparison, rt) {
   };
   function native() {
     if (push || docsOnly())
-      return { service: false, rust: false, nativeFull: false };
+      return {
+        service: false,
+        rust: false,
+        installed: false,
+        nativeFull: false,
+      };
     const nativeFull = Boolean(commonFull);
     const rust =
       nativeFull ||
@@ -114,6 +119,14 @@ export function selection(root, comparison, rt) {
     return {
       service: nativeFull || tests().has(service),
       rust,
+      // Its tests need macOS file tools, so the Linux static-unit group skips them.
+      installed:
+        nativeFull ||
+        changes().some((path) =>
+          /^tools\/(?:reingestion\/|verify\/reingestion-installed\.)/.test(
+            path,
+          ),
+        ),
       nativeFull,
     };
   }
@@ -141,7 +154,10 @@ export function selection(root, comparison, rt) {
         };
       case 'native-mac': {
         const parts = native();
-        return { ...parts, selected: parts.service || parts.rust };
+        return {
+          ...parts,
+          selected: parts.service || parts.rust || parts.installed,
+        };
       }
       default:
         throw new Error('Unknown verification group: ' + name);
@@ -351,6 +367,13 @@ async function nativeMac({ rt, select, plan, setup }) {
   }
   try {
     await everyCheck([
+      () =>
+        plan.installed &&
+        !setup &&
+        rt.node('Installed-app script, on a made-up Mac', [
+          '--test',
+          'tools/verify/reingestion-installed.test.mjs',
+        ]),
       () =>
         plan.service &&
         !setup &&

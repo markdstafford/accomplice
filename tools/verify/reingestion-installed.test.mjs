@@ -11,13 +11,16 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import {
+  confined,
   database,
   notes,
   practice,
+  realHome,
 } from './reingestion-installed.test-support.mjs';
 
 const options = {
@@ -30,8 +33,11 @@ function setUp(t) {
   const mac = practice(root);
   const run = (file, args) =>
     new Promise((resolve) => {
-      execFile(file, args, { env: mac.env }, (error, stdout, stderr) =>
-        resolve({ ok: !error, text: stdout + stderr }),
+      execFile(
+        ...confined(root, file, args),
+        { env: mac.env, cwd: root },
+        (error, stdout, stderr) =>
+          resolve({ ok: !error, text: stdout + stderr }),
       );
     });
   const pass = async (...args) => {
@@ -78,6 +84,43 @@ function setUp(t) {
 
 // Each has its own made-up Mac, and most of the time goes to starting commands.
 describe('installed.sh', { ...options, concurrency: 4 }, () => {
+  test('nothing here can reach the real app, its service or the Keychain', async (t) => {
+    const mac = setUp(t);
+    const outside = mkdtempSync(join(tmpdir(), 'outside-'));
+    t.after(() => rmSync(outside, { recursive: true, force: true }));
+    writeFileSync(join(outside, 'kept'), 'kept');
+    const server = createServer((socket) => socket.end());
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const { port } = server.address();
+    const shell = (command) =>
+      new Promise((resolve) => {
+        execFile(
+          ...confined(mac.root, '/bin/bash', ['-c', command]),
+          { env: mac.env, cwd: mac.root },
+          (error) => resolve(!error),
+        );
+      });
+    assert.ok(await shell('echo works >tmp/inside && cat tmp/inside'));
+    // Harmless even if the sandbox let them through.
+    for (const command of [
+      '/bin/launchctl version',
+      '/usr/bin/security help',
+      '/usr/bin/open -h; [[ $? != 126 ]]',
+      '/usr/bin/osascript -e 1',
+      `echo changed >'${outside}/kept'`,
+      `rm '${outside}/kept'`,
+      `kill -0 ${process.pid}`,
+      `: </dev/tcp/127.0.0.1/${port}`,
+      `ls '${realHome}'`,
+      // Finding the account's name takes a system service; without one it's a number.
+      '[[ "$(id -un)" == *[!0-9]* ]]',
+      'ls /Applications',
+    ])
+      assert.ok(!(await shell(command)), command + ' should be refused');
+    assert.equal(readFileSync(join(outside, 'kept'), 'utf8'), 'kept');
+  });
+
   test('installs beside the old data, and goes all the way back', async (t) => {
     const mac = setUp(t);
     const devPlist = join(
@@ -359,9 +402,8 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     const spare = (command, answers = '') =>
       new Promise((resolve) => {
         const child = execFile(
-          '/bin/bash',
-          [mac.spare, command],
-          { env: mac.env },
+          ...confined(mac.root, '/bin/bash', [mac.spare, command]),
+          { env: mac.env, cwd: mac.root },
           (error, stdout, stderr) =>
             resolve({ ok: !error, text: stdout + stderr }),
         );

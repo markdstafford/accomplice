@@ -159,6 +159,9 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
     choices.has(id) &&
     !(choices.get(id)?.kind === 'mute' && breakthrough.has(id));
   const opened = new Map<string, number>();
+  const openRequests: string[] = [];
+  const scopes = new Map<string, string>();
+  const scopeOf = (id: string) => scopes.get(id) ?? scopeVersion;
   const subscribers = new Set<{
     key: BuiltinViewKey;
     send: (events: StreamEvent[]) => void;
@@ -266,7 +269,7 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
     const activeChoice = choices.get(id) ?? null;
     return {
       itemId: id,
-      scopeVersion,
+      scopeVersion: scopeOf(id),
       activeChoice,
       checking: false,
       suppressed: suppresses(id),
@@ -294,7 +297,7 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
   const readyRow = (row: ViewRow): ViewRow => ({
     ...row,
     action: {
-      scopeVersion,
+      scopeVersion: scopeOf(row.itemRef.id),
       activeChoice: choices.get(row.itemRef.id) ?? null,
       checking: false,
     },
@@ -495,6 +498,20 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
         } satisfies ItemPreview);
       }
       if (init?.method !== 'POST') return missing();
+      if (item[2] === 'open') {
+        const body = JSON.parse(String(init.body)) as { scopeVersion: string };
+        if (body.scopeVersion !== scopeOf(row.itemRef.id))
+          return Response.json(
+            {
+              error: {
+                code: 'attention_scope_changed',
+                message: 'Invented item changed',
+              },
+            },
+            { status: 409 },
+          );
+        openRequests.push(row.itemRef.id);
+      }
       const actionId = crypto.randomUUID();
       const previous = before();
       opened.set(row.itemRef.id, Date.now());
@@ -569,6 +586,9 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
       else arrivals = [row];
       publish(prior, row);
     },
+    /** The item changed, and the app hasn't heard yet. */
+    changeScope: (index: number) =>
+      scopes.set(rows[index]!.itemRef.id, 'W'.repeat(43)),
     viewWrites: () => viewWrites,
     invalidateView: () => {
       position++;
@@ -597,5 +617,8 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
       publish(prior, row);
     },
     opened: (index: number) => opened.has(rows[index]!.itemRef.id),
+    /** How many times the app recorded an open of this item. */
+    opens: (index: number) =>
+      openRequests.filter((id) => id === rows[index]!.itemRef.id).length,
   });
 }

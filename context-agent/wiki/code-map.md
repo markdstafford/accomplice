@@ -1484,7 +1484,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   dwell, the receipt-to-read handoff for pressed state, and temporary markers and notices.
   `triage-session.ts` applies receipt outcomes to its fixed queue, with title capture and withdrawal;
   `triage-mode.tsx` refreshes session-local titles from authorized rows and previews and owns
-  revalidation, item entry focus and dispatch. The UI package’s `triage.tsx` measures rail capacity
+  revalidation, item entry focus and dispatch. It counts visits, so the dwell records one open per
+  visit however often the view reloads. The UI package’s `triage.tsx` measures rail capacity
   from the available height and circle pitch. Only the thread scrolls between header and actions.
   The synthetic live-view stream mirrors service heartbeats so idle previews stay connected. `view-settings.tsx`
   saves Group, Hide empty groups and Pin. `shell/mac-shell.tsx` owns focus return, navigation

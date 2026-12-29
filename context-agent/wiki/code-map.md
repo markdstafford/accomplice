@@ -1426,6 +1426,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   JSON values in steps. See [the populated fixture](populated-view-read-proof.md).
   Its emitted-service and writer fixtures in `apps/service/src/sources/` trace
   reader admission and distinguish nonterminal rebuild turns from final publication.
+  `source-prefix-rebuild.int.test.ts` requires an ungated HTTP snapshot crossing.
+  `live/transport.test.ts` parks only the prepared reader to prove directory
+  admission across publication without relying on polling.
 - `apps/service/src/view-writer.ts` wires transactional ref invalidations and
   authorized conversation transfers. Sources and Participants expose owner pre-write
   hooks. Sources also takes the pre-write account name basis on a grant so direct

@@ -44,14 +44,16 @@ import {
 import { LiveTransport, type RestReadFixture } from './transport.js';
 
 class SocketResponse extends EventEmitter {
+  statusCode?: number;
   headersSent = false;
   shouldKeepAlive = true;
   destroyed = false;
   writableNeedDrain = false;
   writableEnded = false;
   bytes: string[] = [];
-  writeHead(_status: number, readonlyHeaders: Record<string, string>) {
+  writeHead(status: number, readonlyHeaders: Record<string, string>) {
     expect(readonlyHeaders['Cache-Control']).toBe('no-store');
+    this.statusCode = status;
     this.headersSent = true;
   }
   write(data: string) {
@@ -531,10 +533,12 @@ function handoffTransport(fixture: RestReadFixture, startsReady = false) {
   return {
     permit,
     commit() {
-      writer.transaction(({ db }) =>
-        db.run(
-          sql`INSERT INTO config_records VALUES ('ui', 'timeZone', '"UTC"', 1, 0)`,
-        ),
+      writer.transaction((tx) =>
+        mutateScratch(tx, {
+          route: 'setScratchTitle',
+          params: { id: 'one' },
+          body: { title: 'published' },
+        }),
       );
       handoff = pending;
       ready = false;
@@ -552,17 +556,18 @@ function handoffTransport(fixture: RestReadFixture, startsReady = false) {
 }
 
 test.each(['directory', 'snapshot'] as const)(
-  '%s that prepared old bytes waits without a permit and retries from the settled basis',
+  '%s that prepared old bytes waits without a permit and admits the newer head',
   async (route) => {
     const parked = Promise.withResolvers<void>();
     const waiting = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
+    const trace = vi.fn<RestReadFixture['trace']>((event) => {
+      if (event.kind === 'waiting') waiting.resolve();
+    });
     let prepared = false;
     const f = handoffTransport(
       {
-        trace(event) {
-          if (event.kind === 'waiting') waiting.resolve();
-        },
+        trace,
         afterPrepare() {
           if (prepared) return;
           prepared = true;
@@ -573,18 +578,33 @@ test.each(['directory', 'snapshot'] as const)(
       true,
     );
     const socket = new SocketResponse();
+    const oldHead = writer.read(readLogHead).head;
     const result =
       route === 'directory'
         ? transport.listViews(socket.reply())
         : transport.snapshot('local-catch-up', socket.reply());
     await parked.promise;
-    f.commit();
+    // Only the read is parked. Both writer turns take the normal permit.
+    await f.permit.run(() => f.commit());
+    const newHead = writer.read(readLogHead).head;
+    expect(newHead).toBeGreaterThan(oldHead);
     release.resolve();
     await waiting.promise;
     expect(socket.headersSent).toBe(false);
     await f.permit.run(() => f.settle());
     await result;
+    expect(socket.statusCode).toBe(200);
     expect(socket.bytes.map(String)).toEqual(['{"fresh":true}']);
+    expect(trace.mock.calls.map(([event]) => event)).toEqual([
+      { kind: 'waiting', path: '/fixture' },
+      {
+        kind: 'admitted',
+        path: '/fixture',
+        firstHead: oldHead,
+        head: newHead,
+        waitedMs: expect.any(Number),
+      },
+    ]);
     expect(log.debug).toHaveBeenCalledWith(
       expect.objectContaining({ restarts: 1 }),
       expect.any(String),

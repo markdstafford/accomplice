@@ -141,6 +141,17 @@ No PID or health timeout alone qualifies as a proved stop. A retained migration,
 4. Close readers, require a successful non-busy `wal_checkpoint(TRUNCATE)`, close SQLite, sync the receipt and release ownership. Require matching receipt, job exit and the ownership lock before copying. A health-only job with no writable open may prove that fact instead. HTTP disconnect or missing PID is not proof.
 5. On timeout or failed checkpoint, invalidate the nonce and leave app and data unchanged. Say if the old service is still stopping. Resume it non-forcibly only after proved quiescence; if necessary, restart normally and rerun the recorded command in Terminal. Do not force-kill or use a late receipt.
 
+#### Rechecked after #258 merged (main `3e6949e`)
+
+These points settle the "recheck after #258" conditions. Build on the merged main.
+
+- **Migration:** the next free number is **0053**. Add **52** to `priorBrowseSchemas`.
+- **Refused saves:** a save can now fail with `WriterGateContention` without stopping the service. During a stop, treat that as "not yet": retry inside the 30-second budget, and never count it as a clean checkpoint or a finished drain. `writer_gate_timeout` is still fatal, and must not leave a receipt.
+- **Order of the drain:** `Jobs` now keeps retrying a deferred publication or bookkeeping write until its own drain deadline, and an AI reply keeps retrying its settlement while its call is live. Close readers, take the checkpoint and write the receipt only after both have finished or been durably fenced. Keep the job drain inside the 30-second budget.
+- **Restored data:** the new Browse proof lives in memory and is rebuilt from the database at start, so exchanging the data folder needs nothing extra. Never exchange it while a service process is alive.
+- **CI timing:** record times that depend on the runner, and don't assert them. Assert the app's own deadlines with controlled clocks.
+- **Prerequisite:** the pause at `spec.human_review` is over. The owner has approved the design, and delegated this approval to the operator.
+
 #### SQLite backup and release floor
 
 Under ownership, use the existing Browse SQLite backup API and integrity/restore checks. Verify schema, commit boundary, product inventory and displaced bundle; flush the copy and publish the recovery manifest last. Reuse it for migration only if it still matches the locked source. A failed backup leaves app, database and floor unchanged. A fresh empty store has nothing to snapshot.

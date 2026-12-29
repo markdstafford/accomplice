@@ -7,6 +7,13 @@ import type { AiDatabase } from './database-protocol.js';
 const stopMs = 5000;
 const longestDelay = 300_000;
 
+/** For the service log. The reason is one of the fixed codes. */
+export type ReportSignIn = (
+  code: string,
+  login?: string,
+  reason?: string,
+) => void;
+
 /**
  * Runs the sign-ins that the database says are waiting, and removes every
  * private sign-in that it no longer names: a finished or cancelled attempt, a
@@ -29,7 +36,7 @@ export class SignIns {
     private readonly adapters: Adapters,
     /** An attempt has ended, and may have changed an account. */
     private readonly finished: (connectionId: string) => void,
-    private readonly report: (code: string, login?: string) => void,
+    private readonly report: ReportSignIn,
   ) {}
 
   /** Bring this Mac in line with the database. Safe to call at any time. */
@@ -85,12 +92,23 @@ export class SignIns {
     const seen = stop.signal.aborted
       ? undefined
       : await inspect?.(attempt, stop.signal);
-    // Without its program no sign-in starts, so trying again can't help.
+    // These also stop a sign-in from starting, and trying again can't help.
     const unsupported =
-      seen?.kind === 'incompatible' && seen.reason === 'version-unsupported';
+      seen?.kind === 'incompatible' &&
+      (seen.reason === 'version-unsupported' ||
+        seen.reason === 'isolation-unverified');
     const value = late
       ? ({ kind: 'timed-out' } as const)
       : ((signedIn || unsupported) && seen) || { kind: 'unavailable' as const };
+    if (
+      !stop.signal.aborted &&
+      (value.kind === 'incompatible' || value.kind === 'unavailable')
+    )
+      this.report(
+        'claude_sign_in_failed',
+        attempt,
+        value.kind === 'incompatible' ? value.reason : value.kind,
+      );
     // Until this is saved the attempt still counts, so keep trying.
     for (let delay = 1000; late || !stop.signal.aborted; delay *= 2) {
       try {

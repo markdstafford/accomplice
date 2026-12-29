@@ -150,6 +150,10 @@ export const versionText = (
     ? 'This program version is not supported.'
     : `Accomplice needs Claude Code ${requiredVersion ?? '2.1.328'} or later. Install or update it, then ${next}.`;
 
+/** Something in Claude Code is extra, or can't be checked. */
+export const unsafeText = (next: string) =>
+  `Accomplice can't confirm that Claude Code is safe to use. This can happen after Claude Code updates. Update Accomplice, then ${next}.`;
+
 export const heldRequest =
   'A request may have been sent. Accomplice is keeping this check for review.';
 
@@ -218,7 +222,7 @@ export function providerStop(
       return attention(
         "Can't send safely",
         connection.kind === 'claude-subscription'
-          ? "Accomplice can't confirm that Claude Code is safe to use. This can happen after Claude Code updates. Update Accomplice, then choose Check connection."
+          ? unsafeText('choose Check connection')
           : 'This connection cannot safely send this check.',
         'check',
       );

@@ -43,6 +43,19 @@ const live = () => new AbortController().signal;
 const incompatible = (reason: string) => ({ kind: 'incompatible', reason });
 const guard = { name: 'cc-plugin-sec-default', path: 'builtin' };
 const checkedGuard = { ...guard, source: 'cc-plugin-sec-default@builtin' };
+const builtIn = (name: string) => ({
+  name,
+  path: 'builtin',
+  source: name + '@builtin',
+});
+const knownOff = {
+  'cc-plugin-agents-md@builtin': false,
+  'cc-plugin-privacy@builtin': false,
+  'cc-plugin-plugin-authoring@builtin': false,
+  'cc-plugin-flag-gate@builtin': false,
+  'cc-plugin-flag@builtin': false,
+  'cc-plugin-verbs@builtin': false,
+};
 
 function fixture({
   beforeTerminal,
@@ -850,11 +863,7 @@ test('installed adapter attests without a prompt and submits on exactly the chec
         syncClaudeAiPlugins: false,
         syncClaudeAiSkills: false,
         disableBundledSkills: true,
-        enabledPlugins: {
-          'cc-plugin-agents-md@builtin': false,
-          'cc-plugin-privacy@builtin': false,
-          'cc-plugin-plugin-authoring@builtin': false,
-        },
+        enabledPlugins: knownOff,
         disableClaudeAiConnectors: true,
         disableAutoMode: 'disable',
         disableAllHooks: true,
@@ -1370,16 +1379,6 @@ test('unknown fields in the isolation replies still connect', async () => {
 test.each([
   { plugins: [] },
   { plugins: [guard] },
-  {
-    plugins: [
-      checkedGuard,
-      {
-        name: 'cc-plugin-new',
-        path: 'builtin',
-        source: 'cc-plugin-new@builtin',
-      },
-    ],
-  },
   { plugins: undefined },
   { commands: undefined },
   { mcpServers: undefined },
@@ -1409,6 +1408,149 @@ test.each([
     await f.settlePrompts();
     expect(f.prompts).not.toHaveBeenCalled();
     expect(f.close).toHaveBeenCalledOnce();
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+/** What each session was told to turn off, oldest first. */
+const turnedOff = (f: ReturnType<typeof fixture>) =>
+  f.query.mock.calls.map(
+    ([{ options }]) =>
+      (options.settings as { enabledPlugins: Record<string, boolean> })
+        .enabledPlugins,
+  );
+
+test('new built-in plugins are turned off in a new session, which alone gets the prompt', async () => {
+  const f = fixture();
+  const all = [
+    checkedGuard,
+    builtIn('cc-plugin-new'),
+    { ...builtIn('cc-plugin-2'), version: '1.0.0' },
+  ];
+  const off = {
+    ...knownOff,
+    'cc-plugin-new@builtin': false,
+    'cc-plugin-2@builtin': false,
+  };
+  const sessions: { prompts: number; closed: boolean }[] = [];
+  const query = f.query.getMockImplementation()!;
+  f.query.mockImplementation(({ prompt, options }) => {
+    const seen = { prompts: 0, closed: false };
+    sessions.push(seen);
+    const counted = (async function* () {
+      for await (const turn of prompt) {
+        seen.prompts++;
+        yield turn;
+      }
+    })();
+    const session = query({ prompt: counted, options });
+    const { enabledPlugins } = options.settings as {
+      enabledPlugins: Record<string, boolean>;
+    };
+    return Object.assign(session, {
+      reloadPlugins: async () => ({
+        ...f.status,
+        plugins: all.filter(({ source }) => enabledPlugins[source] !== false),
+      }),
+      close: () => {
+        seen.closed = true;
+      },
+    });
+  });
+  const temp = await signedInFolder();
+  try {
+    const seat = await openSeat(f, temp);
+    // The look and the send each needed two sessions.
+    expect(turnedOff(f)).toEqual([knownOff, off, knownOff, off]);
+    expect(sessions.map(({ closed }) => closed)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+    const reply = await seat.submit(
+      { prompt: 'Synthetic input', completionLimit: 4096 },
+      live(),
+    );
+    expect(reply.kind).toBe('complete');
+    await f.settlePrompts();
+    expect(sessions.map(({ prompts }) => prompts)).toEqual([0, 0, 0, 1]);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+const added = builtIn('cc-plugin-new');
+test.each([
+  ['stays on', [checkedGuard, added], [checkedGuard, added], 2],
+  ['is replaced', [checkedGuard, added], [checkedGuard, builtIn('newer')], 2],
+  ['hides a missing guard', [added], [], 2],
+  ['turns off the guard too', [checkedGuard, added], [], 2],
+  ['comes with an outside plugin', [checkedGuard, added, guard], [], 1],
+  [
+    'has another source',
+    [checkedGuard, { ...added, source: 'cc-plugin-new@other' }],
+    [checkedGuard],
+    1,
+  ],
+  [
+    'has another path',
+    [checkedGuard, { ...added, path: '/plugins/new' }],
+    [checkedGuard],
+    1,
+  ],
+  [
+    'has an unknown field',
+    [checkedGuard, { ...added, scope: 'managed' }],
+    [checkedGuard],
+    1,
+  ],
+] as const)(
+  'a new built-in plugin still blocks when it %s',
+  async (_, before, after, count) => {
+    const f = fixture();
+    const reloads = vi
+      .fn()
+      .mockResolvedValue({ ...f.status, plugins: after })
+      .mockResolvedValueOnce({ ...f.status, plugins: before });
+    const query = f.query.getMockImplementation()!;
+    f.query.mockImplementation((input) =>
+      Object.assign(query(input), { reloadPlugins: reloads }),
+    );
+    const temp = await signedInFolder();
+    try {
+      expect(
+        await installedClaude(temp, temp, f.boundary).inspect('usual', live()),
+      ).toEqual(incompatible('isolation-unverified'));
+      await f.settlePrompts();
+      expect(f.prompts).not.toHaveBeenCalled();
+      expect(f.close).toHaveBeenCalledTimes(count);
+      expect(turnedOff(f)).toHaveLength(count);
+      for (const off of turnedOff(f))
+        expect(off).not.toHaveProperty([checkedGuard.source]);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  },
+);
+
+test('a second session has to pass every check itself', async () => {
+  const f = fixture();
+  Object.assign(f.status, { plugins: [checkedGuard, added] });
+  const query = f.query.getMockImplementation()!;
+  f.query.mockImplementation((input) => {
+    if (f.query.mock.calls.length === 2)
+      Object.assign(f.status, { plugins: [checkedGuard], commands: ['other'] });
+    return query(input);
+  });
+  const temp = await signedInFolder();
+  try {
+    expect(
+      await installedClaude(temp, temp, f.boundary).inspect('usual', live()),
+    ).toEqual(incompatible('isolation-unverified'));
+    expect(f.query).toHaveBeenCalledTimes(2);
+    expect(f.boundary.account).toHaveBeenCalledTimes(2);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

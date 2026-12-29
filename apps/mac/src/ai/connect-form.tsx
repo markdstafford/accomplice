@@ -13,7 +13,7 @@ import {
 import { useRef, useState, type FormEvent } from 'react';
 import type { Connection } from './labels.js';
 import { changeConnection, failureText, isKeyRejected } from './use-ai.js';
-import { versionText } from './providers.js';
+import { unsafeText, versionText } from './providers.js';
 
 type NewConnection = Extract<
   RouteInput<'createAiConnection', 'body'>,
@@ -56,11 +56,16 @@ export function signInResult(
     case 'already-connected':
       return 'This account is already connected.';
     case 'failed':
-      return signIn.reason === 'version-unsupported'
-        ? versionText(connection, 'try signing in again')
-        : signIn.reason === 'account-unverified'
-          ? 'Accomplice could not verify this account.'
-          : 'Could not sign in. Try signing in again.';
+      switch (signIn.reason) {
+        case 'version-unsupported':
+          return versionText(connection, 'try signing in again');
+        case 'isolation-unverified':
+          return unsafeText('try signing in again');
+        case 'account-unverified':
+          return 'Accomplice could not verify this account.';
+        default:
+          return 'Could not sign in. Try signing in again.';
+      }
     default:
       return undefined;
   }

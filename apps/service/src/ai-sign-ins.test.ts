@@ -247,24 +247,27 @@ test.each([
   },
 );
 
-test('a sign-in without the program says so', async () => {
+test.each([
+  ['version-unsupported', false],
+  // Settings that the Mac's owner does not control, or an extra plugin.
+  ['isolation-unverified', false],
+  ['isolation-unverified', true],
+] as const)('a sign-in stopped by %s says so', async (reason, signedIn) => {
   const { s, id, before } = await account();
   const attempt = await s.open(id);
   // The sign-in ends at once, and the look afterwards says why.
-  s.shown.set(attempt, {
-    kind: 'incompatible',
-    reason: 'version-unsupported',
-  });
-  s.browsers.get(attempt)!(false);
+  s.shown.set(attempt, { kind: 'incompatible', reason });
+  s.browsers.get(attempt)!(signedIn);
   await s.turn(0);
   expect(s.connection(id).signIn).toMatchObject({
     state: 'failed',
-    reason: 'version-unsupported',
+    reason,
   });
+  expect(s.reports).toEqual([['claude_sign_in_failed', attempt, reason]]);
   // The old account still works, and only the sign-in needs the version.
   expect(s.connection(id)).toMatchObject({
     reason: null,
-    requiredVersion: '2.1.328',
+    ...(reason === 'version-unsupported' && { requiredVersion: '2.1.328' }),
   });
   expect(s.login(id)).toBe(before);
 });

@@ -24,7 +24,7 @@ import {
   type Recipe,
   type SessionObservation,
 } from '@accomplice/ai';
-import { SignIns } from './ai-sign-ins.js';
+import { SignIns, type ReportSignIn } from './ai-sign-ins.js';
 import { routes, type ErrorCode, type OperationId } from '@accomplice/contract';
 import type { ActionIdentity, CommittedReader } from '@accomplice/store';
 import { validBearer } from './access.js';
@@ -104,7 +104,7 @@ export class AiHttp {
     private readonly permits: SendPermits,
     private readonly fetchPort?: AiFetch,
     private readonly permit?: PublicationPermit,
-    report: (code: string, login?: string) => void = () => {},
+    report: ReportSignIn = () => {},
   ) {
     this.#signIns = new SignIns(
       db,

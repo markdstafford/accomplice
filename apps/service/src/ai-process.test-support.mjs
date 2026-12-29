@@ -454,7 +454,7 @@ process.once('message', async (init) => {
     secrets,
     ai,
     lifecycle: { status: 'ready' },
-    version: 'fixture',
+    version: '0.0.0',
     now: Date.now,
     logger: {
       level: 'trace',

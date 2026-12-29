@@ -253,6 +253,11 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `sources.test-support.ts` owns per-test processes, protocol fixtures and copies of a closed
   empty migrated database. The legacy migration and fresh import cases opt out. The large
   import test also reports time and enforces zero queued model work without setup.
+  Fixtures that call `buildApp` directly and probe `/health` (including
+  `sources.test-support.ts`, `history-process.test-support.mjs` and
+  `ai-process.test-support.mjs`) pass the dev version `0.0.0`. The versioned response
+  validator rejects labels like `test` or `fixture` and returns `500 internal_error`
+  even when the database is ready.
   The opt-in `view-read-import-profile.test-support.mjs` preload samples writer CPU
   for committed import pages without changing admission; see the
   [populated read proof](populated-view-read-proof.md#import-page-budget).

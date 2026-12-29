@@ -166,28 +166,28 @@ fn decode(status: u16, body: &[u8], version: &str) -> Result<VerifiedHealth, Nat
         serde_json::from_slice(body).map_err(|_| NativeError::IncompatibleHealth)?;
     let valid = health.version == version
         && health.contract_version == 1
-        && match (
-            status,
-            health.status.as_str(),
-            health.database.as_str(),
-            health.reason.as_deref(),
-        ) {
-            (200, "ready", "ok", None) => true,
-            (503, "starting" | "updating", "unavailable", None) => true,
+        && matches!(
             (
-                503,
-                "error",
-                "unavailable",
-                Some(
-                    "backup_failed"
-                    | "migration_failed"
-                    | "downgrade_blocked"
-                    | "storage_floor_invalid"
-                    | "startup_failed",
-                ),
-            ) => true,
-            _ => false,
-        };
+                status,
+                health.status.as_str(),
+                health.database.as_str(),
+                health.reason.as_deref(),
+            ),
+            (200, "ready", "ok", None)
+                | (503, "starting" | "updating", "unavailable", None)
+                | (
+                    503,
+                    "error",
+                    "unavailable",
+                    Some(
+                        "backup_failed"
+                            | "migration_failed"
+                            | "downgrade_blocked"
+                            | "storage_floor_invalid"
+                            | "startup_failed",
+                    ),
+                )
+        );
     if valid {
         Ok(health)
     } else {

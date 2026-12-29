@@ -234,7 +234,6 @@ fn main() {
             connection::remove_background_service,
             connection::setup_background_service,
             connection::open_login_items,
-            connection::copy_start_command,
             open_slack_setup,
             open_source,
             update_shortcut_hints

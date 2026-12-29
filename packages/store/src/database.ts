@@ -278,7 +278,7 @@ export class ApplicationDatabase {
     if (!this.#dispatching) {
       this.#dispatching = true;
       try {
-        for (let batch; (batch = this.#notifications.shift()); ) {
+        for (let batch; (batch = this.#notifications.shift());) {
           for (const signal of batch) {
             try {
               const result: unknown = signal();

@@ -89,12 +89,10 @@ export class Fixture {
     send(...events: StreamEvent[]): void;
     end(): void;
   }[] = [];
-  info = vi.fn(
-    async (): ReturnType<NativeClient['connectionInfo']> => ({
-      baseUrl: origin,
-      secret,
-    }),
-  );
+  info = vi.fn(async (): ReturnType<NativeClient['connectionInfo']> => ({
+    baseUrl: origin,
+    secret,
+  }));
   start = vi.fn(async () => {});
   unlisten = vi.fn();
   openSlack = vi.fn(async () => {});

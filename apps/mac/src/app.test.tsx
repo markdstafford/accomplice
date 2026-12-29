@@ -4502,21 +4502,21 @@ test('Topics keeps explanations during Slack reconnect and handles Escape inside
   expect(document.activeElement).toBe(toolbarButton('More'));
 });
 
-test('held startup links to the exact offline copyable start command', async () => {
+test('held startup shows the Terminal check command in the window and Settings without starting the service', async () => {
   const service = new Fixture();
   service.native.backgroundStatus = async () => 'maintenance-hold';
-  const copy = vi.fn(async () => {});
-  service.native.copyStartCommand = copy;
+  const check = 'tools/reingestion/installed.sh check';
   await mount(service);
   expect(host.textContent).toContain(
     'Background service paused for app replacement',
   );
-  await act(async () => button('Open Background Service Settings').click());
-  expect(settingsPage().textContent).toContain(
-    '"/Applications/Accomplice.app/Contents/MacOS/accomplice-mac" background-service start-after-replacement',
-  );
-  await act(async () => button('Copy start command').click());
-  expect(copy).toHaveBeenCalledOnce();
+  expect(host.textContent).toContain(check);
+  expect(button('Open Background Service Settings')).toBeUndefined();
+  await act(async () => service.menu?.());
+  await act(async () => button('Background Service').click());
+  expect(settingsPage().textContent).toContain(check);
+  expect(host.textContent).not.toContain('start-after-replacement');
+  expect(button('Copy start command')).toBeUndefined();
   expect(service.start).not.toHaveBeenCalled();
   expect(service.calls).toHaveLength(0);
 });

@@ -1,6 +1,6 @@
 //! Private Terminal coordinator primitives. No window invokes these commands.
 use std::{
-    ffi::{CString, OsString},
+    ffi::{CStr, CString, OsStr, OsString},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::fd::AsRawFd,
@@ -176,7 +176,27 @@ fn directory_identity(path: &Path) -> Result<String, NativeError> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
         .open(path)
         .map_err(|_| invalid())?;
-    let inode = directory.metadata().map_err(|_| invalid())?.ino();
+    let metadata = directory.metadata().map_err(|_| invalid())?;
+    let mut mount = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes the buffer on success.
+    if unsafe { libc::fstatfs(directory.as_raw_fd(), mount.as_mut_ptr()) } != 0 {
+        return Err(invalid());
+    }
+    let mount = unsafe { mount.assume_init() };
+    if !mount.f_mntonname.contains(&0) {
+        return Err(invalid());
+    }
+    // SAFETY: the mount point is NUL-terminated within the statfs buffer.
+    let point = unsafe { CStr::from_ptr(mount.f_mntonname.as_ptr()) };
+    let root = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(OsStr::from_bytes(point.to_bytes()))
+        .map_err(|_| invalid())?;
+    if root.metadata().map_err(|_| invalid())?.dev() != metadata.dev() {
+        return Err(invalid());
+    }
+    // Darwin documents volume attributes only on the mount root.
     let mut attrs = libc::attrlist {
         bitmapcount: libc::ATTR_BIT_MAP_COUNT,
         reserved: 0,
@@ -199,7 +219,7 @@ fn directory_identity(path: &Path) -> Result<String, NativeError> {
     // SAFETY: ATTR_VOL_UUID returns a length and 16 UUID bytes into this buffer.
     if unsafe {
         libc::fgetattrlist(
-            directory.as_raw_fd(),
+            root.as_raw_fd(),
             (&raw mut attrs).cast(),
             (&raw mut volume).cast(),
             size,
@@ -216,7 +236,7 @@ fn directory_identity(path: &Path) -> Result<String, NativeError> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    Ok(format!("{uuid}:{inode}"))
+    Ok(format!("{uuid}:{}", metadata.ino()))
 }
 
 fn exchange_directories(a: &Path, b: &Path) -> Result<(), NativeError> {

@@ -19,7 +19,7 @@ function hold(directory: string): Sqlite.Database {
 
 function release(locks: Sqlite.Database[]): void {
   let failure: unknown;
-  for (let lock; (lock = locks.pop()); ) {
+  for (let lock; (lock = locks.pop());) {
     try {
       lock.close();
     } catch (error) {

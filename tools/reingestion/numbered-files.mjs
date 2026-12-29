@@ -13,6 +13,7 @@ import {
   closeSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   readSync,
   renameSync,
   rmSync,
@@ -20,7 +21,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { releaseVersion } from '../mac/release-version.mjs';
 import { syncPath, syncTree } from './release-files.mjs';
 
@@ -110,8 +111,15 @@ function digest(root) {
   const hash = createHash('sha256');
   const buffer = Buffer.allocUnsafe(1024 * 1024);
   entries(root, (path, s) => {
+    if (s.isSymbolicLink()) {
+      const target = readlinkSync(join(root, path), { encoding: 'buffer' });
+      hash.update(
+        JSON.stringify([path, s.mode, target.toString('hex')]) + '\n',
+      );
+      return;
+    }
     if (!s.isDirectory() && !s.isFile())
-      throw new Error('Unexpected backup entry');
+      throw new Error(`Unexpected backup entry: ${path}`);
     hash.update(
       JSON.stringify([path, s.mode, s.isDirectory() ? null : s.size]) + '\n',
     );
@@ -142,13 +150,14 @@ function productCopy(from, to) {
       continue;
     cpSync(join(from, name), join(to, name), {
       recursive: true,
+      verbatimSymlinks: true,
       errorOnExist: true,
       force: false,
       filter(path) {
         const s = lstatSync(path);
         if (s.isSocket() || s.isFIFO()) return false;
-        if (!s.isDirectory() && !s.isFile())
-          throw new Error('Unexpected product entry');
+        if (!s.isDirectory() && !s.isFile() && !s.isSymbolicLink())
+          throw new Error(`Unexpected product entry: ${relative(from, path)}`);
         return true;
       },
     });
@@ -253,8 +262,9 @@ try {
       break;
     case 'seal': {
       const [root, output, oldHash, targetHash, dataId] = a;
+      const inventory = digest(root);
       syncTree(root);
-      record(output, { oldHash, targetHash, dataId, digest: digest(root) });
+      record(output, { oldHash, targetHash, dataId, digest: inventory });
       break;
     }
     case 'verify': {

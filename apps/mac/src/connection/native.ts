@@ -36,7 +36,6 @@ export interface NativeClient {
   removeBackgroundService?(): Promise<void>;
   setupBackgroundService?(): Promise<void>;
   openLoginItems?(): Promise<void>;
-  copyStartCommand?(): Promise<void>;
   connectionInfo(): Promise<ConnectionInfo>;
   startService(): Promise<void>;
   replacementDisplay?(): Promise<{
@@ -93,9 +92,6 @@ export const nativeClient: NativeClient = {
   },
   async openLoginItems() {
     await tauri().core.invoke('open_login_items');
-  },
-  async copyStartCommand() {
-    await tauri().core.invoke('copy_start_command');
   },
   async connectionInfo() {
     return tauri().core.invoke('connection_info');

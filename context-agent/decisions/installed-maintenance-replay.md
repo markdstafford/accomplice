@@ -14,8 +14,10 @@ coordinator bundle, which remains outside the app and data exchanges.
 - A process exit releases the lock, not the intent. Replay checks the bundle
   and folder identities at both exchange endpoints.
 - The pinned native coordinator identifies data directories by volume UUID and
-  inode. A mount's device number can change after restart and is only suitable
-  for a same-volume check in the current process, not the journal.
+  inode. Read the UUID from the mount root found by `fstatfs` on the open folder,
+  since macOS need not return volume attributes on other folders. Keep the
+  folder's own inode. A mount's device number can change after restart and is
+  only suitable for a same-volume check in the current process, not the journal.
 - The launch agent keeps its existing registration. The numbered service
   waits for an approval tied to its actual PID and start identity; login,
   window reopen and a released v1 hold alone are not authorization.

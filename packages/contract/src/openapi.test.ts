@@ -152,9 +152,8 @@ test('checks nested and resolved request/response schemas, variants and released
   incompatible.components.schemas.putConfig_body!.required!.push('extra');
   incompatible.components.schemas.putConfig_200!.properties!.updatedAtMs!.type =
     'string';
-  incompatible.components.schemas.health_200!.properties!.status!.enum = [
-    'ready',
-  ];
+  incompatible.components.schemas.getAccountParticipant_200!.properties!.kind!.enum =
+    ['person'];
   expect(checkCompatibility(baseline, incompatible)).toEqual(
     expect.arrayContaining([
       expect.stringContaining('new required parameter'),

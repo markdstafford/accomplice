@@ -26,6 +26,8 @@ const repo = fileURLToPath(new URL('../../', import.meta.url));
 const dev = 'com.accomplice.service.dev';
 const jobPlist =
   'Contents/Library/LaunchAgents/com.accomplice.service.installed.plist';
+const aiSettings =
+  'CREATE TABLE IF NOT EXISTS ai_language_settings (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL); INSERT OR IGNORE INTO ai_language_settings VALUES (1, 0)';
 
 const plist = (body) => `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>${body}</dict></plist>`;
@@ -100,9 +102,7 @@ export function database(folder, note) {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(folder, 'accomplice.sqlite'));
   db.exec('CREATE TABLE IF NOT EXISTS made_up (note TEXT)');
-  db.exec(
-    'CREATE TABLE IF NOT EXISTS ai_language_settings (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL); INSERT OR IGNORE INTO ai_language_settings VALUES (1, 0)',
-  );
+  db.exec(aiSettings);
   db.prepare('INSERT INTO made_up VALUES (?)').run(note);
   db.close();
 }
@@ -184,6 +184,8 @@ export function practice(folder) {
   put('state/dev', '101');
   put('state/n', '200');
   put('state/free', '30');
+  // Stop Node's preload package-scope search before it reaches the real home.
+  put('state/package.json', '{}');
   put(
     'state/device.cjs',
     `const fs = require('node:fs');
@@ -192,6 +194,7 @@ const stat = fs.lstatSync;
 const device = fs.readFileSync(${JSON.stringify(join(root, 'state/device'))}, 'utf8');
 fs.lstatSync = (path, options) => {
   const result = stat(path, options);
+  if (!result) return result;
   if (typeof path === 'string' && path.startsWith(${JSON.stringify(profiles + '/')}))
     result.dev = options?.bigint ? BigInt(device) : Number(device);
   return result;
@@ -299,7 +302,7 @@ if [[ -e "$D/browse-preparation.json" ]] || ! cmp -s "$C/schema" "$D/schema"; th
 [[ "$C" == "$APP" || ! -s "$D/accomplice.sqlite" ]] || /usr/bin/sqlite3 "$D/accomplice.sqlite" "INSERT INTO made_up VALUES ('from another copy')" 2>/dev/null || true
 echo '{"pid":'$N',"msg":"service ready"}' >>"$L/service.log"
 cp "$C/version" "$D/ran-version"
-[[ -e "$D/accomplice.sqlite" ]] || touch "$D/accomplice.sqlite"`),
+[[ -e "$D/accomplice.sqlite" ]] || /usr/bin/sqlite3 "$D/accomplice.sqlite" '${aiSettings}'`),
     0o700,
   );
 

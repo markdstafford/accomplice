@@ -9,7 +9,6 @@ fn main() {
         "remove_background_service",
         "setup_background_service",
         "open_login_items",
-        "copy_start_command",
         "open_slack_setup",
         "open_source",
         "open_source_place",

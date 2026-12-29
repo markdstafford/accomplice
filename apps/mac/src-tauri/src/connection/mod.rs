@@ -309,36 +309,3 @@ pub fn open_login_items(
         })
         .map_err(|_| NativeError::Internal)
 }
-
-#[tauri::command]
-pub fn copy_start_command(
-    window: tauri::WebviewWindow,
-    connection: State<'_, Connection>,
-) -> Result<(), NativeError> {
-    main_window(&window)?;
-    if !connection.installed {
-        return Err(NativeError::NotInstalled);
-    }
-    use std::{
-        io::Write,
-        process::{Command, Stdio},
-    };
-    const COMMAND: &str = r#""/Applications/Accomplice.app/Contents/MacOS/accomplice-mac" background-service start-after-replacement"#;
-    let mut copy = Command::new("/usr/bin/pbcopy")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| NativeError::Internal)?;
-    let wrote = copy
-        .stdin
-        .take()
-        .ok_or(NativeError::Internal)?
-        .write_all(COMMAND.as_bytes());
-    let status = copy.wait().map_err(|_| NativeError::Internal)?;
-    if wrote.is_ok() && status.success() {
-        Ok(())
-    } else {
-        Err(NativeError::Internal)
-    }
-}

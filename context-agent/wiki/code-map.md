@@ -297,12 +297,15 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `apps/service/src/background-intent.ts` checks the same record at installed boot only;
   development ignores the intent but shares the account lock. `apps/mac/src/connection/controller.ts` handles the native lifecycle
   before HTTP, and `settings/background-service.tsx` provides the offline controls.
+  A maintenance hold shows the Terminal `installed.sh check` action in both the
+  window and Settings; only legacy offline preparation shows a start command.
 - `connection/maintenance.rs` supplies the pinned Terminal coordinator's checked
-  directory exchange, volume UUID plus inode identity for replay, normal window quit,
-  stop receipt and instance-bound start approval.
+  directory exchange, mount-root volume UUID plus folder inode identity for replay,
+  normal window quit, stop receipt and instance-bound start approval.
 - `tools/reingestion/numbered.sh` replays the journal under the fixed Terminal lock;
   `numbered-files.mjs` handles durable records, recovery inventory and volume budgets.
-  Its product copy omits Claude sign-in pipes and sockets. The first update in
+  Its product copy omits Claude sign-in pipes and sockets, and it copies and seals
+  symbolic links by their text without following them. The first update in
   `installed.sh` keeps its legacy folder copy; `release-files.mjs` syncs its
   contents without opening pipes. A copy failure before pointer publication
   resumes the unchanged legacy app and confirms readiness.

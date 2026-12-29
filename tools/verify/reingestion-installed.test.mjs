@@ -9,9 +9,11 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
@@ -504,6 +506,12 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     ).trim();
     assert.ok(lstatSync(join(legacy, 'data', pipePath)).isFIFO());
     assert.ok(lstatSync(join(mac.data, pipePath)).isFIFO());
+    const links = [
+      ['latest', 'missing.log'],
+      ['external', mac.put('outside.log', 'outside the data folder')],
+    ];
+    for (const [name, target] of links)
+      symlinkSync(target, join(mac.data, loginPath, name));
     database(mac.data, 'made with A');
     await mac.refuse(
       /strictly newer/,
@@ -519,6 +527,8 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     );
     assert.ok(!existsSync(join(saved, pipePath)));
     assert.ok(lstatSync(join(mac.data, pipePath)).isFIFO());
+    for (const [name, target] of links)
+      assert.equal(readlinkSync(join(saved, loginPath, name)), target);
     database(mac.data, 'made with B');
     assert.match(
       await mac.pass('undo-update'),
@@ -529,6 +539,8 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     assertAI(mac.data, 0);
     assert.ok(!existsSync(join(mac.data, pipePath)));
     assert.ok(existsSync(join(mac.data, loginPath, 'settings.json')));
+    for (const [name, target] of links)
+      assert.equal(readlinkSync(join(mac.data, loginPath, name)), target);
     const [displaced] = mac.kept('Accomplice-displaced-');
     assert.ok(lstatSync(join(mac.profiles, displaced, pipePath)).isFIFO());
     assert.deepEqual(notes(join(mac.profiles, displaced)), [
@@ -647,6 +659,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     remove(mac, 'fail-exchange-app');
     mac.put('state/interrupt-exchange-app');
     await mac.refuse(/exchange_failed/, 'update', image);
+    remove(mac, 'interrupt-exchange-app');
     assert.equal(mac.version(), 'release-1.1.0');
     await mac.refuse(/unfinished/, 'undo-update');
     await mac.pass('update');
@@ -869,6 +882,11 @@ test('numbered file records reject equal releases and verify the published produ
     join(dir, 'live', 'claude-sign-ins', 'fixture-login', 'running'),
   ]);
   assert.equal(pipe.status, 0, pipe.stderr.toString());
+  const login = join('claude-sign-ins', 'fixture-login');
+  const outside = join(dir, 'outside.log');
+  writeFileSync(outside, 'outside the data folder');
+  symlinkSync(outside, join(dir, 'live', login, 'external'));
+  symlinkSync('missing.log', join(dir, 'live', login, 'latest'));
   const files = fileURLToPath(
     new URL('../reingestion/release-files.mjs', import.meta.url),
   );
@@ -881,9 +899,14 @@ test('numbered file records reject equal releases and verify the published produ
     'claude-sign-ins',
     'settings.json',
   ]);
-  assert.deepEqual(
-    readdirSync(join(dir, 'saved', 'claude-sign-ins', 'fixture-login')),
-    [],
+  assert.deepEqual(readdirSync(join(dir, 'saved', login)).sort(), [
+    'external',
+    'latest',
+  ]);
+  assert.equal(readlinkSync(join(dir, 'saved', login, 'external')), outside);
+  assert.equal(
+    readlinkSync(join(dir, 'saved', login, 'latest')),
+    'missing.log',
   );
   assert.equal(
     run('seal', 'saved', 'verified.json', 'abcdef', 'defabc', folderIdentity)
@@ -894,9 +917,38 @@ test('numbered file records reject equal releases and verify the published produ
     run('verify', 'saved', 'verified.json', 'abcdef', 'defabc').status,
     0,
   );
+  writeFileSync(outside, 'changed target');
+  assert.equal(
+    run('verify', 'saved', 'verified.json', 'abcdef', 'defabc').status,
+    0,
+  );
+  const latest = join(dir, 'saved', login, 'latest');
+  rmSync(latest);
+  symlinkSync('another.log', latest);
+  assert.equal(
+    run('verify', 'saved', 'verified.json', 'abcdef', 'defabc').status,
+    1,
+  );
+  rmSync(latest);
+  symlinkSync('missing.log', latest);
   writeFileSync(join(dir, 'saved', 'settings.json'), '{"changed":true}');
   assert.equal(
     run('verify', 'saved', 'verified.json', 'abcdef', 'defabc').status,
     1,
+  );
+  const unexpected = join(login, 'running');
+  renameSync(join(dir, 'live', unexpected), join(dir, 'saved', unexpected));
+  const rejected = run(
+    'seal',
+    'saved',
+    'untrusted.json',
+    'abcdef',
+    'defabc',
+    folderIdentity,
+  );
+  assert.equal(rejected.status, 1);
+  assert.equal(
+    rejected.stderr.trim(),
+    `Unexpected backup entry: ${unexpected}`,
   );
 });

@@ -2004,6 +2004,68 @@ test('writer permit contention defers a claim and recovers an unstarted publicat
   await stop;
 });
 
+test.each(['rejected-access', 'rejected-superseded'] as const)(
+  '%s reconciles a deferred result without needing another writer permit',
+  async (rejection) => {
+    const { db, jobs, clock, queue, define, rows, history, fatal } = harness();
+    db.transaction((tx) =>
+      tx.db.run(sql`CREATE TABLE reconciled (id INTEGER)`),
+    );
+    const transaction = db.transaction.bind(db);
+    let refuse = false;
+    const reject = () => {
+      // This turn has the permit, but a separate reconciliation save would
+      // be refused. Both completion and the follow-up must commit now.
+      refuse = true;
+      return false;
+    };
+    const publish = vi.fn();
+    const handler = vi.fn((ctx: JobContext) => {
+      refuse = true;
+      ctx.commitIfCurrent(
+        {
+          accessIntact: rejection === 'rejected-access' ? reject : () => true,
+          notSuperseded:
+            rejection === 'rejected-superseded' ? reject : () => true,
+          inputsUnchanged: () => true,
+          onRejected(tx, outcome) {
+            expect(outcome).toBe(rejection);
+            expect(jobs.status(tx.db, ctx.job.id)).toBe('done');
+            tx.db.run(sql`INSERT INTO reconciled VALUES (${ctx.job.id})`);
+          },
+        },
+        publish,
+      );
+    });
+    define(handler);
+    const id = queue(1);
+    jobs.start();
+    vi.spyOn(db, 'transaction').mockImplementation((write) => {
+      if (refuse) throw new WriterGateContention();
+      return transaction(write);
+    });
+    await clock.to();
+    expect(rows()[0]?.state).toBe('running');
+
+    refuse = false;
+    await clock.to(clock.time + 10);
+    expect(refuse).toBe(true);
+    expect(rows()[0]?.state).toBe('done');
+    expect(history()).toEqual([
+      expect.objectContaining({ outcome: rejection }),
+    ]);
+    expect(db.read((read) => read.all(sql`SELECT id FROM reconciled`))).toEqual(
+      [{ id }],
+    );
+    expect(handler).toHaveBeenCalledOnce();
+    expect(publish).not.toHaveBeenCalled();
+    expect(fatal.count).toBe(0);
+    const stop = jobs.stop();
+    await clock.to();
+    await stop;
+  },
+);
+
 test.each(['finalization', 'destination timeout'] as const)(
   '%s keeps the running key tracked past the first four contended saves',
   async (stage) => {

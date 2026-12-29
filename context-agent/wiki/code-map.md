@@ -1669,7 +1669,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `database-worker.ts` maps typed pre-transaction contention to storage unavailable;
   `packages/jobs/src/worker.ts` keeps a locally tracked key until deferred bookkeeping
   succeeds or the worker drains. It may retry an unstarted publication under the
-  original lease, not the handler. `ai-jobs.ts` retains the returned answer while
+  original lease, not the handler. `packages/jobs/src/queue.ts` marks domain-rejected
+  attempts done and runs `DomainGuards.onRejected` in that same transaction. Reply checks,
+  generated aims, outcome evidence and original recovery reconcile current obligations there.
+  `ai-jobs.ts` retains the returned answer while
   retrying its unstarted settlement within the original call lifetime.
   `packages/embeddings/src/embeddings.ts` coalesces a new wake after contention
   without consuming its pending readiness and recovery state.

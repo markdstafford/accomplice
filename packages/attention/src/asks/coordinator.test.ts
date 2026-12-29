@@ -1,5 +1,6 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { blocked } from '@accomplice/jobs';
+import { WriterGateContention } from '@accomplice/store';
 import { eq, sql } from 'drizzle-orm';
 import {
   deferred,
@@ -328,6 +329,99 @@ test('ordinary updates keep the accepted ask stale and coalesce one newer genera
     expect(f.ledger(address)).toEqual(original);
     expect(f.slot(address).provenance?.details).toMatchObject({
       messagesRead: [{ id: intro }, { id: detail }],
+    });
+  } finally {
+    late.resolve();
+    next.resolve();
+    await f.stop();
+  }
+});
+
+test('a refused reply-check save recovers when a different message changes before retry', async () => {
+  const late = deferred();
+  const next = deferred();
+  const f = modelFixture();
+  try {
+    const intro = f.post(1, 'Request a launch date');
+    const detail = f.post(2, 'Original context');
+    f.jobs.start();
+    await f.advance();
+    const address = f.address(intro);
+    const original = f.ledger(address);
+    expect(original).toMatchObject({ state: 'set', checking: false });
+    const owner = () => f.db.read((db) => rowState(db, viewer, address)!);
+    const generate = f.asks.getMockImplementation()!;
+    f.asks
+      .mockImplementationOnce(async (input) => {
+        await late.promise;
+        return {
+          decisions: [
+            {
+              status: 'handled',
+              askId: input.prior[0]!.id,
+              reason: 'answered-by-user',
+              witnessMessageIds: [input.triggeringReply],
+            },
+          ],
+        };
+      })
+      .mockImplementationOnce(async (input) => {
+        await next.promise;
+        return generate(input);
+      });
+    const reply = f.post(3, 'Tuesday', true);
+    await f.advance(1);
+    expect(f.asks.mock.calls[1]?.[0].triggeringReply).toBe(reply);
+    const { pendingGeneration, triggerJobId } = owner();
+    expect(f.ledger(address).checking).toBe(true);
+
+    const refuse = vi.fn(() => {
+      throw new WriterGateContention();
+    });
+    const writer = vi.spyOn(f.db, 'transaction');
+    // Refuse the original save and the worker's first immediate retry.
+    writer.mockImplementationOnce(refuse).mockImplementationOnce(refuse);
+    late.resolve();
+    await f.advance(1);
+    expect(refuse).toHaveBeenCalledTimes(2);
+
+    f.post(2, 'Edited context', false, false, {
+      kind: 'edited',
+      edited: '4.000001',
+    });
+    expect(owner()).toMatchObject({ pendingGeneration, triggerJobId });
+    writer.mockImplementationOnce(refuse);
+    await f.advance(10);
+    expect(refuse).toHaveBeenCalledTimes(3);
+    expect(owner().triggerJobId).toBe(triggerJobId);
+    expect(f.asks).toHaveBeenCalledTimes(2);
+
+    await f.advance(25);
+    expect(
+      f.db.read((db) =>
+        db.get(
+          sql`SELECT outcome FROM job_attempts WHERE job_id = ${triggerJobId}`,
+        ),
+      ),
+    ).toEqual({ outcome: 'rejected-superseded' });
+    expect(owner().triggerJobId).not.toBe(triggerJobId);
+    expect(f.asks.mock.calls[2]?.[0]).toMatchObject({
+      triggeringReply: reply,
+      messages: expect.arrayContaining([
+        expect.objectContaining({ id: detail, text: 'Edited context' }),
+      ]),
+    });
+    expect(f.ledger(address)).toMatchObject({ state: 'set', handled: [] });
+    next.resolve();
+    await f.advance();
+    expect(owner()).toMatchObject({
+      pendingGeneration: null,
+      triggerJobId: null,
+    });
+    expect(f.ledger(address)).toMatchObject({
+      state: 'set',
+      checking: false,
+      handled: [],
     });
   } finally {
     late.resolve();

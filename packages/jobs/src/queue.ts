@@ -1229,8 +1229,22 @@ export class Queue {
           if (
             checked === 'rejected-access' ||
             checked === 'rejected-superseded'
-          )
+          ) {
+            const now = this.now();
+            if (!this.#owns(tx, claim, now)) return 'rejected-lease';
+            this.#terminal(tx, row, now, 'done', checked);
+            // Reconciliation sees the finished attempt, but cannot be left
+            // behind by a second permit acquisition or a crash between saves.
+            const reconcile = guards.onRejected;
+            if (reconcile) {
+              assertSynchronousCallback(reconcile);
+              assertSynchronousResult(reconcile.call(guards, tx, checked));
+              if (this.now() >= claim.leaseExpiresAt)
+                throw expiredDuringPublication;
+            }
+            this.#signal(tx, 'commit', row, checked);
             return checked;
+          }
           stale = checked === 'committed-stale';
         }
 
@@ -1292,18 +1306,6 @@ export class Queue {
     }
     if (outcome === 'blocked')
       this.finalize(claim, { kind: 'blocked', reason: blocked! }, false);
-    if (outcome === 'rejected-access' || outcome === 'rejected-superseded') {
-      const rejection = outcome;
-      const recorded = this.database.transaction((tx) => {
-        const now = this.now();
-        const row = this.#owns(tx, claim, now);
-        if (!row) return false;
-        this.#terminal(tx, row, now, 'done', rejection);
-        this.#signal(tx, 'commit', row, rejection);
-        return true;
-      });
-      if (!recorded) outcome = 'rejected-lease';
-    }
     if (outcome === 'rejected-lease')
       this.log({
         event: 'commit',

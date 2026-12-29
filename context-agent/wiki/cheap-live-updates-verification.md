@@ -59,3 +59,27 @@ Do not treat a successful focused run as a release pass.
   with the checked-in Jobs worker, then passed in the final static-unit run.
   Integration is CI-only; the
   browser, native Mac and packaging groups and the operator trials did not run.
+
+## Round 3
+
+- The reply-check regression refused the original save and its first retry,
+  edited another message without changing the reply, and refused another retry.
+  Before the fix, the old job finished but still owned the pending check. With
+  the fix, its rejection creates the successor in the same commit. The successor
+  sees the edit and clears the marker without a seed or restart; the old
+  result never publishes. Jobs also tests access and supersession separately,
+  refusing any second permit acquisition after the rejection is detected.
+- The clean `pnpm verify --only static-unit` run passed format, drift, build,
+  lint and type checks and the Jobs (45), Attention (205), Lifecycle (7) and
+  Service (773) unit suites. Static-unit was not green: parity fixtures were
+  blocked by IPv4 loopback and nested `sandbox-exec` restrictions, and the
+  previously reproduced Conversations test for an impossible prompt again
+  observed generation 3 instead of 1. That case passed in the focused rerun.
+  Use the declared typecheck target or `tsc --noEmit`; building package test
+  configs with bare `tsc -b` can leave JavaScript beside TypeScript and give
+  Vitest mixed module instances. Those local outputs were removed before the
+  clean run. Integration is CI-only; browser, native Mac and packaging were
+  not run for this backend change. Operator trials are still outstanding.
+- No group implementation or budget changed. The previous disjoint synthetic
+  miss, 5.261 ms vs. 5 ms, remains open. Measure the operator's real AI move
+  and overlapping case before deciding whether more optimization is needed.

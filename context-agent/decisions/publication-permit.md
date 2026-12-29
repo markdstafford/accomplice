@@ -11,6 +11,7 @@ superseded_by: null
 - A queued reader does not hold SQLite. The writer should not stop the service when the main thread is temporarily unscheduled.
 - A save expires after one second. A younger owner is watched separately on its own one-second deadline by the writer isolate, including during later blocking waits.
 - Release matches the acquisition and can latch its own overlong watched hold before a successor, even if the watcher has not run.
+- Jobs records a domain rejection and reconciles current obligations in the same transaction. A deferred save still runs that reconciliation; it does not need a second permit or another model call for the rejected input.
 
 **Constraints:** Contention is a pre-transaction storage result, not permission to rerun the whole action. Retry the unstarted publication or AI settlement only inside the original lease or call deadline. Keep the claim tracked until deferred bookkeeping succeeds, without holding a runnable slot or renewing a finished handler's lease. On drain, a claim still running is recovered by the next worker as before. Keep the FIFO, fixed diagnostic kinds/fields and the reader CPU guard. No SQLite from the permit watch, telemetry or CAS.
 

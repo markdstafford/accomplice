@@ -350,6 +350,7 @@ async function start({
         personalTopics?.vectorPublished(tx, ref);
       },
       madeUpVectors,
+      (tx) => conversations?.grouping?.similarityReady(tx),
     );
     const { embeddings } = vectorWork;
     const properties = new Properties(db, jobs, {

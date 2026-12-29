@@ -303,13 +303,32 @@ on main missed an 8-second wait on a Linux runner. Judge jobs stay `normal`.
 
 Query `conversation_grouping_work` for generations, admitted signals, and closed
 guard codes. `witness_budget` is a completed guard, not a provider failure.
-Unchanged startup scans do not advance its generation. `pending_vectors` waits
-for a publication, serving-space change, or startup reconciliation, not a poll
-while the model downloads. Explicit signals do not wait for vectors. Route setup
+`pending_vectors` waits for a publication or a usable serving observation,
+not a poll while the model downloads. An answered pair awaiting similarity instead
+keeps its state and proof, with an indexed input dependency
+`grouping:similarity-readiness-recheck`. This marker is never evidence and does
+not count as a vector hold. Serving readiness queues a distinct scope key; it
+does not reopen the grouping seed or wake topics. The scope reads newest unit
+end time first, followed by work key, then commits at most 32 keys with a 10 ms
+soft budget and resumes at the last processed key. Only a readiness edge with
+true waits resets vector grace. A synthetic 1,024-row backlog measured permit
+holds at p95/max 1.149/2.193 ms for 64 readiness transactions and 13.151/18.183 ms
+for 41 scope commits. The 10 ms check is between keys; finishing a key and
+committing can exceed it. These are measurements, not CI thresholds.
+Explicit signals do not wait for vectors. Route setup
 uses Jobs' `needs-setup:route:grouping-judge`; both prompts use that existing task.
 Use job status and usage outcomes to distinguish placement delay, blocked
 setup, failed validation, and in-flight grouping work. Don't log prompts,
 model reasons, excerpts, or raw provider errors.
+
+A pair's `input_revision` tracks the last question evaluated or attempted.
+`cursor.answeredQuestion` and `judgment` track its last valid answer. The question uses
+normalized text, source message times, prompt/citations, non-vector witnesses and
+access epochs. Exact versions and source gate state fence a live capture but
+similarity score, space, recurrence proof and vector versions do not identify a question.
+Definitive ineligibility withdraws the pair's owned effect, not its answer. On
+requalification, validate citations and apply the saved answer with current support.
+Do not rewrite the historical judgment or count reuse as judge progress.
 
 Proof covers the authorized read set and the ground for the effect, not just
 the IDs cited by the model. Only the admitted explanation witnesses leave the

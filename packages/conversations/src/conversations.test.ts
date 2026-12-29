@@ -82,6 +82,8 @@ import {
   groupingParts,
 } from './schema/grouping.js';
 import { project } from './visibility/replay.js';
+import { workKey } from './candidates/signals.js';
+import type { VectorPair } from './grouping/ports.js';
 import type { AuthorLookup } from './visibility/properties.js';
 import type { GeneratedOptions } from './generated/jobs.js';
 import { shortTask } from './generated/definitions.js';
@@ -113,10 +115,13 @@ function fixture(
   rebuild?: {
     options?: ConstructorParameters<typeof Jobs>[1];
     trace?: ConstructorParameters<typeof Conversations>[9];
+    beforeWrite?: () => () => void;
   },
 ) {
   const db = new ApplicationDatabase(
     typeof file === 'string' ? file : file.path,
+    Date.now,
+    rebuild?.beforeWrite ? { beforeWrite: rebuild.beforeWrite } : {},
   );
   db.migrate(undefined, typeof file === 'string' ? undefined : file.through);
   registerSourceChanges(db);
@@ -2054,6 +2059,15 @@ function timedGrouping(
   file = ':memory:',
   bind = true,
   generated?: GeneratedOptions,
+  {
+    vectors,
+    authors,
+    beforeWrite,
+  }: {
+    vectors?: GroupingVectors;
+    authors?: AuthorLookup;
+    beforeWrite?: () => () => void;
+  } = {},
 ) {
   const f = fixture(
     file,
@@ -2061,10 +2075,11 @@ function timedGrouping(
     true,
     () => Date.now(),
     judge,
-    undefined,
-    undefined,
+    vectors,
+    authors,
     generated,
     {
+      ...(beforeWrite && { beforeWrite }),
       options: {
         random: () => 0,
         ...(log && { log }),
@@ -3008,6 +3023,646 @@ test('vector publication resumes the 72-hour, 0.65 similarity obligation without
     await f.jobs.stop();
   }
 });
+
+const recheckRef = 'grouping:similarity-readiness-recheck';
+
+function readinessPair(judge: GroupingJudge, explicit = false) {
+  groupingTime();
+  let result: VectorPair = { status: 'pending' };
+  let position = 0;
+  const f = timedGrouping(judge, undefined, ':memory:', true, undefined, {
+    vectors: {
+      changed: () => ++position,
+      compare: () => result,
+    },
+    authors: (db, ref) => {
+      const account = db
+        .select()
+        .from(sourceAccounts)
+        .where(eq(sourceAccounts.identifier, ref.identifier))
+        .get();
+      return (
+        account && {
+          id: account.id,
+          kind: 'person',
+          material: ['source-account:' + account.id],
+          accounts: [account.id],
+        }
+      );
+    },
+  });
+  f.db.transaction((tx) => {
+    for (const name of ['person', 'other'])
+      f.records.account(
+        tx,
+        {
+          ...identity(name),
+          kind: 'person',
+          link: null,
+          sourceVersion: version(1),
+        },
+        Date.now(),
+      );
+  });
+  f.channel('A');
+  f.channel('B', 'private-channel');
+  const author = identity('person');
+  const first = { ...message('A', '1.000000'), author };
+  const second = {
+    ...(explicit
+      ? citing('B', '2.000000', 'A/1.000000')
+      : message('B', '2.000000')),
+    author,
+  };
+  const a = f.write(first),
+    b = f.write(second);
+  const tick = () => vi.advanceTimersByTimeAsync(1_000);
+  const vector = (score: number, generation = 1): VectorPair => ({
+    status: 'ready',
+    score,
+    space: 'serving-' + generation,
+    versions: [generation, generation],
+    support: [],
+  });
+  const wake = () =>
+    f.db.transaction((tx) => f.conversations.grouping!.similarityReady(tx));
+  const setVector = (value: VectorPair) => {
+    result = value;
+  };
+  const change = async (value: VectorPair) => {
+    setVector(value);
+    f.db.transaction((tx) => {
+      const p = tx.db
+        .select()
+        .from(groupingParts)
+        .where(eq(groupingParts.anchor, a))
+        .get()!;
+      f.conversations.grouping!.vectorChanged(tx, p.id);
+    });
+    await tick();
+  };
+  const pair = () => pairWorks(f)[0]!;
+  const support = (role: 'proof' | 'input') => {
+    const { key } = pair();
+    return f.db.read((db) =>
+      db
+        .select()
+        .from(groupingSupport)
+        .where(eq(groupingSupport.key, key))
+        .all()
+        .filter((row) => row.role === role),
+    );
+  };
+  const marker = () => support('input').find((item) => item.ref === recheckRef);
+  const effects = () => {
+    const { key } = pair();
+    return f.db.read((db) =>
+      db.all(sql`
+      SELECT * FROM conversation_grouping_effects WHERE work_key = ${key}`),
+    );
+  };
+  const joined = () => {
+    const view = f.read(f.address(a));
+    return view.kind === 'row' && view.row.visibleMessageIds.includes(b);
+  };
+  f.jobs.start();
+  return {
+    f,
+    a,
+    b,
+    first,
+    second,
+    tick,
+    vector,
+    wake,
+    setVector,
+    change,
+    pair,
+    support,
+    marker,
+    effects,
+    joined,
+  };
+}
+
+test.each([
+  ['explicit, same', true, 'same'],
+  ['explicit, neither', true, 'neither'],
+  ['similarity only', false, 'same'],
+] as const)(
+  'keeps the last answer independently of admission and proof: %s',
+  async (_label, explicit, relation) => {
+    const prompts: string[] = [];
+    const r = readinessPair(
+      scripted((prompt, ids) => {
+        prompts.push(prompt);
+        return { ...same(ids), relation };
+      }),
+      explicit,
+    );
+    try {
+      await r.tick();
+      if (!explicit) {
+        expect(pairWorks(r.f)).toEqual([]);
+        expect(prompts).toEqual([]);
+        await r.change(r.vector(0.2));
+        expect(pairWorks(r.f)).toEqual([]);
+        await r.change({ status: 'pending' });
+        r.setVector(r.vector(0.8));
+        r.wake();
+        await r.tick();
+      }
+      const { judgment, revision, cursor } = r.pair();
+      const effects = r.effects();
+      const proof = r.support('proof');
+      expect(JSON.parse(cursor!)).toEqual({ answeredQuestion: revision });
+      expect(r.joined()).toBe(relation === 'same');
+
+      await r.change(r.vector(0.9, 2));
+      expect(r.pair()).toMatchObject({
+        judgment,
+        revision,
+        admitted: expect.arrayContaining([
+          expect.objectContaining({
+            space: 'serving-2',
+            score: 0.9,
+            versions: [2, 2],
+          }),
+        ]),
+      });
+      expect(r.effects()).toEqual(effects);
+      await r.change({ status: 'pending' });
+      expect(r.pair()).toMatchObject({
+        state: 'judged',
+        judgment,
+        revision,
+        cursor,
+      });
+      expect(r.marker()).toMatchObject({ version: null, accessEpoch: null });
+      expect(r.effects()).toEqual(effects);
+      expect(r.support('proof')).toEqual(proof);
+
+      for (const disqualified of [r.vector(0.2), { status: 'none' } as const]) {
+        await r.change(disqualified);
+        expect(r.pair()).toMatchObject({ judgment, revision, cursor });
+        expect(r.marker()).toBeUndefined();
+        expect(r.joined()).toBe(explicit && relation === 'same');
+        await r.change({ status: 'pending' });
+        expect(r.joined()).toBe(explicit && relation === 'same');
+        r.setVector(r.vector(0.95, 3));
+        r.wake();
+        await r.tick();
+        expect(r.pair()).toMatchObject({
+          state: 'judged',
+          judgment,
+          revision,
+          cursor,
+        });
+        expect(r.joined()).toBe(relation === 'same');
+      }
+      expect(prompts).toHaveLength(1);
+      expect(groupingClock(r.f).judgeProgress).toBe(1);
+    } finally {
+      await stopGrouping(r.f);
+    }
+  },
+);
+
+test.each(['ready', 'pending', 'below'] as const)(
+  'a sent question publishes only under current or still-confirmed admission: %s',
+  async (transition) => {
+    let release = () => {};
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls = vi.fn(async (_prompt: string, ids: string[]) => {
+      await barrier;
+      return same(ids);
+    });
+    const r = readinessPair(scripted(calls));
+    try {
+      await r.tick();
+      r.setVector(r.vector(0.8));
+      r.wake();
+      await r.tick();
+      expect(calls).toHaveBeenCalledTimes(1);
+      await r.change(
+        transition === 'pending'
+          ? { status: 'pending' }
+          : r.vector(transition === 'below' ? 0.1 : 0.9, 2),
+      );
+      release();
+      await r.tick();
+      expect(r.joined()).toBe(transition !== 'below');
+      expect(!!r.marker()).toBe(transition === 'pending');
+      expect(calls).toHaveBeenCalledTimes(1);
+      if (transition === 'pending') {
+        const judgment = r.pair().judgment;
+        r.setVector(r.vector(0.9, 3));
+        r.wake();
+        await r.tick();
+        expect(r.pair().judgment).toBe(judgment);
+        expect(r.marker()).toBeUndefined();
+        expect(calls).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      release();
+      await stopGrouping(r.f);
+    }
+  },
+);
+
+test('handoff cannot send a similarity-only question that became pending during preparation', async () => {
+  let release = () => {};
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const prepares = vi.fn();
+  const sends = vi.fn((_input: string, ids: string[]) => same(ids));
+  const answer = scripted(sends);
+  const judge: GroupingJudge = async (
+    ctx,
+    input,
+    schema,
+    guards,
+    payload,
+    validate,
+    recipe,
+  ) => {
+    prepares();
+    await barrier;
+    if (!ctx.read(guards.inputsUnchanged)) {
+      ctx.commitIfCurrent(guards, () => {});
+      return { kind: 'finished' };
+    }
+    return answer(ctx, input, schema, guards, payload, validate, recipe);
+  };
+  const r = readinessPair(judge);
+  try {
+    await r.tick();
+    r.setVector(r.vector(0.8));
+    r.wake();
+    await r.tick();
+    expect(prepares).toHaveBeenCalledTimes(1);
+    await r.change({ status: 'pending' });
+    release();
+    await r.tick();
+    expect(sends).not.toHaveBeenCalled();
+    expect(r.pair().state).toBe('pending_vectors');
+    r.setVector(r.vector(0.9));
+    r.wake();
+    await r.tick();
+    expect(sends).toHaveBeenCalledTimes(1);
+    expect(r.joined()).toBe(true);
+  } finally {
+    release();
+    await stopGrouping(r.f);
+  }
+});
+
+test.each(['input-parked', 'provider-parked', 'sent'] as const)(
+  'exact edit revert settles the saved question (newer attempt: %s)',
+  async (attempt) => {
+    const sent = attempt === 'sent';
+    const prompts: string[] = [];
+    let release = () => {};
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const answer = scripted(async (input, ids) => {
+      prompts.push(input);
+      if (input.includes('changed topic')) {
+        await barrier;
+        return { ...same(ids), relation: 'neither' };
+      }
+      return same(ids);
+    });
+    const judge: GroupingJudge = (ctx, input, ...args) =>
+      !sent && input.includes('changed topic')
+        ? Promise.resolve(
+            blocked(
+              attempt === 'provider-parked'
+                ? 'fixture-provider-wait'
+                : modelInputWait(modelInputKey(ctx.job.key)),
+            ),
+          )
+        : answer(ctx, input, ...args);
+    const r = readinessPair(judge, true);
+    try {
+      await r.tick();
+      const { judgment, revision, cursor } = r.pair();
+      expect(r.marker()).toBeDefined();
+      r.f.write(edits(r.second, 'changed topic'));
+      await r.tick();
+      expect(r.pair()).toMatchObject({ judgment, cursor, state: 'dirty' });
+      expect(r.pair().revision).not.toBe(revision);
+      expect(r.marker()).toBeDefined();
+      if (attempt === 'provider-parked') {
+        const parked = groupingCarriers(r.f, 'judge');
+        expect(parked).toMatchObject([{ state: 'blocked' }]);
+        await r.change(r.vector(0.9));
+        expect(groupingCarriers(r.f, 'judge')).toEqual(parked);
+        await r.change({ status: 'pending' });
+        expect(groupingCarriers(r.f, 'judge')).toEqual(parked);
+      }
+      r.f.write(edits(r.second, r.second.markup!.text!, '121.000000'));
+      release();
+      await r.tick();
+      expect(r.pair()).toMatchObject({
+        judgment,
+        revision,
+        cursor,
+        state: 'judged',
+      });
+      expect(r.joined()).toBe(true);
+      expect(r.marker()).toBeDefined();
+      expect(prompts.filter((text) => text === prompts[0])).toHaveLength(1);
+      expect(prompts).toHaveLength(sent ? 2 : 1);
+      expect(groupingClock(r.f).judgeProgress).toBe(1);
+      expect(groupingCarriers(r.f, 'judge')).toEqual([]);
+    } finally {
+      release();
+      await stopGrouping(r.f);
+    }
+  },
+);
+
+test('pending similarity captures changed text, membership, authors and authority before judging again', async () => {
+  const calls = vi.fn((_input: string, ids: string[]) => same(ids));
+  const r = readinessPair(scripted(calls));
+  try {
+    r.f.write({
+      ...message('B', '2.500000', '2.000000'),
+      author: identity('other'),
+    });
+    await r.tick();
+    r.setVector(r.vector(0.8));
+    r.wake();
+    await r.tick();
+    const initial = r.pair();
+    await r.change({ status: 'pending' });
+    r.f.write(edits(r.second, 'edited topic'));
+    await r.tick();
+    expect(r.pair().revision).not.toBe(initial.revision);
+    expect(r.pair().judgment).toBe(initial.judgment);
+    const edited = r.pair().revision;
+
+    const reply = {
+      ...message('B', '3.000000', '2.000000'),
+      author: identity('other'),
+    };
+    r.f.write(reply);
+    await r.tick();
+    expect(r.pair().revision).not.toBe(edited);
+    const appended = r.pair().revision;
+    r.f.write({
+      ...edits(reply, reply.markup!.text!),
+      author: identity('person'),
+    });
+    await r.tick();
+    expect(r.pair().revision).not.toBe(appended);
+    expect(r.marker()).toMatchObject({ version: null, accessEpoch: null });
+    expect(calls).toHaveBeenCalledTimes(1);
+
+    r.f.access('B', false, 2);
+    expect(r.joined()).toBe(false);
+    const scrubbed = r.f.db.read((db) =>
+      db
+        .select()
+        .from(groupingJudgments)
+        .where(eq(groupingJudgments.id, initial.judgment!))
+        .get()!,
+    );
+    expect(scrubbed.decision).toBeNull();
+    r.f.access('B', true, 3);
+    await r.tick();
+    expect(calls).toHaveBeenCalledTimes(1);
+    r.setVector(r.vector(0.9));
+    r.wake();
+    await r.tick();
+    expect(r.pair().judgment).not.toBe(initial.judgment);
+    expect(r.marker()).toBeUndefined();
+    expect(calls).toHaveBeenCalledTimes(2);
+  } finally {
+    const stopped = r.f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await stopped;
+  }
+});
+
+test('an unchanged answer picks up changed vector-only proof without rewriting its manifest', async () => {
+  const calls = vi.fn((_input: string, ids: string[]) => same(ids));
+  const r = readinessPair(scripted(calls));
+  try {
+    r.f.channel('PROOF');
+    const witness = r.f.write(message('PROOF', '3.000000'));
+    await r.tick();
+    r.setVector(r.vector(0.8));
+    r.wake();
+    await r.tick();
+    const { judgment, revision } = r.pair();
+    const saved = () =>
+      r.f.db.read((db) =>
+        db
+          .select()
+          .from(groupingJudgments)
+          .where(eq(groupingJudgments.id, judgment!))
+          .get(),
+      );
+    const historical = saved();
+    const edge = r.effects();
+    const ready = r.vector(0.9, 2);
+    if (ready.status !== 'ready') throw new Error('Expected fake vector');
+    await r.change({ ...ready, support: r.f.proof(witness)[0]! });
+    expect(r.pair()).toMatchObject({ judgment, revision });
+    expect(saved()).toEqual(historical);
+    expect(r.effects()).not.toEqual(edge);
+    expect(r.support('proof').map(({ ref }) => ref)).toContain(
+      'source-message:' + witness,
+    );
+    expect(calls).toHaveBeenCalledTimes(1);
+    expect(groupingClock(r.f).judgeProgress).toBe(1);
+  } finally {
+    await stopGrouping(r.f);
+  }
+});
+
+function readinessBacklog(f: ReturnType<typeof fixture>, count: number) {
+  const rows = Array.from({ length: count }, (_, i) => {
+    const id = 'waiting-part-' + i;
+    return {
+      id,
+      key: workKey('similarity', id),
+      latest: i === 0 ? -1 : Math.floor(i / 2),
+    };
+  });
+  f.db.transaction(({ db }) => {
+    db.run(
+      sql`UPDATE ai_order_clock SET seeded = 1, vector_ms = 9000, judge_ms = 7000`,
+    );
+    for (const { id, key, latest } of [
+      ...rows,
+      {
+        id: 'settled',
+        key: workKey('similarity', 'settled'),
+        latest: count,
+      },
+    ]) {
+      if (latest >= 0) {
+        db.run(sql`INSERT INTO conversation_units
+          (id, source_id, place_id, kind, structural_key, start, end, start_ms, end_ms)
+          VALUES (${id}, 'test-source', 'A', 'standalone', ${id}, '0', '0', 0, ${latest})`);
+        db.run(
+          sql`INSERT INTO conversation_grouping_parts VALUES (${id}, ${id}, ${id}, 0, ${latest})`,
+        );
+      }
+      db.insert(groupingWork)
+        .values({
+          key,
+          kind: 'similarity',
+          operands: { kind: 'similarity', part: id },
+          generation: 0,
+          state: id === 'settled' ? 'none' : 'pending_vectors',
+          raw: [],
+          admitted: [],
+          guards: [],
+        })
+        .run();
+    }
+  });
+  return rows.sort((a, b) => b.latest - a.latest || a.key.localeCompare(b.key));
+}
+
+test.each([false, true])(
+  'readiness scope resumes the last committed key (budget exhausted: %s)',
+  async (yieldEarly) => {
+    groupingTime();
+    const dir = mkdtempSync(join(tmpdir(), 'similarity-readiness-'));
+    cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, 'db');
+    const noCall = vi.fn(async () => ({ kind: 'finished' as const }));
+    const cap = yieldEarly ? 1 : 32;
+    const clock = vi.spyOn(performance, 'now');
+    let monotonic = 0;
+    clock.mockImplementation(() => (monotonic += yieldEarly ? 11 : 0));
+    let next: unknown;
+    const f = timedGrouping(
+      noCall,
+      (event) => {
+        if (event.event !== 'commit' || event.type !== groupingType('scope'))
+          return;
+        next = JSON.parse(groupingCarriers(f, 'scope')[0]!.payload);
+        void f.jobs.stop();
+      },
+      file,
+    );
+    const rows = readinessBacklog(f, 66);
+    f.db.transaction((tx) => f.conversations.grouping!.similarityReady(tx));
+    expect(groupingClock(f)).toMatchObject({
+      vectorMs: 0,
+      vectorProgress: 1,
+      judgeMs: 7000,
+      judgeProgress: 0,
+      seeded: true,
+    });
+    const discoveries = (db: ApplicationDatabase) =>
+      db.read((r) =>
+        r
+          .all<{ part: string }>(
+            sql`SELECT json_extract(payload, '$.id') AS part
+      FROM jobs WHERE type = ${groupingType('discover')} ORDER BY id`,
+          )
+          .map(({ part }) => part),
+      );
+    f.jobs.start();
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(next).toEqual({
+        mode: 'similarity-readiness',
+        cursor: { key: rows[cap - 1]!.key, latest: rows[cap - 1]!.latest },
+      });
+      expect(discoveries(f.db)).toEqual(rows.slice(0, cap).map(({ id }) => id));
+    } finally {
+      await stopGrouping(f);
+    }
+    cleanup.pop()!();
+    clock.mockReturnValue(0);
+    const reopened = timedGrouping(noCall, undefined, file, false);
+    reopened.jobs.start();
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(discoveries(reopened.db)).toEqual(rows.map(({ id }) => id));
+      expect(groupingCarriers(reopened, 'scope')).toEqual([]);
+      expect(groupingCarriers(reopened, 'seed')).toEqual([]);
+      expect(noCall).not.toHaveBeenCalled();
+
+      const currentClock = groupingClock(reopened);
+      reopened.db.transaction((tx) =>
+        reopened.conversations.grouping!.similarityReady(tx),
+      );
+      expect(groupingCarriers(reopened, 'scope')).toEqual([]);
+      expect(groupingClock(reopened)).toEqual(currentClock);
+    } finally {
+      await stopGrouping(reopened);
+    }
+  },
+);
+
+test.runIf(process.env.GROUPING_READINESS_TIMINGS === '1')(
+  'reports writer-permit hold times for readiness with a synthetic backlog',
+  async () => {
+    groupingTime();
+    const scope: number[] = [];
+    const callback: number[] = [];
+    let lastMs = 0;
+    const f = timedGrouping(
+      async () => ({ kind: 'finished' }),
+      (event) => {
+        if (event.event === 'commit' && event.type === groupingType('scope'))
+          scope.push(lastMs);
+      },
+      ':memory:',
+      true,
+      undefined,
+      {
+        beforeWrite: () => {
+          const start = process.hrtime.bigint();
+          return () => {
+            lastMs = Number(process.hrtime.bigint() - start) / 1e6;
+          };
+        },
+      },
+    );
+    readinessBacklog(f, 1024);
+    for (let i = 0; i < 64; i++) {
+      f.db.transaction((tx) =>
+        f.jobs.retireUnclaimed(
+          tx,
+          groupingType('scope') + ':similarity-readiness',
+        ),
+      );
+      f.db.transaction((tx) => f.conversations.grouping!.similarityReady(tx));
+      callback.push(lastMs);
+    }
+    f.jobs.start();
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(groupingCarriers(f, 'scope')).toEqual([]);
+      for (const [name, samples] of [
+        ['readiness transaction', callback],
+        ['scope commits', scope],
+      ] as const) {
+        samples.sort((a, b) => a - b);
+        expect(samples.length).toBeGreaterThan(0);
+        process.stdout.write(
+          `${name} n=${samples.length} p95=${samples[Math.ceil(samples.length * 0.95) - 1]!.toFixed(3)} ms max=${samples.at(-1)!.toFixed(3)} ms\n`,
+        );
+      }
+    } finally {
+      await stopGrouping(f);
+    }
+  },
+);
 
 test('a source transaction only marks its unit; the refresh job does the grouping work', async () => {
   const f = groupingFixture(scripted((_prompt, ids) => same(ids)));

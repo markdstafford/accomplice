@@ -105,6 +105,7 @@ type Options = {
   vectorEnabled: boolean | (() => boolean);
   checkSupport: CheckSupport;
   published?: (tx: DatabaseTransaction, ref?: InputRef) => void;
+  servingReady?: (tx: DatabaseTransaction) => void;
   compute: ComputeOne;
   checkPublished?: (tx: DatabaseTransaction, job: JobContext['job']) => void;
   checkExhausted?: (
@@ -136,6 +137,7 @@ export class Embeddings {
   readonly #now: () => number;
   readonly #pageSize: number;
   readonly #usable = new Set<string>();
+  #usableServing: string | undefined;
   #unsubscribe?: () => void;
   #started = false;
   #needsRecovery = true;
@@ -562,6 +564,7 @@ export class Embeddings {
     const usable = new Set<string>();
     const unblocks: string[] = [];
     const work: Enqueue[] = [];
+    let serving: string | undefined;
     // No other connection can write between planning and opening the transaction.
     // In particular, an unrelated log append need not acquire the writer permit.
     this.database.readCommitted((db) => {
@@ -569,7 +572,10 @@ export class Embeddings {
         const ready =
           this.#storage.vectorEnabled &&
           !!selectEmbeddingRevision(db, space.id);
-        if (ready) usable.add(space.id);
+        if (ready) {
+          usable.add(space.id);
+          if (space.status === 'serving') serving = space.id;
+        }
         const recovered = ready && !this.#usable.has(space.id);
         if (recovered) unblocks.push(blockedSpace(space.id));
         if (
@@ -610,12 +616,20 @@ export class Embeddings {
         for (const { id } of terminal) work.push(cleanupFor(id));
       }
     });
-    if (recover || unblocks.length || work.length)
+    const ready = serving !== undefined && serving !== this.#usableServing;
+    if (
+      recover ||
+      unblocks.length ||
+      work.length ||
+      (ready && this.options.servingReady)
+    )
       this.database.transaction((tx) => {
         if (recover) this.jobs.unblock(tx, starting);
         for (const reason of unblocks) this.jobs.unblock(tx, reason);
         for (const job of work) this.jobs.ensureDue(tx, job);
+        if (ready) this.options.servingReady?.(tx);
       });
+    this.#usableServing = serving;
     this.#needsRecovery = false;
     this.#usable.clear();
     for (const id of usable) this.#usable.add(id);

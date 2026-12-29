@@ -6,9 +6,15 @@ import {
 } from '@accomplice/jobs';
 import {
   ApplicationDatabase,
+  ConfigurationStore,
+  NamespaceRegistry,
   type DatabaseTransaction,
 } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
+import {
+  Conversations,
+  registerConversationTuning,
+} from '@accomplice/conversations';
 import { afterEach, expect, test, vi } from 'vitest';
 import { z } from 'zod';
 import type { Recipe } from '@accomplice/ai';
@@ -276,6 +282,84 @@ test.each(['judge', 'vector'] as const)(
     });
   },
 );
+
+test('a readiness recheck and its coordinator do not create vector or channel holds', () => {
+  const db = new ApplicationDatabase(':memory:');
+  close.push(() => db.close());
+  db.migrate();
+  const { records, properties } = referenceFixture(db);
+  const setup = chooseModel(db);
+  setup.connect('grouping', 'other-model', {
+    baseAddress: 'http://127.0.0.1:9998/v1',
+  });
+  setup.configure({ checks: { 'grouping-pair': 'grouping' } });
+  const namespaces = new NamespaceRegistry();
+  registerConversationTuning(namespaces);
+  const { grouping } = new Conversations(
+    db,
+    new Jobs(db),
+    records,
+    properties,
+    new ConfigurationStore(db, namespaces),
+    () => undefined,
+    () => now,
+    { judge: async () => ({ kind: 'finished' }) },
+  );
+  const clock = () =>
+    db.read((r) =>
+      r.get<Record<string, number>>(sql`SELECT * FROM ai_order_clock`)!,
+    );
+  const putPair = (
+    tx: DatabaseTransaction,
+    key: string,
+    state: string,
+    a: number,
+    b: number,
+  ) =>
+    tx.db.run(sql`INSERT INTO conversation_grouping_work
+      (work_key, kind, operands, generation, state, raw, admitted, guards)
+      VALUES (${key}, 'pair', ${JSON.stringify({ kind: 'pair', parts: [part(a), part(b)] })},
+      0, ${state}, '[]', '[]', '[]')`);
+  db.transaction((tx) => {
+    for (const i of [1, 2, 3, 4]) {
+      conversation(tx, i, i <= 2 ? 'CROOM' : 'CSECOND');
+      pending(tx, details, { address: address(i) });
+    }
+    tx.db.run(sql`INSERT OR REPLACE INTO embedding_spaces
+      (id, identity_key, defining_revision_id, created_at_ms, status) VALUES ('serving', 'fixture',
+      (SELECT id FROM ai_profile_revisions LIMIT 1), 0, 'serving')`);
+    tx.db.run(
+      sql`UPDATE ai_order_clock SET seeded = 1, vector_ms = ${groupingGrace}, judge_ms = 7000`,
+    );
+    putPair(tx, 'settled', 'judged', 3, 4);
+    tx.db.run(sql`INSERT INTO conversation_grouping_support
+      (work_key, role, material_ref) VALUES ('settled', 'input', 'grouping:similarity-readiness-recheck')`);
+  });
+  const spent = clock();
+  db.transaction((tx) => grouping!.similarityReady(tx));
+  expect(clock()).toEqual(spent);
+  expect(
+    db.read((r) =>
+      r.get(
+        sql`SELECT 1 FROM jobs WHERE type = 'conversations.grouping.scope'`,
+      ),
+    ),
+  ).toBeDefined();
+  const policy = aiOrderPolicy(db, undefined, () => {});
+  const holds = () => {
+    const rows = candidates(db);
+    return [
+      ...db.read((r) => policy.snapshot(r, rows, now)).ranks.values(),
+    ].filter((rank) => rank === null).length;
+  };
+  expect(holds()).toBe(0);
+  db.transaction((tx) => {
+    putPair(tx, 'waiting', 'pending_vectors', 1, 2);
+    grouping!.similarityReady(tx);
+  });
+  expect(clock()).toEqual({ ...spent, vector_ms: 0, vector_progress: 1 });
+  expect(holds()).toBe(2);
+});
 
 test('the front alone ages local work; preemption and restart do not charge the back or downtime', () => {
   const { db, setup } = fixture();

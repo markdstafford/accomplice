@@ -503,11 +503,14 @@ async function walkthrough(
     },
     changeViewer: (viewer: string) =>
       database.conversationFixture({ kind: 'topic-binding', viewer }),
-    restart: async () => {
+    restart: async (whileStopped?: (filename: string) => void) => {
       await client.stop();
+      whileStopped?.(f.filename);
       const restarted = await startClient();
       return {
         client: generatedFixtureSdk(restarted),
+        request: restarted.request,
+        startVectors: () => restarted.database.startEmbeddings(),
         advanceWork: (ms: number) =>
           restarted.database.advanceConversationFixtureClock(ms),
         signals: (address: string) => signals(address, restarted.database),

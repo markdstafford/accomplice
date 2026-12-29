@@ -1,3 +1,9 @@
+import { ApplicationDatabase } from '@accomplice/store';
+import { readMaterialEvidence } from '@accomplice/properties';
+import { embeddingSettings } from '@accomplice/ai';
+import { conversationResponse } from '@accomplice/contract';
+import { createHash } from 'node:crypto';
+import { sql } from 'drizzle-orm';
 import { expect, test } from 'vitest';
 import { pairAnswer } from '../grouping.test-support.js';
 import {
@@ -217,4 +223,127 @@ test('outcome walkthrough: serving similarity, automated and recurring starts, a
     expect.arrayContaining([issue1, issue2]),
   );
   expect(w.calls).toHaveLength(2);
+}, 35_000);
+
+test('restart resumes waiting parts from stored serving vectors without publishing vectors again', async () => {
+  const w = await outcomeWalkthrough(
+    (turn) => {
+      if (turn.kind !== 'pair') throw new Error('Unexpected split');
+      return pairAnswer(turn);
+    },
+    ['migration question'],
+  );
+  // DMs use the type in vector input: only the message is material support.
+  await w.places([
+    ['DLEFT', 'dm'],
+    ['DRIGHT', 'dm'],
+  ]);
+  await w.send({ accounts: [w.account('UASK')] });
+  const ids = await w.send({
+    messages: [
+      w.post('DLEFT', 0, 'migration question', { author: 'UASK' }),
+      w.post('DRIGHT', 1_000, 'migration question elsewhere', {
+        author: 'UASK',
+      }),
+    ],
+  });
+  const address = await w.address(ids[0]!);
+  const pending = () =>
+    w.rows(`SELECT work_key FROM conversation_grouping_work
+    WHERE kind = 'similarity' AND state = 'pending_vectors'`);
+  await w.idle();
+  expect(pending()).toHaveLength(2);
+  expect(w.calls).toHaveLength(0);
+
+  const worker = await w.restart((file) => {
+    const store = new ApplicationDatabase(file);
+    try {
+      store.loadVectorExtension();
+      store.transaction(({ db }) => {
+        const space = db.get<{
+          id: string;
+          revision: string;
+          settings: string;
+        }>(sql`
+          SELECT s.id, s.defining_revision_id AS revision, r.settings FROM embedding_spaces s
+          JOIN ai_profile_revisions r ON r.id = s.defining_revision_id WHERE s.status = 'building'`)!;
+        db.run(
+          sql`UPDATE embedding_spaces SET status = 'serving' WHERE id = ${space.id}`,
+        );
+        const { dimension } = embeddingSettings.parse(
+          JSON.parse(space.settings),
+        );
+        const table = sql.identifier(
+          'embed_vec_' + Buffer.from(space.id, 'utf16le').toString('hex'),
+        );
+        db.run(sql`CREATE VIRTUAL TABLE ${table} USING vec0(
+          entry_id INTEGER PRIMARY KEY, embedding FLOAT[${sql.raw(String(dimension))}] distance_metric=cosine)`);
+        const vector = Buffer.alloc(dimension * 4);
+        vector.writeFloatLE(1);
+        const inputs = db.all<{
+          id: string;
+          anchor: string;
+          version: number;
+        }>(sql`
+          SELECT p.id, p.anchor_id AS anchor, max(v.position) AS version
+          FROM conversation_grouping_parts p JOIN conversation_grouping_unit_versions v USING (id)
+          GROUP BY p.id`);
+        expect(inputs).toHaveLength(2);
+        for (const { id, anchor, version } of inputs) {
+          const { entry } = db.get<{ entry: number }>(sql`
+            INSERT INTO embedding_entries (space_id, input_kind, input_id, input_version,
+              has_vector, computed_at_ms, profile_revision_id)
+            VALUES (${space.id}, 'unit', ${id}, ${version}, 1, 1, ${space.revision})
+            RETURNING entry_id AS entry`)!;
+          const { observedVersion, accessEpoch } = readMaterialEvidence(
+            db,
+            'source-message:' + anchor,
+            false,
+            true,
+          );
+          const materialKey = createHash('sha256')
+            .update(JSON.stringify(['source-message', anchor]))
+            .digest('hex');
+          db.run(sql`INSERT INTO embedding_entry_support
+            VALUES (${entry}, 'source-message', ${anchor}, ${observedVersion}, ${accessEpoch}, ${materialKey})`);
+          db.run(
+            sql`INSERT INTO ${table} VALUES (${BigInt(entry)}, ${vector})`,
+          );
+        }
+        expect(
+          db.all(sql`SELECT id FROM jobs WHERE type LIKE 'embed.%'
+          AND state IN ('pending', 'running', 'blocked')`),
+        ).toEqual([]);
+      });
+    } finally {
+      store.close();
+    }
+  });
+  await w.idle();
+  expect(w.rows('SELECT seeded FROM ai_order_clock')).toEqual([{ seeded: 1 }]);
+  expect(pending()).toHaveLength(2);
+  expect(w.calls).toHaveLength(0);
+  const seeds = () =>
+    w.rows("SELECT id FROM jobs WHERE type = 'conversations.grouping.seed'");
+  const entries = () =>
+    w.rows('SELECT * FROM embedding_entries ORDER BY entry_id');
+  const priorSeeds = seeds(),
+    stored = entries();
+
+  worker.startVectors();
+  await w.wait(
+    'first serving readiness compares stored vectors and joins the two waiting parts',
+    async () => {
+      const response = await worker.request('/v1/conversations/' + address);
+      const view = conversationResponse.parse(response.body);
+      return view.kind === 'row' && view.row.visibleMessageIds.length === 2
+        ? view.row
+        : undefined;
+    },
+  );
+  await w.idle();
+  expect(w.calls).toHaveLength(1);
+  expect(pending()).toEqual([]);
+  expect(entries()).toEqual(stored);
+  expect(seeds()).toEqual(priorSeeds);
 }, 35_000);

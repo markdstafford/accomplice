@@ -27,6 +27,11 @@
   A rebuild job or the last embed job can make a building space serve; route both
   through `Embeddings.#advance`, which calls `published` once with no ref in that
   transaction. Grouping and topics both rescan on it.
+  Separately, `#signalWork` calls `servingReady(tx)` the first time in a process
+  that sqlite-vec is enabled and the serving space has a selectable revision.
+  A reconciliation that observes loss clears the observation; another usable
+  edge announces again. It updates in-memory observation only after the unblock
+  and notification commit. The service uses it only to resume grouping waits.
   In the input producer's transaction call
   `embeddings.changed` and persist provider history at the returned log position.
   Pages and `versionAt` must prove the requested position or return unavailable.

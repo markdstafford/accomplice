@@ -834,7 +834,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `guards/` owns hub and recurring/automated start rules. `judge/prompt.ts` owns the
   two versioned prompts, witness budgets, and semantic result checks.
 - `grouping/writer.ts` handles discovery, reverse dependencies, pair/split jobs, and
-  position-pinned unit input versions. `grouping/inputs.ts` captures authorized support;
+  position-pinned unit input versions. It separates the attempted question and last
+  accepted answer from current admission and effect proof. The readiness mode of
+  `conversations.grouping.scope` drains genuine vector waits and marked pairs.
+  `grouping/inputs.ts` captures authorized support and normalized side contents;
   `grouping/split-scan.ts` fits a complete authorized split prompt or selects unchecked
   messages and bounded overlap in exact source order.
   `identity/grouping.ts` applies anchored edges and model cuts through formation history.
@@ -842,7 +845,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `conversations.ts` connects CommonRecords changes, including removed citation targets.
   `database-worker.ts` registers the grouping jobs before recovery and registers the unit
   input provider before optional embedding setup. `embeddings-worker.ts` and
-  `packages/embeddings/src/embeddings.ts` wake grouping on publication or a serving-space change.
+  `packages/embeddings/src/embeddings.ts` wire vector publication and serving-space
+  promotion as before. The separate usable-serving callback wakes only grouping's
+  durable waits, not topics or a grouping seed.
 - Migration 0015 and `packages/conversations/src/schema/grouping.ts` add grouping work,
   dependencies, split progress, and effect ownership; migration 0016 updates the
   `packages/ai/src/usage.ts` ledger for maintenance calls with no job ID. Migration
@@ -1006,6 +1011,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `embeddings.ts` is the service-only facade for provider registration, producer
   obligations, Jobs publication, retirement and status. It registers job types
   before core recovery but defers reconciliation until optional vector startup.
+  `#signalWork` commits usable-serving edges with embedding unblocks;
+  `#advance` announces serving-space promotion, not same-space readiness.
   Jobs `ensureDue`
   shortens debounce without changing last-trigger order or retry floors;
   `reserveBackground` admits a replay page and then bounded building work.

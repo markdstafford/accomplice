@@ -1,7 +1,7 @@
 import { and, eq, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { conversationProjectedMembers as members } from '@accomplice/conversations';
-import { blocked, type Jobs } from '@accomplice/jobs';
+import { blocked, type DomainGuards, type Jobs } from '@accomplice/jobs';
 import {
   evidenceMaterial,
   placeAccessEvidence,
@@ -227,7 +227,20 @@ export class Recovery {
         )
           return blocked('slack-live-session:' + row.sourceId);
         const observed = exactResult(result, row);
-        const publication = job.commitIfCurrent(guards, (tx) => {
+        const refreshOwners = (tx: DatabaseTransaction) => {
+          // Reconcile only current authorized owners, not the captured addresses.
+          const live = this.binding(tx.db);
+          if (live)
+            for (const address of originalOwners(tx.db, live.viewer, row))
+              refresh(tx, address);
+        };
+        const settlement: DomainGuards = {
+          ...guards,
+          onRejected: (tx, outcome) => {
+            if (outcome === 'rejected-access') refreshOwners(tx);
+          },
+        };
+        job.commitIfCurrent(settlement, (tx) => {
           const record = recordOf(tx.db, row);
           const disposition =
             record?.sourceVersion.kind === 'deleted'
@@ -254,20 +267,8 @@ export class Recovery {
             if (disposition.retryAt !== null)
               jobs.replaceDeadline(tx, input(key), disposition.retryAt);
           }
-          const live = this.binding(tx.db);
-          if (live)
-            for (const address of originalOwners(tx.db, live.viewer, row))
-              refresh(tx, address);
+          refreshOwners(tx);
         });
-        if (publication === 'rejected-access')
-          database.transaction((tx) => {
-            // An address or permission basis can change while the old attempt runs.
-            // Reconcile only current authorized owners, not the captured addresses.
-            const live = this.binding(tx.db);
-            if (live)
-              for (const address of originalOwners(tx.db, live.viewer, row))
-                refresh(tx, address);
-          });
       },
     });
   }

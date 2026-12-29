@@ -73,6 +73,7 @@ export class ConversationHttp {
             result.status,
             result.body,
             signal,
+            'conversation-reserved-response',
           );
           reason =
             outcome === 'permit_unavailable' ? outcome : 'handoff_expired';

@@ -10,7 +10,14 @@ import type { FastifyReply } from 'fastify';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { routes } from '@accomplice/contract';
 import { viewIds, type ViewHandoff } from '@accomplice/views';
-import { slackAccessOpen } from '@accomplice/sources';
+import {
+  monotonicMilliseconds,
+  slackAccessAt,
+  slackAccessOpen,
+  slackLiveState,
+} from '@accomplice/sources';
+import { eq } from 'drizzle-orm';
+import { BrowseProofPending } from '../browse-proof-basis.js';
 import {
   readLogHead,
   readViewReadFence,
@@ -70,6 +77,7 @@ function sendHeaders(
 }
 
 const turnTargetMs = 12;
+const fullSnapshotTargetMs = 16;
 const previewOptionalMs = 1200;
 const maxPreparing = 16;
 const handoffWaitMs = 750;
@@ -134,10 +142,14 @@ const sameFence = (left: Fence, right: Fence) =>
   left.covered === right.covered &&
   left.importing === right.importing;
 
-export function advance<T>(steps: Generator<void, T>, elapsed: () => number) {
+export function advance<T>(
+  steps: Generator<void, T>,
+  elapsed: () => number,
+  target = turnTargetMs,
+) {
   let workMs = elapsed();
   if (workMs >= maxWorkMs) throw new WorkBudgetExceeded();
-  while (workMs < turnTargetMs) {
+  while (workMs < target) {
     const step = steps.next();
     workMs = elapsed();
     if (workMs >= maxWorkMs) throw new WorkBudgetExceeded();
@@ -151,6 +163,85 @@ export class LiveTransport {
   readonly #streams = new Set<() => void>();
   readonly #preparing = new Set<AbortController>();
   #closed = false;
+  #proofFlight: Promise<void> | undefined;
+  #proofWork: 'placement' | 'directory' = 'placement';
+
+  #continueBrowse(work: 'placement' | 'directory') {
+    if (!this.#proofFlight || work === 'directory') this.#proofWork = work;
+    if (this.#proofFlight) return this.#proofFlight;
+    const deadline = this.elapsedNow() + handoffRequestMs;
+    const signal = AbortSignal.timeout(handoffRequestMs);
+    const defer = () => {
+      throw new BrowseProofPending(this.#proofWork);
+    };
+    const run = async () => {
+      try {
+        while (
+          !this.#closed &&
+          !signal.aborted &&
+          this.elapsedNow() < deadline
+        ) {
+          await yieldTurn();
+          if (this.#closed || signal.aborted || this.elapsedNow() >= deadline)
+            break;
+          try {
+            const done = await this.permit.run(
+              () => {
+                const start = this.workNow();
+                const check = budget(start, this.workNow);
+                return this.reader.readCommitted((db) => {
+                  if (!browseGateOpen(db)) return true;
+                  const bounded = () => {
+                    check();
+                    if (this.workNow() - start >= turnTargetMs) defer();
+                  };
+                  try {
+                    do {
+                      if (
+                        this.providers.continueProof(
+                          db,
+                          this.#proofWork,
+                          bounded,
+                        )
+                      ) {
+                        check();
+                        return true;
+                      }
+                    } while (this.workNow() - start < turnTargetMs);
+                    return false;
+                  } catch (error) {
+                    if (error instanceof BrowseProofPending) return false;
+                    if (
+                      error instanceof UnprovedBrowseProjection ||
+                      error instanceof UnsafeProjection
+                    )
+                      return true; // replay the durable fences before the rejection
+                    throw error;
+                  }
+                });
+              },
+              signal,
+              'browse-proof',
+            );
+            if (done) return;
+          } catch (error) {
+            if (!(
+              error instanceof PublicationUnavailable ||
+              error instanceof WorkBudgetExceeded
+            ))
+              throw error;
+            // Neither refusal disproves placement. Yield and try another turn.
+          }
+        }
+      } catch {
+        this.log.warn({ code: 'browse_proof_failed' }, 'Browse proof refused');
+      }
+    };
+    this.#proofFlight = run().finally(() => {
+      this.#proofFlight = undefined;
+    });
+    return this.#proofFlight;
+  }
 
   constructor(
     private readonly reader: CommittedReader,
@@ -182,21 +273,25 @@ export class LiveTransport {
     const prepare = this.providers.prepareRest();
     if (prepare) return this.#boundedRead(prepare, reply);
     try {
-      await this.permit.run(() => {
-        if (this.#closed) throw new PublicationUnavailable();
-        if (!checkAdmission(reply)) return;
-        const check = budget(this.workNow(), this.workNow);
-        const directory = this.reader.readCommitted((db) =>
-          this.providers.directory(db, check),
-        );
-        if (!directory) throw new PublicationUnavailable();
-        const data = JSON.stringify(
-          routes.listViews.responses[200].schema.parse(directory),
-        );
-        check();
-        sendHeaders(reply, 'application/json; charset=utf-8');
-        reply.raw.end(data);
-      });
+      await this.permit.run(
+        () => {
+          if (this.#closed) throw new PublicationUnavailable();
+          if (!checkAdmission(reply)) return;
+          const check = budget(this.workNow(), this.workNow);
+          const directory = this.reader.readCommitted((db) =>
+            this.providers.directory(db, check),
+          );
+          if (!directory) throw new PublicationUnavailable();
+          const data = JSON.stringify(
+            routes.listViews.responses[200].schema.parse(directory),
+          );
+          check();
+          sendHeaders(reply, 'application/json; charset=utf-8');
+          reply.raw.end(data);
+        },
+        undefined,
+        'directory',
+      );
     } catch (error) {
       if (
         error instanceof UnsafeProjection ||
@@ -211,63 +306,69 @@ export class LiveTransport {
     if (prepare) return this.#boundedRead(prepare, reply, viewId);
     try {
       const requestedAt = performance.now();
-      const admission = await this.permit.run(() => {
-        if (this.#closed) throw new PublicationUnavailable();
-        if (!checkAdmission(reply)) return;
-        const admittedAt = performance.now();
-        const start = this.workNow();
-        const check = budget(start, this.workNow);
-        const prepared = this.reader.readCommitted((db) => {
-          const { databaseId, head } = readLogHead(db);
-          const catchingUp =
-            viewId === 'local-all' && currentConversationHistoryImport(db);
-          if (!this.providers.isReady(db, new Set([viewId]))) {
-            if (viewId === 'local-all') throw new ViewCatchingUp();
-            throw new UnsafeProjection();
-          }
-          const scope = this.providers.read(db, check);
-          const items = scope.snapshot(viewId).filter(({ itemRef }) => {
-            check();
-            return scope.visible(itemRef);
+      const admission = await this.permit.run(
+        () => {
+          if (this.#closed) throw new PublicationUnavailable();
+          if (!checkAdmission(reply)) return;
+          const admittedAt = performance.now();
+          const start = this.workNow();
+          const check = budget(start, this.workNow);
+          const prepared = this.reader.readCommitted((db) => {
+            const { databaseId, head } = readLogHead(db);
+            const catchingUp =
+              viewId === 'local-all' && currentConversationHistoryImport(db);
+            if (!this.providers.isReady(db, new Set([viewId]))) {
+              if (viewId === 'local-all') throw new ViewCatchingUp();
+              throw new UnsafeProjection();
+            }
+            const scope = this.providers.read(db, check);
+            const items = scope.snapshot(viewId).filter(({ itemRef }) => {
+              check();
+              return scope.visible(itemRef);
+            });
+            if (catchingUp && !items.length) throw new ViewCatchingUp();
+            const groups = scope.groups(viewId);
+            const snapshot = routes.getViewSnapshot.responses[200].schema.parse(
+              {
+                viewId,
+                items,
+                ...(groups ? { groups } : {}),
+                count: items.length,
+                marker: encodeMarker(databaseId, head),
+                ...(catchingUp && { catchingUp }),
+                ...(this.providers.hasDirectory(viewId)
+                  ? { directory: scope.directory(viewId) }
+                  : {}),
+              },
+            );
+            return {
+              data: JSON.stringify(snapshot),
+              ...(groups
+                ? {
+                    groups: groups.length,
+                    occurrences: groups.reduce(
+                      (sum, group) => sum + group.count,
+                      0,
+                    ),
+                  }
+                : {}),
+            };
           });
-          if (catchingUp && !items.length) throw new ViewCatchingUp();
-          const groups = scope.groups(viewId);
-          const snapshot = routes.getViewSnapshot.responses[200].schema.parse({
-            viewId,
-            items,
-            ...(groups ? { groups } : {}),
-            count: items.length,
-            marker: encodeMarker(databaseId, head),
-            ...(catchingUp && { catchingUp }),
-            ...(this.providers.hasDirectory(viewId)
-              ? { directory: scope.directory(viewId) }
-              : {}),
-          });
+          check();
+          sendHeaders(reply, 'application/json; charset=utf-8');
+          const { data, ...layout } = prepared;
+          reply.raw.end(data);
           return {
-            data: JSON.stringify(snapshot),
-            ...(groups
-              ? {
-                  groups: groups.length,
-                  occurrences: groups.reduce(
-                    (sum, group) => sum + group.count,
-                    0,
-                  ),
-                }
-              : {}),
+            code: 'snapshot_admitted',
+            workMs: this.workNow() - start,
+            waitMs: admittedAt - requestedAt,
+            holdMs: performance.now() - admittedAt,
+            ...layout,
           };
-        });
-        check();
-        sendHeaders(reply, 'application/json; charset=utf-8');
-        const { data, ...layout } = prepared;
-        reply.raw.end(data);
-        return {
-          code: 'snapshot_admitted',
-          workMs: this.workNow() - start,
-          waitMs: admittedAt - requestedAt,
-          holdMs: performance.now() - admittedAt,
-          ...layout,
-        };
-      });
+        },
+        undefined,
+        'snapshot',
+      );
       if (admission) this.log.debug(admission, 'snapshot publication');
     } catch (error) {
       if (
@@ -383,12 +484,16 @@ export class LiveTransport {
       const queued = this.elapsedNow();
       checkRequestDeadline();
       try {
-        return await this.permit.run<T>(() => {
-          waitMs += this.elapsedNow() - queued;
-          checkOpen();
-          checkRequestDeadline();
-          return fn();
-        }, turnSignal);
+        return await this.permit.run<T>(
+          () => {
+            waitMs += this.elapsedNow() - queued;
+            checkOpen();
+            checkRequestDeadline();
+            return fn();
+          },
+          turnSignal,
+          route === 'preview_emoji' ? 'emoji' : route,
+        );
       } catch (error) {
         checkRequestDeadline();
         throw error;
@@ -511,6 +616,11 @@ export class LiveTransport {
       for (let restart = 0; restart <= 2;) {
         const body = new RestBody();
         let scope: ReadDatabase | undefined;
+        let elapsedInScope: (() => number) | undefined;
+        const target =
+          viewId !== undefined && previewId === undefined
+            ? fullSnapshotTargetMs
+            : turnTargetMs;
         let fence: Fence | undefined;
         let plan: RestViewRead | undefined;
         let catchingUp = false;
@@ -545,13 +655,23 @@ export class LiveTransport {
                     optionalExpired,
                     undefined,
                     emoji,
+                    () => {
+                      if (!elapsedInScope)
+                        throw new Error('View read outside its turn');
+                      const work = elapsedInScope();
+                      if (work >= maxWorkMs) throw new WorkBudgetExceeded();
+                      if (work >= target)
+                        throw new BrowseProofPending('directory');
+                    },
                   );
                 }
                 scope = db;
+                elapsedInScope = elapsed;
                 try {
-                  return advance(plan!.steps, elapsed).done;
+                  return advance(plan!.steps, elapsed, target).done;
                 } finally {
                   scope = undefined;
+                  elapsedInScope = undefined;
                 }
               });
               if (finish() >= maxWorkMs) throw new WorkBudgetExceeded();
@@ -718,6 +838,8 @@ export class LiveTransport {
     let pending = false;
     let tick = false;
     let cancelHeartbeat = () => {};
+    let gateTimer: ReturnType<typeof setTimeout> | undefined;
+    const proofDeadline = this.elapsedNow() + handoffRequestMs;
     let checkpoint = after;
     const browse = viewIds.some((id) => views.has(id));
 
@@ -725,6 +847,7 @@ export class LiveTransport {
       if (closed) return;
       closed = true;
       cancelHeartbeat();
+      clearTimeout(gateTimer);
       this.#listeners.delete(wake);
       this.#streams.delete(disconnect);
       raw.off('close', detach);
@@ -739,69 +862,145 @@ export class LiveTransport {
     };
 
     // `expired`: the opening stream has waited a whole heartbeat interval.
-    const admit = async (expired = false) => {
-      const admission = await this.permit.run(() => {
-        if (closed || !checkAdmission(reply)) return;
-        // Until headers go out, every batch keeps first-batch semantics.
-        const initial = !raw.headersSent;
-        if (raw.writableNeedDrain) {
-          disconnect();
-          return { issue: 'stream_backpressure' };
-        }
-        const start = this.workNow();
-        const check = budget(start, this.workNow);
-        let databaseId = '';
-        let observedHead = 0;
-        let batch = this.reader.readCommitted((db) => {
-          ({ databaseId, head: observedHead } = readLogHead(db));
-          if (browse && !browseGateOpen(db))
-            return rejection(observedHead, 'not-replayable');
-          return renderBatch(
-            db,
-            this.providers,
-            views,
-            checkpoint,
-            initial,
-            this.replayLimit,
-            check,
-          );
-        });
-        if (batch.waiting) {
-          if (!expired) {
-            // Fastify otherwise ends the response when the route returns.
-            // Reserve it now, but defer SSE headers until the first batch.
-            if (initial && !reply.sent) reply.hijack();
-            return { waiting: true as const };
+    const admit = async (expired = false): Promise<void> => {
+      const admission = await this.permit.run(
+        () => {
+          if (closed || !checkAdmission(reply)) return;
+          // Until headers go out, every batch keeps first-batch semantics.
+          const initial = !raw.headersSent;
+          if (raw.writableNeedDrain) {
+            disconnect();
+            return { issue: 'stream_backpressure' };
           }
-          batch = {
-            ...rejection(observedHead, 'not-replayable'),
-            views: 'reconcile-wait-expired',
-          };
-        }
-        if (!batch.data) return;
-        if (!batch.reason) {
+          const start = this.workNow();
+          const check = budget(start, this.workNow);
+          let databaseId = '';
+          let observedHead = 0;
+          let batch = this.reader.readCommitted((db) => {
+            ({ databaseId, head: observedHead } = readLogHead(db));
+            const binding = browse && currentConversationBinding(db);
+            const gate = binding
+              ? db
+                  .select()
+                  .from(slackLiveState)
+                  .where(eq(slackLiveState.sourceId, binding.sourceId))
+                  .get()
+              : undefined;
+            if (!slackAccessAt(gate, Date.now(), monotonicMilliseconds()))
+              return rejection(observedHead, 'not-replayable');
+            clearTimeout(gateTimer);
+            if (
+              gate &&
+              gate.opening !== null &&
+              gate.confirmed !== null &&
+              gate.confirmedMono !== null
+            ) {
+              const remaining = Math.min(
+                gate.confirmed + 20_001 - Date.now(),
+                gate.confirmedMono + 20_001 - monotonicMilliseconds(),
+              );
+              gateTimer = setTimeout(wake, Math.max(1, remaining));
+              gateTimer.unref();
+            }
+            try {
+              const rendered = renderBatch(
+                db,
+                this.providers,
+                views,
+                checkpoint,
+                initial,
+                this.replayLimit,
+                check,
+                true,
+              );
+              return slackAccessAt(gate, Date.now(), monotonicMilliseconds())
+                ? rendered
+                : rejection(observedHead, 'not-replayable');
+            } catch (error) {
+              if (!(error instanceof BrowseProofPending)) throw error;
+              return initial && this.elapsedNow() >= proofDeadline
+                ? rejection(observedHead, 'not-replayable')
+                : error;
+            }
+          });
+          if (batch instanceof BrowseProofPending) {
+            if (initial) {
+              if (!reply.sent) reply.hijack();
+            } else {
+              // No new marker; clean EOF puts the SDK back in held-back state
+              // before it retries. Do not leave the current projection live.
+              raw.end();
+              detach();
+            }
+            return { proof: batch.work, initial };
+          }
+          if (batch.waiting) {
+            if (!expired) {
+              // Fastify otherwise ends the response when the route returns.
+              // Reserve it now, but defer SSE headers until the first batch.
+              if (initial && !reply.sent) reply.hijack();
+              return { waiting: true as const };
+            }
+            batch = {
+              ...rejection(observedHead, 'not-replayable'),
+              views: 'reconcile-wait-expired',
+            };
+          }
+          if (!batch.data) return;
+          if (!batch.reason) {
+            try {
+              check();
+            } catch {
+              batch = rejection(observedHead, 'not-replayable');
+            }
+          }
+          if (initial)
+            sendHeaders(reply, routes.stream.responses[200].mediaType);
+          if (batch.reason) {
+            raw.end(batch.data);
+            detach();
+            return {
+              issue: batch.reason,
+              workMs: this.workNow() - start,
+              views: batch.views,
+            };
+          } else {
+            raw.write(batch.data);
+            checkpoint = { databaseId, position: batch.head };
+            return {
+              workMs: this.workNow() - start,
+              frames: batch.frames,
+              groupMs: batch.groupMs,
+            };
+          }
+        },
+        undefined,
+        'stream',
+      );
+      if (admission && 'proof' in admission && admission.proof) {
+        const proof = this.#continueBrowse(admission.proof);
+        if (admission.initial) {
+          // A shared run may have started for another request much earlier.
+          // Wait at most our own remaining time, then replay the durable
+          // fences before refusing any still-pending proof.
+          let timeout: ReturnType<typeof setTimeout> | undefined;
           try {
-            check();
-          } catch {
-            batch = rejection(observedHead, 'not-replayable');
+            await Promise.race([
+              proof,
+              new Promise<void>((resolve) => {
+                timeout = setTimeout(
+                  resolve,
+                  Math.max(0, Math.ceil(proofDeadline - this.elapsedNow())),
+                );
+                timeout.unref();
+              }),
+            ]);
+          } finally {
+            clearTimeout(timeout);
           }
+          if (!closed) await admit(expired);
         }
-        if (initial) sendHeaders(reply, routes.stream.responses[200].mediaType);
-        if (batch.reason) {
-          raw.end(batch.data);
-          detach();
-          return {
-            issue: batch.reason,
-            workMs: this.workNow() - start,
-            views: batch.views,
-          };
-        } else {
-          raw.write(batch.data);
-          checkpoint = { databaseId, position: batch.head };
-          return { workMs: this.workNow() - start, frames: batch.frames };
-        }
-      });
-      if (admission && 'waiting' in admission)
+      } else if (admission && 'waiting' in admission)
         this.log.debug(
           { code: 'stream_waiting_for_views', views: 'reconciling' },
           'stream publication',
@@ -822,6 +1021,9 @@ export class LiveTransport {
             code: 'stream_admitted',
             workMs: admission.workMs,
             frames: admission.frames,
+            ...(admission.groupMs !== undefined && {
+              groupMs: admission.groupMs,
+            }),
           },
           'stream publication',
         );
@@ -841,7 +1043,9 @@ export class LiveTransport {
           if (
             dirty ||
             (observed &&
-              (!raw.headersSent || observed.head !== checkpoint?.position))
+              (browse ||
+                !raw.headersSent ||
+                observed.head !== checkpoint?.position))
           )
             // The first heartbeat tick ends an opening stream's wait, so the
             // bound is one interval on the timer's own clock.

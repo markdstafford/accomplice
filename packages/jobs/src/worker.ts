@@ -1,3 +1,7 @@
+import {
+  assertSynchronousCallback,
+  WriterGateContention,
+} from '@accomplice/store';
 import type {
   ApplicationDatabase,
   DatabaseTransaction,
@@ -43,6 +47,8 @@ interface Active {
   deadline: number;
   abortBy: number;
   completed: boolean;
+  finalizing?: true;
+  expiry?: Promise<void>;
   calls: number;
   cycle:
     | {
@@ -421,12 +427,15 @@ export class Jobs {
           this.#busyFailures = 0;
           this.#busyUntil = 0;
         } catch (error) {
-          const delay = busyDelay(error, this.#busyFailures);
+          const delay =
+            error instanceof WriterGateContention
+              ? busyDelays.at(-1)
+              : busyDelay(error, this.#busyFailures);
           if (delay === undefined) {
             this.#fatal();
             return;
           }
-          this.#busyFailures++;
+          if (!(error instanceof WriterGateContention)) this.#busyFailures++;
           this.#busyUntil = this.#clock.now() + delay;
           // A partially successful pump may already have scheduled an earlier wake.
           this.#arm(this.#busyUntil, true);
@@ -435,19 +444,26 @@ export class Jobs {
     );
   }
 
-  /** Retry the bookkeeping transaction, never the handler or its provider call. */
-  async #retryWrite(write: () => void): Promise<void> {
+  /** Retry safe writes at the capped cadence while this worker can drain. */
+  async #retryWrite(write: () => void, deferred?: () => void): Promise<void> {
+    let contention = 0;
+    let busy = 0;
     for (
-      let failures = 0;
-      this.#state === 'running' || this.#state === 'stopping';
-      failures++
+      ;
+      this.#state === 'running' ||
+      (this.#state === 'stopping' && this.#clock.now() < this.#drainUntil);
     ) {
       try {
         write();
         return;
       } catch (error) {
-        const delay = busyDelay(error, failures);
+        const delay =
+          error instanceof WriterGateContention
+            ? busyDelays[Math.min(contention++, busyDelays.length - 1)]
+            : busyDelay(error, busy++);
         if (delay === undefined) throw error;
+        deferred?.();
+        deferred = undefined;
         await new Promise<void>((resolve) => this.#clock.timer(delay, resolve));
       }
     }
@@ -473,8 +489,6 @@ export class Jobs {
 
   #abort(active: Active, now: number, recover: boolean): void {
     if (active.abort.signal.aborted) return;
-    if (recover && !active.completed)
-      this.#queue.expire(active.claim, now, true);
     active.abortBy = now + this.tuning.abortGraceMs;
     active.reservation?.permit.release();
     active.abort.abort(canceled);
@@ -482,17 +496,22 @@ export class Jobs {
     active.runnableAt = undefined;
     active.cycle?.resume();
     this.#arm(active.abortBy);
+    if (recover && !active.completed)
+      active.expiry = this.#retryWrite(() =>
+        this.#queue.expire(active.claim, this.#clock.now(), true),
+      ).catch(() => this.#fatal());
   }
 
   #tick(): void {
     let now = this.#clock.now();
-    if (this.#state === 'stopping' && now >= this.#drainUntil) {
-      this.#drainUntil = Infinity;
+    const drained = this.#state === 'stopping' && now >= this.#drainUntil;
+    if (drained) {
       for (const active of this.#active.values())
         this.#abort(active, now, false);
     }
-    let next = this.#drainUntil;
+    let next = drained ? Infinity : this.#drainUntil;
     for (const active of this.#active.values()) {
+      if (active.finalizing) continue;
       if (
         !active.abort.signal.aborted &&
         (now >= active.deadline ||
@@ -824,11 +843,7 @@ export class Jobs {
         !active.completed &&
         (this.#state === 'running' || now < this.#drainUntil);
       // Fence late provider results at the deadline even if SQLite is busy.
-      this.#abort(active, now, false);
-      if (recover)
-        void this.#retryWrite(() =>
-          this.#queue.expire(active.claim, this.#clock.now(), true),
-        ).catch(() => this.#fatal());
+      this.#abort(active, now, recover);
     };
     let cancel = timing
       ? undefined
@@ -863,6 +878,8 @@ export class Jobs {
     const dependencies: Parameters<
       NonNullable<JobContext['protectPublication']>
     >[0][] = [];
+    let pendingPublication:
+      (() => ReturnType<JobContext['commitIfCurrent']>) | undefined;
     const ctx: JobContext = Object.freeze({
       signal,
       job: Object.freeze({
@@ -913,24 +930,42 @@ export class Jobs {
           return reject();
         }
         if (!active.slot) throw new Error('Job has no active publication slot');
-        const outcome = this.#queue.publish(
-          claim,
-          ...args,
-          dependencies.length
-            ? (db) => {
-                for (const check of dependencies) {
-                  const reason = check(db);
-                  if (reason) return reason;
+        const [guards, write] = args;
+        let started = false;
+        const publish = () =>
+          this.#queue.publish(
+            claim,
+            guards,
+            (tx, options) => {
+              started = true;
+              pendingPublication = undefined;
+              assertSynchronousCallback(write);
+              return write(tx, options);
+            },
+            dependencies.length
+              ? (db) => {
+                  for (const check of dependencies) {
+                    const reason = check(db);
+                    if (reason) return reason;
+                  }
                 }
-              }
-            : undefined,
-        );
-        if (outcome !== 'rejected-lease') active.completed = true;
-        return outcome;
+              : undefined,
+          );
+        try {
+          const outcome = publish();
+          if (outcome !== 'rejected-lease') active.completed = true;
+          return outcome;
+        } catch (error) {
+          // Preserve the unstarted publication, not the handler that prepared it.
+          if (!started && error instanceof WriterGateContention)
+            pendingPublication = publish;
+          throw error;
+        }
       },
     });
     let disposition: Disposition | void = undefined;
     let failed = false;
+    let contended = false;
     try {
       signal.throwIfAborted();
       const definition = this.#queue.type(claim.type);
@@ -939,8 +974,9 @@ export class Jobs {
           ? definition.reconcile!
           : definition.handler;
       disposition = await handler(ctx, this.#queue.payload(claim));
-    } catch {
-      failed = true;
+    } catch (error) {
+      contended = error instanceof WriterGateContention;
+      failed = !contended;
     }
     // An unwinding handler may have detached I/O. Cancellation resumes handler code
     // but does not release its local key gate until those calls actually settle.
@@ -951,15 +987,45 @@ export class Jobs {
       await cycle.settled;
       await cycle.promise;
     }
-    if (!signal.aborted && !active.completed) {
+    // The handler and its I/O have unwound. Keep the key tracked, without
+    // occupying a lane or applying the abort grace to a bookkeeping retry.
+    active.finalizing = true;
+    const deferred = () => {
+      active.slot = undefined;
+      this.#arm(this.#clock.now());
+    };
+    if (active.expiry) {
+      deferred();
+      await active.expiry;
+    } else if (!signal.aborted && !active.completed) {
       await this.#retryWrite(() => {
-        // A timer may have expired this attempt while finalization backed off.
         if (signal.aborted || active.completed) return;
-        const now = this.#clock.now();
-        if (now >= claim.leaseExpiresAt || now >= active.deadline)
-          this.#queue.expire(claim, now, true);
-        else this.#queue.finalize(claim, disposition, failed);
-      });
+        let now = this.#clock.now();
+        if (now < claim.leaseExpiresAt && now < active.deadline) {
+          if (pendingPublication && contended) {
+            try {
+              if (pendingPublication() !== 'rejected-lease') return;
+            } catch (error) {
+              if (error instanceof WriterGateContention) throw error;
+              // A domain error in the deferred callback is still a handler
+              // failure. Only bookkeeping failures reach the worker fatal path.
+              pendingPublication = undefined;
+              contended = false;
+              failed = true;
+              now = this.#clock.now();
+            }
+          }
+          if (
+            !contended &&
+            now < claim.leaseExpiresAt &&
+            now < active.deadline
+          ) {
+            this.#queue.finalize(claim, disposition, failed);
+            return;
+          }
+        }
+        this.#queue.expire(claim, now, true);
+      }, deferred);
     }
     active.slot = undefined;
     active.completed = true;

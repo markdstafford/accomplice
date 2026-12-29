@@ -5,21 +5,14 @@ superseded_by: null
 ---
 # Publication permit representation
 
-**Decision:** Share one atomic word between the writer worker and HTTP thread;
-track owner, one waiting bit per class and next preference, and keep the HTTP
-FIFO local. Only the writer can block on the word; HTTP waits asynchronously.
+**Decision:** Share one CAS word for ownership, timestamp/sequence, preference and intent, with a local HTTP FIFO. A continuous writer request allows a preferred reader 10 ms, then can bypass queued intent on a free gate, never ownership.
 
 **Rationale:**
-- One writer and one ready HTTP publication contend at the shared boundary.
-- The non-owner class wins next when both wait, independently of SQLite's busy
-  handler. The owner releases before any post-commit notification or log call.
+- A queued reader does not hold SQLite. The writer should not stop the service when the main thread is temporarily unscheduled.
+- A save expires after one second. A younger owner is watched separately on its own one-second deadline by the writer isolate, including during later blocking waits.
+- Release matches the acquisition and can latch its own overlong watched hold before a successor, even if the watcher has not run.
+- Jobs records a domain rejection and reconciles current obligations in the same transaction. A deferred save still runs that reconciliation; it does not need a second permit or another model call for the rejected input.
 
-**Constraints:** Never steal a timed-out permit. Writer timeout latches the
-worker unhealthy before it opens SQLite. Content is rendered and admitted
-synchronously under the permit, with no drain wait or retry of rendered bytes.
-The work guard uses the reader thread's CPU time, not elapsed time under concurrent
-writer load. The permit still caps waiting by wall time. Tests can inject the
-transport's work clock, not the permit's wait clock.
+**Constraints:** Contention is a pre-transaction storage result, not permission to rerun the whole action. Retry the unstarted publication or AI settlement only inside the original lease or call deadline. Keep the claim tracked until deferred bookkeeping succeeds, without holding a runnable slot or renewing a finished handler's lease. On drain, a claim still running is recovered by the next worker as before. Keep the FIFO, fixed diagnostic kinds/fields and the reader CPU guard. No SQLite from the permit watch, telemetry or CAS.
 
-**Rejected:** WAL plus a second head read — still races socket admission.
-`BEGIN IMMEDIATE` in the HTTP thread — adds SQLite writer contention.
+**Rejected:** Treating queue intent as ownership; waiting past the save deadline for a younger read; stealing an owned permit; WAL plus a second head check.

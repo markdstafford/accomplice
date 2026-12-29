@@ -8,7 +8,7 @@ import {
   backgroundWorkAllowed,
   InvalidBackgroundIntent,
 } from './background-intent.js';
-import { attentionLive } from './attention-live.js';
+import { createAttentionLive } from './attention-live.js';
 import { ProfileHttp } from './profile-http.js';
 import { TopicsHttp } from './topics-http.js';
 import { profileLive } from './profile-live.js';
@@ -36,6 +36,7 @@ import { randomUUID } from 'node:crypto';
 import { ManagedSecrets } from './managed-secrets.js';
 import { scratchProvider } from './dev/scratch/provider.js';
 import { PublicationPermit } from './live/permit.js';
+import { samplePublicationTelemetry } from './live/permit-telemetry.js';
 import { LiveProviders, type LiveProvider } from './live/providers.js';
 import { LiveTransport } from './live/transport.js';
 import type { JobFixture } from './job-fixture.js';
@@ -277,7 +278,7 @@ export async function boot(
       const providers = new LiveProviders([
         topicsLive,
         profileLive,
-        attentionLive,
+        createAttentionLive(),
         ...(scratch ? [scratchProvider] : []),
         ...(injected.liveProviders ?? []),
       ]);
@@ -291,6 +292,7 @@ export async function boot(
         now: Date.now,
         logger: {
           level: settings.logLevel,
+          base: null,
           serializers: {
             req: () => ({}),
             res: () => ({}),
@@ -319,6 +321,8 @@ export async function boot(
       log('info', 'startup', 'service starting');
       if (!stopping) {
         stage = 'worker';
+        const publicationTelemetry = samplePublicationTelemetry();
+        app.server.once('close', publicationTelemetry.close);
         const slots =
           fixture?.secretSlots ??
           injected.secretSlots ??
@@ -334,6 +338,7 @@ export async function boot(
             scratch,
             ...(memoryMode ? { memorySecretBoot: randomUUID() } : {}),
             publicationGate: permit.buffer,
+            publicationTelemetry: publicationTelemetry.buffer,
             receiptRetentionMs: settings.receiptRetentionMs,
             composition,
             ...((conversationFixture || rebuildFixture) && {
@@ -353,15 +358,10 @@ export async function boot(
           {
             wake: () => live?.wake(),
             writerWait: (ms) =>
-              app?.log.debug(
-                { code: 'writer_admitted', waitMs: ms },
-                'writer publication gate',
-              ),
-            gateTimeout: () => {
-              app?.log.fatal(
-                { code: 'writer_gate_timeout' },
-                'writer publication gate failed',
-              );
+              app?.log.debug({ code: 'writer_admitted', writerWaitMs: ms }),
+            gateDiagnostic: (event) => app?.log.warn(event),
+            gateTimeout: (event) => {
+              app?.log.fatal(event);
               exitCode = 1;
               stop();
             },

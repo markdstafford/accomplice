@@ -115,6 +115,7 @@ export class CoveredHttp {
               status,
               body,
               signal,
+              'covered-reserved-response',
               gate && (() => this.time.gate(gate)),
               this.time.now,
             ));

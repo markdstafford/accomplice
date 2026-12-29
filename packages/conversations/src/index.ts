@@ -58,6 +58,7 @@ export {
   currentConversationRow,
   currentConversationMessages,
   currentConversationViewLookups,
+  conversationVisibilityWitnesses,
   conversationViewCandidatePage,
   conversationLeadBlocks,
   conversationViewHasRow,
@@ -78,6 +79,8 @@ export {
 export type { RebuildWrite } from './visibility/replay.js';
 export {
   assertBrowsePlacements,
+  browsePlacementCandidates,
+  proveBrowsePlacement,
   resolveBrowseCohorts,
   UnprovedBrowseProjection,
   type BrowseCohorts,

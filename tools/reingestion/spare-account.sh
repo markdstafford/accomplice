@@ -95,7 +95,7 @@ window_works() {
 run() {
   local before now _
   [[ -e "$KIT/first.dmg" ]] || die "Run 'prepare' in your own account first."
-  trap '[[ $? == 0 || -z "$STEP" ]] || { note "FAIL  $STEP"; echo "Fix what it says above, then run this again. To take the test app out: $0 stop-early"; }' EXIT
+  trap '[[ $? == 0 || -z "$STEP" ]] || { note "FAIL  $STEP"; echo "Fix what it says above, then run this again. If it says to restart the Mac, log out of this account and in again instead. To take the test app out: $0 stop-early"; }' EXIT
   trap 'STEP=; echo; echo "Interrupted. Run the same command again."; exit 130' INT
   if [[ ! -f "$DONE" ]]; then
     [[ ! -e "$HOME/Library/Application Support/Accomplice" ]] || die "This account has used Accomplice before. Use a new one."
@@ -149,12 +149,16 @@ run() {
     open "$APP" || true
     wait_for_return "Wait until the Accomplice window has settled."
     window_works
+    # Opening the app can change which copy macOS runs.
+    "$TOOL" check >/dev/null
     passed
   fi
   if ! finished "Undo the update"; then
     begin "Undo the update"
     wait_for_return "Quit Accomplice (Command-Q)."
-    "$TOOL" undo-update >/dev/null
+    # A failed check below must not ask for a second undo.
+    if [[ -f "$HOME/accomplice-installed/updating" || -f "$HOME/accomplice-installed/last-update" ]]; then "$TOOL" undo-update >/dev/null; fi
+    "$TOOL" check >/dev/null
     passed
   fi
   if ! finished "Take it all out again"; then

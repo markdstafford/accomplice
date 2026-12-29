@@ -4,11 +4,12 @@
 #
 #   build               build the signed app from this checkout; changes nothing installed
 #   install [IMAGE]     move the old data and app aside, and put the new app in Applications
-#   check               is the installed service running, with the right launch settings?
+#   check               is the service from the app in Applications running, with its launch settings?
 #   depth DAYS          set the import depth, before Slack is connected
 #   report              count the messages
 #   update [IMAGE]      copy all the data, then replace the app and start it
 #   undo-update         put back the app and data from before the last update
+#   prepare             get the data ready again, if 'check' says to
 #   go-back             put back everything from before 'install'
 #
 # The owner runs this in Terminal, not an agent. Nothing is ever deleted: whatever is
@@ -38,6 +39,7 @@ NEW="$KEEP/new-app"
 IMAGE="$REPO/tools/mac/dist/package/Accomplice.dmg"
 PORT=43127
 MOUNT=
+FOUND=
 
 die() { trap - EXIT; unmount; echo "STOPPED: $*" >&2; exit 1; }
 unmount() {
@@ -107,6 +109,59 @@ right_settings() {
   [[ -n "$want" && "$now" == *"$want"* ]]
 }
 
+# The program that the service really runs. macOS follows an app that was moved, and
+# so does this, so a service from a saved copy shows that copy's place.
+running_node() {
+  local now; now="$(pid "$JOB")"
+  [[ -n "$now" ]] || return 0
+  { lsof -a -p "$now" -d txt -Fn 2>/dev/null || true; } |
+    awk '/^n\/.*\/Contents\/Resources\/service\/bin\/node$/ && !seen++ {print substr($0, 2)}'
+}
+# A service that keeps failing runs for only a moment each time, so look more than once.
+find_running_node() {
+  local found
+  for _ in $(seq 60); do
+    found="$(running_node)"
+    if [[ -n "$found" ]]; then echo "$found"; return 0; fi
+    sleep 0.2
+  done
+}
+# A copy whose database version differs leaves this file and exits for good. It then
+# stops every copy, until the data is prepared or replaced.
+REFUSED="$DATA/browse-preparation.json"
+# What finishes an update or undo that stopped. Each can be run again: 'update' prepares
+# the data again, and 'undo-update' takes a fresh copy of the data it puts back.
+next_step() {
+  local from="$KEEP/updating"
+  [[ -f "$from" ]] || from="$KEEP/last-update"
+  if [[ -f "$from" && -e "$(cat "$from")/data-after-update" ]]; then echo undo-update
+  elif [[ -f "$KEEP/updating" ]]; then echo update
+  elif [[ -e "$REFUSED" ]]; then echo prepare
+  else echo check; fi
+}
+# Stop here if macOS runs another copy. With 'stop' that copy is ended too, so it can't
+# go on writing to this version's data.
+refuse_other_copy() {
+  local found why; found="$(find_running_node)"
+  FOUND="$found"
+  if [[ -n "$found" && "$found" != "$NODE" ]]; then
+    why="macOS runs the copy of Accomplice in ${found%/Contents/*}, not the one in Applications."
+    if [[ "${1:-}" == stop ]]; then launchctl kill SIGTERM "$JOB" 2>/dev/null || true; fi
+  elif [[ -z "$found" && -e "$REFUSED" ]]; then
+    why="The service would not open this data. macOS may be starting another copy of Accomplice, not the one in Applications."
+  else return 0; fi
+  die "$why
+Do these in order:
+  1. Open Accomplice from Applications and wait for its window. An error in it is fine.
+  2. Quit it (Command-Q).
+  3. Restart the Mac.
+  4. Run '$0 $(next_step)'."
+}
+need_own_copy() {
+  refuse_other_copy "$@"
+  [[ "$FOUND" == "$NODE" ]] || die "Could not tell which copy of Accomplice is running. Run '$0 $(next_step)' again."
+}
+
 build() {
   cd "$REPO"
   local want lines count earlier=--no-earlier-install
@@ -127,7 +182,9 @@ build() {
   # Apps from before #229 never saved anything under the names used now.
   [[ ! -e "$APP/$HELPER" ]] || earlier="--installed-app $APP"
   pnpm install --frozen-lockfile
-  pnpm nx run mac:package --args="$earlier"
+  # In a terminal, Nx can ask a question and save the answer in nx.json. The next build
+  # would then refuse this checkout.
+  pnpm nx run mac:package --args="$earlier" </dev/null
   [[ -f "$IMAGE" ]] || die "The build finished without an image at $IMAGE."
   echo "Built $(git rev-parse --short HEAD): $IMAGE"
 }
@@ -197,8 +254,10 @@ check() {
   need_first
   ! loaded "$DEV" || die "The development service is loaded. Only one can run. Unload it: launchctl bootout $DEV"
   loaded "$JOB" || die "macOS hasn't registered the installed service. Open Accomplice, approve it in Login Items if asked, then run this again."
-  right_settings || die "macOS still has the old app's launch settings. Restart the Mac, then run this again."
-  wait_ready || die "The installed service did not become ready. Look at the end of $LOG."
+  right_settings || { refuse_other_copy; die "macOS still has the old app's launch settings. Restart the Mac, then run this again."; }
+  wait_ready || { refuse_other_copy; die "The installed service did not become ready. Look at the end of $LOG."; }
+  need_own_copy
+  [[ "$(next_step)" != undo-update ]] || die "The service is running, but the last undo didn't finish. Quit Accomplice and run '$0 undo-update' again."
   # An update that needed a restart ends here.
   if [[ -f "$KEEP/updating" && -e "$(cat "$KEEP/updating")/old-app" ]]; then mv "$KEEP/updating" "$KEEP/last-update"; fi
   echo "PASS: the installed service is running and ready."
@@ -220,8 +279,9 @@ report() {
 
 start_or_explain() {
   service start-after-replacement ||
-    die "The service did not start. Restart the Mac and run '$0 check'. If that doesn't pass, run '$0 undo-update'."
-  wait_ready || die "The service did not become ready. Run '$0 check', or '$0 undo-update'."
+    { refuse_other_copy stop; die "The service did not start. Restart the Mac and run '$0 check'. If that doesn't pass, run '$0 undo-update'."; }
+  wait_ready || { refuse_other_copy stop; die "The service did not become ready. Run '$0 check', or '$0 undo-update'."; }
+  need_own_copy stop
 }
 
 update() {
@@ -235,6 +295,7 @@ update() {
     wait_stopped "$JOB"
   else
     space 10
+    [[ -z "$(pid "$JOB")" ]] || need_own_copy
     unpack "${1:-}"
     [[ "$(code_hash "$NEW/$HELPER")" == "$(code_hash "$APP/$HELPER")" ]] ||
       die "The new app can't read the passwords the installed one saved. Build it with '$0 build' while the installed app is in place."
@@ -256,9 +317,20 @@ update() {
   echo "PASS: updated. The data and app from before are in $kept"
 }
 
+prepare() {
+  need_first
+  app_closed
+  [[ "$(next_step)" != u* ]] || die "Run '$0 $(next_step)' instead. It hasn't finished."
+  service stop-for-replacement || true
+  wait_stopped "$JOB"
+  service prepare-browse-routing || die "The data could not be prepared. Nothing was deleted. After a first install, '$0 go-back' puts everything back."
+  start_or_explain
+  echo "PASS: the installed service is running and ready."
+}
+
 undo_update() {
   need_first
-  local from="$KEEP/updating" kept
+  local from="$KEEP/updating" kept earlier
   [[ -f "$from" ]] || from="$KEEP/last-update"
   [[ -f "$from" ]] || die "There is no update to undo."
   kept="$(cat "$from")"
@@ -267,7 +339,13 @@ undo_update() {
   if [[ -e "$APP" ]]; then service stop-for-replacement || true; fi
   wait_stopped "$JOB"
   if [[ -e "$DATA" && ! -e "$kept/data-after-update" ]]; then mv "$DATA" "$kept/data-after-update"; fi
-  [[ -e "$DATA" ]] || copy_folder "$kept/data" "$DATA"
+  # Data from an earlier try may have been opened by the newer app since.
+  if [[ -e "$DATA" ]]; then
+    earlier="$(mktemp -d "$kept/data-from-earlier-try-XXXX")/data"
+    mv "$DATA" "$earlier"
+    echo "An earlier undo didn't finish. Anything done in Accomplice since then is kept in $earlier"
+  fi
+  copy_folder "$kept/data" "$DATA"
   # Without a saved app, the update stopped before it replaced anything.
   if [[ -e "$kept/old-app" && ! -e "$kept/newer-app" && -e "$APP" ]]; then mv "$APP" "$kept/newer-app"; fi
   if [[ ! -e "$APP" ]]; then
@@ -276,8 +354,9 @@ undo_update() {
     mv "$KEEP/copying-app" "$APP"
   fi
   service start-after-replacement ||
-    die "The old version is back but did not start. Restart the Mac, then run '$0 undo-update' again."
-  wait_ready || die "The old version did not become ready. Run '$0 check'."
+    { refuse_other_copy stop; die "The old version is back but did not start. Restart the Mac, then run '$0 undo-update' again."; }
+  wait_ready || { refuse_other_copy stop; die "The old version did not become ready. Restart the Mac, then run '$0 undo-update' again."; }
+  need_own_copy stop
   mv "$from" "$kept/undone"
   echo "PASS: back to the version and data from before the update. The newer data is in $kept/data-after-update"
 }
@@ -321,7 +400,7 @@ go_back() {
 }
 
 case "${1:-}" in
-  build | check | report | update) command="$1"; shift; "$command" "$@" ;;
+  build | check | prepare | report | update) command="$1"; shift; "$command" "$@" ;;
   install) install_app "${2:-}" ;;
   depth) depth "${2:-}" ;;
   undo-update) undo_update ;;

@@ -98,6 +98,9 @@ export function practice(folder) {
 S='${root}/state'; H='${home}'; APP='${app}'
 D="$H/Library/Application Support/Accomplice"; L="$H/Library/Logs/Accomplice"
 next() { N=$(( $(cat "$S/n") + 1 )); echo $N >"$S/n"; }
+# Where an app is now, by its folder's inode, even if it was moved.
+place() { local C; for C in "$APP" "$H"/accomplice-installed/*/*; do
+  if [[ -d "$C" && "$(/usr/bin/stat -f %i "$C")" == "$1" ]]; then echo "$C"; return; fi; done; }
 ${body}`;
   const stub = (name, body) => put('bin/' + name, bash(body), 0o700);
   // Two jobs, each with a process number, and the settings macOS last loaded.
@@ -131,6 +134,12 @@ elif [[ "$1" == --force ]]; then echo changed >"$F/version"
 elif [[ -d "$F" ]]; then echo "Authority=Made up" >&2; echo "CDHash=$(cat "$F/version")" >&2
 else echo "CDHash=$(cat "$F")" >&2; fi`,
   );
+  // Which copy the job's process came from, wherever that copy is now.
+  stub(
+    'lsof',
+    `[[ -s "$S/job" && ! -e "$S/hidden" ]] || exit 1
+printf 'p%s\\nftxt\\nn/usr/lib/dyld\\nftxt\\nn%s/Contents/Resources/service/bin/node\\n' "$3" "$(place "$(cat "$S/ran")")"`,
+  );
   stub('pgrep', '[[ -e "$S/open" ]]');
   stub('nc', '[[ -e "$S/port" || -s "$S/dev" || -s "$S/job" ]]');
   // The app registers its job the first time, and starts it unless it's on hold.
@@ -138,6 +147,7 @@ else echo "CDHash=$(cat "$F")" >&2; fi`,
     'open',
     `echo "(The made-up Accomplice window opens.)"
 [[ -d "$APP" ]] || exit 0
+rm -f "$S/follows"
 if [[ ! -e "$S/job" ]]; then restart-mac >/dev/null
 elif [[ ! -s "$S/job" ]] && ! grep -q hold "$D/background-service.json" 2>/dev/null; then "$S/serve"; fi`,
   );
@@ -155,7 +165,7 @@ elif [[ ! -s "$S/job" ]] && ! grep -q hold "$D/background-service.json" 2>/dev/n
   );
   stub(
     'pnpm',
-    `echo "pnpm $* as $ACCOMPLICE_SIGN_IDENTITY" >>"$S/calls"
+    `echo "pnpm $* as $ACCOMPLICE_SIGN_IDENTITY stdin $([[ /dev/stdin -ef /dev/null ]] && echo /dev/null)" >>"$S/calls"
 [[ "$1" != nx ]] || cp "$S/next.dmg" '${root}/checkout/tools/mac/dist/package/Accomplice.dmg'`,
   );
   mkdirSync(join(root, 'checkout/tools/mac/dist/package'), { recursive: true });
@@ -172,20 +182,29 @@ echo "The made-up Mac restarted."`,
   );
   put(
     'state/serve',
+    // A test puts a folder's inode in 'follows' to make macOS stay with that copy.
     bash(`next; mkdir -p "$D" "$L"; echo $N >"$S/job"
+C="$APP"; [[ ! -e "$S/follows" ]] || C="$(place "$(cat "$S/follows")")"
+# Like the real one, it opens only a database of its own version.
+[[ -e "$D/schema" ]] || cp "$C/schema" "$D/schema"
+if [[ -e "$D/browse-preparation.json" ]] || ! cmp -s "$C/schema" "$D/schema"; then
+  echo '{}' >"$D/browse-preparation.json"; : >"$S/job"; exit 0; fi
+/usr/bin/stat -f %i "$C" >"$S/ran"
+[[ "$C" == "$APP" || ! -s "$D/accomplice.sqlite" ]] || /usr/bin/sqlite3 "$D/accomplice.sqlite" "INSERT INTO made_up VALUES ('from another copy')" 2>/dev/null || true
 echo '{"pid":'$N',"msg":"service ready"}' >>"$L/service.log"
-cp "$APP/version" "$D/ran-version"
+cp "$C/version" "$D/ran-version"
 [[ -e "$D/accomplice.sqlite" ]] || touch "$D/accomplice.sqlite"`),
     0o700,
   );
 
-  function makeApp(folder, version, helper) {
+  function makeApp(folder, version, helper, schema = 'one') {
     const inside = (path, text, mode) => {
       const file = join(folder, path);
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, text, { mode });
     };
     inside('version', version);
+    inside('schema', schema);
     inside(
       'Contents/Info.plist',
       plist('<key>CFBundleVersion</key><string>0</string>'),
@@ -216,8 +235,12 @@ echo "$2" >>"$S/calls"
 [[ ! -e "$S/fail-$2" ]] || { echo "$2 did not complete" >&2; exit 1; }
 case "$2" in
   stop-for-replacement) echo '{"intent":"maintenance-hold"}' >"$I"; : >"$S/job" ;;
-  prepare-browse-routing) grep -q hold "$I" ;;
-  start-after-replacement) grep -q hold "$I" || exit 1; echo '{"intent":"enabled"}' >"$I"; "$S/serve" ;;
+  prepare-browse-routing) grep -q hold "$I" || exit 1
+    cp "$APP/schema" "$D/schema"; rm -f "$D/browse-preparation.json" ;;
+  start-after-replacement) grep -q hold "$I" || exit 1
+    [[ ! -e "$D/browse-preparation.json" ]] || exit 1
+    echo '{"intent":"enabled"}' >"$I"; "$S/serve"
+    [[ -s "$S/job" && ! -e "$S/fail-after-start" ]] || exit 1 ;;
 esac`),
       0o700,
     );
@@ -227,9 +250,9 @@ esac`),
   put('state/settings', 'old settings\n');
 
   // An image is an archive, which the made-up hdiutil unpacks.
-  function image(version, helper = 'helper one') {
+  function image(version, helper = 'helper one', schema) {
     const contents = join(root, 'images', version);
-    makeApp(join(contents, 'Accomplice.app'), version, helper);
+    makeApp(join(contents, 'Accomplice.app'), version, helper, schema);
     const file = join(root, version + '.dmg');
     execFileSync('/usr/bin/tar', ['c', '-f', file, '-C', contents, '.']);
     return file;

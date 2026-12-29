@@ -15,7 +15,7 @@ There are three parts, in this order:
 | [Try it in a spare account](#try-it-in-a-spare-account) | 15 to 20 minutes | none |
 | [Install it for real](#install-it-for-real) | 15 minutes | the import, often hours |
 
-The times are estimates. Nobody has done this on a real Mac yet.
+The times are estimates.
 
 ## What to know first
 
@@ -167,7 +167,11 @@ You need 10 GB free, and both Slack tokens at hand.
 
 4. **Open Accomplice from Applications.** If macOS blocks it, use System Settings → Privacy &
    Security → **Open Anyway**. If Accomplice asks for approval, choose **Open Login Items** and
-   turn it on. Don't connect Slack yet. Then:
+   turn it on. An error in the window is fine for now. Don't connect Slack yet. Until the new app
+   has been opened, macOS can keep running the old one from where it was moved.
+
+5. **Quit Accomplice (Command-Q) and restart the Mac again.** Without this, macOS can keep the old
+   app's launch settings. Then, before opening Accomplice:
 
    ```sh
    ~/accomplice-app/tools/reingestion/installed.sh check
@@ -175,11 +179,9 @@ You need 10 GB free, and both Slack tokens at hand.
 
    **Check:** `PASS: the installed service is running and ready.`
 
-   If it still says macOS has the old launch settings after a restart, open Accomplice's Settings →
-   Background Service, choose **Remove background service**, then **Set up background service**,
-   and check again.
+   If it stops, it says what to do. Settings can't help here: it opens only after first setup.
 
-5. **Set the import length.** Use your own number in place of 60:
+6. **Set the import length.** Use your own number in place of 60:
 
    ```sh
    ~/accomplice-app/tools/reingestion/installed.sh depth 60
@@ -187,14 +189,14 @@ You need 10 GB free, and both Slack tokens at hand.
 
    **Check:** `Import depth set to 60 days.`
 
-6. **Check that Slack will send live messages.** In [Slack apps](https://api.slack.com/apps), open
+7. **Check that Slack will send live messages.** In [Slack apps](https://api.slack.com/apps), open
    your app, then **Event Subscriptions**. **Enable Events** must be on. If it's off, turn it on and
    save. With it off, the import still works but no new messages arrive, and Settings still says
    "Live since."
 
    **Check:** **Enable Events** is still on after you reload the page.
 
-7. **Connect Slack.** In Accomplice choose Slack, then **I already have both tokens**. Paste the
+8. **Connect Slack.** Open Accomplice. Choose Slack, then **I already have both tokens**. Paste the
    same **User OAuth Token** and **App-level token** as before. They are on the Slack app's pages,
    under **OAuth & Permissions** and **Basic Information**. Don't make new ones, or going back stops
    working. **Skip "Set up AI."**
@@ -202,28 +204,30 @@ You need 10 GB free, and both Slack tokens at hand.
    **Check:** Settings → Sources shows Slack connected and the import moving.
    **Way back:** if the length was wrong, [go back](#go-back), then start again from step 2.
 
-8. **Check that a new message arrives.** In Slack, send yourself a message. Then look for it in All
+9. **Check that a new message arrives.** In Slack, send yourself a message. Then look for it in All
    in Accomplice. Don't rely on "Live since": it doesn't show that messages are arriving.
 
-   **Check:** the message is there. If it isn't, go back to step 6, then send another.
+   **Check:** the message is there. If it isn't, go back to step 7, then send another.
 
-9. **Leave the Mac awake and online.** `caffeinate -i` in a spare Terminal window does it. A
-   restart is fine; the import carries on. Look at any time with:
+10. **Leave the Mac awake and online.** `caffeinate -i` in a spare Terminal window does it. A
+    restart is fine; the import carries on. **All stays short until the import finishes:** after a
+    first few conversations, the rest appear at the end. Changing views or reopening the app
+    doesn't add more. Look at the progress at any time with:
 
-   ```sh
-   ~/accomplice-app/tools/reingestion/installed.sh report
-   ```
+    ```sh
+    ~/accomplice-app/tools/reingestion/installed.sh report
+    ```
 
-   **Check:** when it is finished the last line starts with `PASS`. `NOT YET` is normal until then.
-   Also look for:
+    **Check:** when it is finished the last line starts with `PASS`. `NOT YET` is normal until then.
+    Also look for:
 
-   - `WITHOUT a clean version` and every AI line are 0;
-   - `Gaps Slack would not fill` is 0, or you know why it isn't. Each conversation Slack refuses to
-     share counts once per day of the import, so one conversation can add about 60 to a 60-day
-     import. Settings → Sources → **Coverage details** lists the periods;
-   - `Clean but blank` is at most 1 in 100 messages;
-   - in the app, All shows recent conversations, with names rather than codes and no "Message
-     unavailable."
+    - `WITHOUT a clean version` and every AI line are 0;
+    - `Gaps Slack would not fill` is 0, or you know why it isn't. Each conversation Slack refuses to
+      share counts once per day of the import, so one conversation can add about 60 to a 60-day
+      import. Settings → Sources → **Coverage details** lists the periods;
+    - `Clean but blank` is at most 1 in 100 messages;
+    - in the app, All shows recent conversations, with names rather than codes and no "Message
+      unavailable."
 
 ## Update
 
@@ -255,11 +259,17 @@ You need 10 GB free, and both Slack tokens at hand.
    **Check:** `PASS: updated.` Open Accomplice: your conversations are there, and macOS asks for
    nothing. **Way back:** undo the update.
 
+   **If it stops and mentions another copy,** the new app is in place, but macOS started the old one
+   from where it was moved. Open Accomplice from Applications, quit it, restart the Mac, then run
+   the same `update` command again. It carries on and should end with `PASS: updated.`
+
 To put back the version and data from just before the last update, quit Accomplice and run:
 
 ```sh
 ~/accomplice-app/tools/reingestion/installed.sh undo-update
 ```
+
+If it mentions another copy, follow the steps it prints. They end with `undo-update` again.
 
 **Check:** `PASS: back to the version and data from before the update.` Slack messages from since
 then arrive again. Anything you did in the app since then, such as Done or a changed setting, is
@@ -293,6 +303,19 @@ The installed app's data is kept in `Accomplice-installed-…`. Installing again
 - To practice the steps without a real Mac's Accomplice, run
   `node tools/verify/reingestion-installed.test-support.mjs <new folder>` and follow what it prints.
 - Saved apps have no `.app` ending, so macOS can't open or register one by mistake.
+- macOS keeps a registered service with its app when the app is moved. After the first install it ran
+  the old app from `first/old-app` until the new one was opened, and kept the old launch settings
+  until one more restart. `check`, `update` and `undo-update` compare the running process's program
+  (`lsof`, which follows a move) with the app in Applications. `launchctl print` doesn't show the
+  place, and a version or health answer can't tell two copies apart.
+- The wrong copy shows in one of two ways. With the same database version it runs, and `update` and
+  `undo-update` end it with SIGTERM so it stops writing. With another version, the boot guard
+  (`installedBrowseAllowed`) writes `browse-preparation.json` and exits 0, so no process is left to
+  find. That file stops every copy until `prepare-browse-routing` clears it. So a stopped update
+  ends with `update` again, which prepares again; otherwise `prepare` does it. Each `undo-update`
+  takes a fresh copy of the saved data and sets the earlier try aside.
+- `build` runs Nx without a terminal. In one, Nx asks about usage data and saves the answer in
+  `nx.json`, and the next build refuses the changed checkout.
 - An update refuses an app whose Keychain helper has a different code hash, because that app
   couldn't read the saved passwords.
 - `undo-update` puts back the full copy. The app's own `restore-browse-routing-backup` works only

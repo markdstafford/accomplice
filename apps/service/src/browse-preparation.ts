@@ -53,7 +53,7 @@ const reserveBytes = 64 * 1024 * 1024;
 // offline maintenance only. A new migration adds the index before it here.
 // Installed boot still checks the current hash.
 const priorBrowseSchemas = [
-  34, 35, 36, 43, 44, 45, 46, 47, 48, 49, 50,
+  34, 35, 36, 43, 44, 45, 46, 47, 48, 49, 50, 51,
 ] as const;
 const evidenceGateSchema = 36;
 

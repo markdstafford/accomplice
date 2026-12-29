@@ -1421,6 +1421,34 @@ export class Attention {
         return false;
       }
     };
+    const reconcile = (tx: DatabaseTransaction) => {
+      const live = currentConversationBinding(tx.db);
+      if (
+        live?.sourceId !== binding.sourceId ||
+        live.viewer !== binding.viewer ||
+        !currentConversationRow(tx.db, live, address)
+      )
+        return;
+      const current = rowState(tx.db, live.viewer, address);
+      if (mode === 'check') {
+        if (
+          current &&
+          current.pendingGeneration === generation &&
+          current.triggerJobId === job.job.id
+        ) {
+          const latest = captureModelMessages(
+            tx.db,
+            admitMessages(tx.db, this.options, live, address),
+            undefined,
+            { tombstones: false },
+          );
+          if (latest.coverage.missingNormalized)
+            this.#clear(tx, current, false);
+          else this.#recoverCheck(tx, current);
+        }
+      } else if (current && current.acceptedSequence < seq)
+        this.#refresh(tx, address);
+    };
     const guards: Guards = {
       inputFingerprint: capturedFingerprint,
       dispatchBlock: dispatchFor(binding),
@@ -1467,6 +1495,10 @@ export class Attention {
       // No stale-on-arrival ledger transitions. Every stale attempt is rejected
       // and the existing obligation (or a current successor) owns the retry.
       inputsUnchanged,
+      onRejected: (tx, outcome) => {
+        reconcile(tx);
+        this.database.afterCommit(tx, () => this.options.onOutcome?.(outcome));
+      },
     };
     const admit = (result: unknown) =>
       admitResult(
@@ -1611,38 +1643,16 @@ export class Attention {
           this.#clear(tx, owner, true);
         }
       });
+      if (
+        publication === 'rejected-access' ||
+        publication === 'rejected-superseded'
+      )
+        return; // Reconciled in the rejection transaction, even after deferral.
       this.options.onOutcome?.(publication);
       if (publication === 'committed-current' || publication === 'blocked')
         return;
     }
-    this.database.transaction((tx) => {
-      const live = currentConversationBinding(tx.db);
-      if (
-        live?.sourceId !== binding.sourceId ||
-        live.viewer !== binding.viewer ||
-        !currentConversationRow(tx.db, live, address)
-      )
-        return;
-      const current = rowState(tx.db, live.viewer, address);
-      if (mode === 'check') {
-        if (
-          current &&
-          current.pendingGeneration === generation &&
-          current.triggerJobId === job.job.id
-        ) {
-          const latest = captureModelMessages(
-            tx.db,
-            admitMessages(tx.db, this.options, live, address),
-            undefined,
-            { tombstones: false },
-          );
-          if (latest.coverage.missingNormalized)
-            this.#clear(tx, current, false);
-          else this.#recoverCheck(tx, current);
-        }
-      } else if (current && current.acceptedSequence < seq)
-        this.#refresh(tx, address);
-    });
+    this.database.transaction(reconcile);
   }
 
   #park(reason: string) {

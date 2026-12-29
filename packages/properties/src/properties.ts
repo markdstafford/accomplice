@@ -63,6 +63,7 @@ import {
   loadViewSlot,
   canReadSlotMaterial,
   slotHeader,
+  missingViewSlots,
   slotProvenance,
   slotSupportPage,
   computationSequence,
@@ -1745,6 +1746,45 @@ export function readStoredProperties(
     lastKnown,
     false,
   );
+}
+
+/** Batch only the fixed-size owner and absent-slot answers. Existing values
+ * (and their potentially large support sets) still use the paced proof. */
+export function readSparseViewProperties(
+  db: ReadDatabase,
+  items: readonly ItemRef[],
+  definitions: readonly Address['def'][],
+  visibility: (item: ItemRef) => string,
+): ReadonlyMap<string, Map<string, ValueState & { stale: boolean }>> {
+  const refs = items.map(visibility);
+  const material = readMaterials(db, refs);
+  const values = new Map<
+    string,
+    Map<string, ValueState & { stale: boolean }>
+  >();
+  const addresses: Address[] = [];
+  for (const [i, item] of items.entries()) {
+    const known = new Map<string, ValueState & { stale: boolean }>();
+    values.set(item.itemId, known);
+    try {
+      captureExternal(db, refs[i]!, true, false, material);
+    } catch (error) {
+      if (!(error instanceof PropertyAccessError)) throw error;
+      for (const { name } of definitions) known.set(name, withdrawn());
+      continue;
+    }
+    for (const def of definitions)
+      addresses.push({ item, def, key: propertyKey(item, def.name) });
+  }
+  const missing = new Set(missingViewSlots(db, addresses));
+  for (const { key, item, def } of addresses)
+    if (missing.has(key))
+      values.get(item.itemId)!.set(def.name, {
+        state: 'pending',
+        pendingReason: 'never-computed',
+        stale: false,
+      });
+  return values;
 }
 
 /** The scope accessor is valid only while the caller drives the iterator.

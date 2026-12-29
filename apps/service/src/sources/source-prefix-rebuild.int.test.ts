@@ -554,10 +554,7 @@ async function revokeCatchUp(f: Fixture) {
   });
 }
 
-async function measureUngatedRebuild(
-  f: Fixture,
-  pollOrder: readonly (typeof paths)[number][],
-) {
+async function measureUngatedRebuild(f: Fixture) {
   const initial = await Promise.all(paths.map((path) => read(f.service, path)));
   await f.trigger();
   // The edit dirties the existing row's proof before the prefix rebuild
@@ -571,10 +568,11 @@ async function measureUngatedRebuild(
       ) || undefined,
     settle('witness edit reconciled before terminal prefix publication'),
   );
-  // Poll independently, through terminal publication and ordinary settlement.
+  // Poll independently, giving the snapshot the first slot.
+  // Keep sampling through terminal publication and ordinary settlement.
   const windows = (
     await Promise.all(
-      pollOrder.map(async (path) => {
+      [paths[2], paths[1], paths[0]].map(async (path) => {
         const requests: Observation[] = [];
         await waitFor(
           async () => {
@@ -661,21 +659,22 @@ async function measureUngatedRebuild(
 test('bounds every prefix rebuild turn while Browse and Settings respond', async ({
   onTestFailed,
 }) => {
-  const crossed = new Set<string>();
-  // Real polling can start just after the writer acquired the terminal turn.
-  // Sample up to three fresh rebuilds, without pausing either writer job or
-  // retrying a failed request, to observe both kinds of crossing read.
-  for (let i = 0; i < 3 && crossed.size < browse.length; i++) {
+  let snapshotCrossed = false;
+  // The fixture's tag precedes acquisition and its hold trace arrives after
+  // release, so neither can guarantee an old-head directory read without
+  // gating a writer. live/transport.test.ts parks only the prepared read and
+  // deterministically verifies it crosses publication and admits the new head.
+  // Retry only the documented CPU-budget and request-timeout refusals.
+  // A crossing uses the first and final heads of one successful snapshot request.
+  for (let i = 0; i < 3 && !snapshotCrossed; i++) {
     const f = await fixture();
     onTestFailed(async () => console.error(await f.service.diagnostics()));
-    // A snapshot can repeatedly arrive just after the directory read crosses
-    // publication. Give it the first slot on fresh samples until it crosses.
-    const pollOrder =
-      i > 0 && !crossed.has(browse[1]) ? [...paths].reverse() : paths;
-    for (const sample of await measureUngatedRebuild(f, pollOrder))
-      if (sample.crossingReads) crossed.add(sample.path);
+    const reads = await measureUngatedRebuild(f);
+    snapshotCrossed = reads.some(
+      ({ path, crossingReads }) => path === browse[1] && crossingReads > 0,
+    );
   }
-  expect(crossed).toEqual(new Set(browse));
+  expect(snapshotCrossed, 'snapshot crosses terminal publication').toBe(true);
 }, 200_000);
 
 test('Browse waits for deferred reconciliation and returns only a fresh grouped result', async ({

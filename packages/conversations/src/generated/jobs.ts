@@ -473,6 +473,8 @@ export class GeneratedJobs {
   async #generate(job: JobContext, task: GeneratedTask, address: string) {
     const itemId = rowItemId(address);
     const writer = this.#writers[task];
+    const wake = (tx: DatabaseTransaction) =>
+      this.jobs.unblock(tx, generatedAimWait(address));
     let capture;
     try {
       capture = this.db.transaction((tx) => {
@@ -546,25 +548,17 @@ export class GeneratedJobs {
         return live && dispatchBlock(db, live.sourceId);
       });
       if (reason) return blocked(reason);
-      job.commitIfCurrent({ ...guards, accessIntact: () => false }, () => {});
-      this.db.transaction((tx) =>
-        this.jobs.unblock(tx, generatedAimWait(address)),
+      job.commitIfCurrent(
+        { ...guards, accessIntact: () => false, onRejected: wake },
+        () => {},
       );
       return;
     }
-    const wakeAfterRejection = (
-      outcome: ReturnType<typeof job.commitIfCurrent>,
-    ) => {
-      if (outcome === 'rejected-access' || outcome === 'rejected-superseded')
-        this.db.transaction((tx) =>
-          this.jobs.unblock(tx, generatedAimWait(address)),
-        );
-    };
     if (capture.kind === 'empty-input') {
-      const committed = job.commitIfCurrent(guards, (tx) =>
-        this.jobs.unblock(tx, generatedAimWait(address)),
+      const committed = job.commitIfCurrent(
+        { ...guards, onRejected: wake },
+        wake,
       );
-      wakeAfterRejection(committed);
       if (committed === 'committed-current')
         this.options.onSkip?.(task, capture.counts);
       return;
@@ -587,6 +581,7 @@ export class GeneratedJobs {
         );
       },
       notSuperseded: (db) => writer.notSuperseded(db, itemId, seq),
+      onRejected: wake,
       inputsUnchanged: (db) => {
         const selected = this.options.selectRoute?.(db, job.job, task);
         return (
@@ -598,13 +593,12 @@ export class GeneratedJobs {
       },
     };
     if (hit) {
-      const committed = job.commitIfCurrent(fence, (tx, { stale }) => {
+      job.commitIfCurrent(fence, (tx, { stale }) => {
         if (hit && fingerprint && !stale) {
           writer.revalidate(tx, itemId, fingerprint, recipe.support, seq);
-          this.jobs.unblock(tx, generatedAimWait(address));
+          wake(tx);
         }
       });
-      wakeAfterRejection(committed);
       return;
     }
     const schema: z.ZodType<GeneratedOutput> = shortSchema(
@@ -621,9 +615,7 @@ export class GeneratedJobs {
       { address },
     );
     if (result.kind === 'finished') {
-      this.db.transaction((tx) =>
-        this.jobs.unblock(tx, generatedAimWait(address)),
-      );
+      this.db.transaction(wake);
       return;
     }
     if (result.kind !== 'result') return result;
@@ -632,7 +624,7 @@ export class GeneratedJobs {
       recipe.participantIds,
       recipe.aliases,
     );
-    const committed = job.commitIfCurrent(fence, (tx, { stale }) => {
+    job.commitIfCurrent(fence, (tx, { stale }) => {
       // The queue retains/coalesces a successor for a stale turn. A replaced
       // covered body is not an authorized stale completion, however.
       if (!output) throw new Error('Generated batch rejected');
@@ -659,8 +651,7 @@ export class GeneratedJobs {
         seq,
         stale,
       );
-      if (!stale) this.jobs.unblock(tx, generatedAimWait(address));
+      if (!stale) wake(tx);
     });
-    wakeAfterRejection(committed);
   }
 }

@@ -60,6 +60,7 @@ export type PrepareViewRead = (
   optionalExpired?: () => boolean,
   report?: undefined,
   emoji?: PreviewEmojiInput,
+  checkPreparation?: CheckBudget,
 ) => RestViewRead;
 
 export interface ViewProjection {
@@ -69,6 +70,7 @@ export interface ViewProjection {
 
 export interface VisibilityProjection {
   isVisible(id: string): boolean;
+  provePlacements?(): void;
   denied(): Iterable<ItemRef>;
   /** Only return refs which could have been published. Undefined is unsafe. */
   withdrawal(row: ChangeRow): ItemRef | undefined;
@@ -76,6 +78,8 @@ export interface VisibilityProjection {
     row: ChangeRow,
   ): { refs: readonly ItemRef[]; retired: readonly ItemRef[] } | undefined;
   prepareRows?(changes: readonly ChangeRow[], views: ReadonlySet<string>): void;
+  groupMembership?(view: string): (id: string) => boolean;
+  prepareGroups?(): void;
   projectGroups?(
     changes: readonly ChangeRow[],
     range: readonly ChangeRow[],
@@ -89,7 +93,16 @@ export interface LiveProvider {
   ready?(db: ReadDatabase): boolean;
   /** Not ready only because built views are still applying newer input. */
   reconciling?(db: ReadDatabase): boolean;
-  directory?(db: ReadDatabase, check: CheckBudget): ViewDirectory;
+  directory?(
+    db: ReadDatabase,
+    check: CheckBudget,
+    defer?: boolean,
+  ): ViewDirectory;
+  continueProof?(
+    db: ReadDatabase,
+    work: 'placement' | 'directory',
+    check: CheckBudget,
+  ): boolean;
   prepareRest?: PrepareViewRead;
   restHandoff?(db: ReadDatabase): ViewHandoff | undefined;
   /** What is behind when not ready. Logged, so ids and counts only. */
@@ -98,6 +111,7 @@ export interface LiveProvider {
   read(
     db: ReadDatabase,
     check: CheckBudget,
+    defer?: boolean,
   ): {
     visibility: VisibilityProjection;
     view(viewId: string): ViewProjection;
@@ -159,8 +173,17 @@ export class LiveProviders {
         : this.#views.get(viewId)
     )?.lag?.(db);
   }
-  directory(db: ReadDatabase, check: CheckBudget) {
-    return this.#kinds.get('conversation')?.directory?.(db, check);
+  directory(db: ReadDatabase, check: CheckBudget, defer?: boolean) {
+    return this.#kinds.get('conversation')?.directory?.(db, check, defer);
+  }
+  continueProof(
+    db: ReadDatabase,
+    work: 'placement' | 'directory',
+    check: CheckBudget,
+  ) {
+    return (
+      this.#kinds.get('conversation')?.continueProof?.(db, work, check) ?? true
+    );
   }
   isReady(db: ReadDatabase, views: ReadonlySet<string>) {
     return [...views].every(
@@ -177,12 +200,12 @@ export class LiveProviders {
       );
     });
   }
-  read(db: ReadDatabase, check: CheckBudget) {
+  read(db: ReadDatabase, check: CheckBudget, defer = false) {
     const cache = new Map<LiveProvider, ReturnType<LiveProvider['read']>>();
     const read = (provider: LiveProvider) => {
       let scope = cache.get(provider);
       if (!scope) {
-        scope = provider.read(db, check);
+        scope = provider.read(db, check, defer);
         cache.set(provider, scope);
       }
       return scope;
@@ -196,6 +219,13 @@ export class LiveProviders {
     const kinds = this.#kinds;
     return {
       visible,
+      groupMembership: (view: string) => {
+        const provider = kinds.get('conversation');
+        return (
+          (provider && read(provider).visibility.groupMembership?.(view)) ??
+          ((id: string) => visible({ kind: 'conversation', id }))
+        );
+      },
       directory: (view: string) => {
         const provider = this.#views.get(view);
         return (
@@ -223,6 +253,10 @@ export class LiveProviders {
           throw new UnsafeProjection();
         return ref;
       },
+      provePlacements: () => {
+        const provider = kinds.get('conversation');
+        if (provider) read(provider).visibility.provePlacements?.();
+      },
       structure: (row: ChangeRow) => {
         const provider = kinds.get(row.subjectKind);
         return provider && read(provider).visibility.structure?.(row);
@@ -233,6 +267,10 @@ export class LiveProviders {
       ) => {
         const provider = kinds.get('conversation');
         if (provider) read(provider).visibility.prepareRows?.(changes, views);
+      },
+      prepareGroups: () => {
+        const provider = kinds.get('conversation');
+        if (provider) read(provider).visibility.prepareGroups?.();
       },
       projectGroups: (
         changes: readonly ChangeRow[],

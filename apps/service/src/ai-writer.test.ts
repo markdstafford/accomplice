@@ -7,7 +7,11 @@ import {
   revisionById,
   type LocalTargetValidator,
 } from '@accomplice/ai';
-import { ApplicationDatabase, SecretMetadata } from '@accomplice/store';
+import {
+  ApplicationDatabase,
+  SecretMetadata,
+  WriterGateContention,
+} from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
 import { Jobs } from '@accomplice/jobs';
@@ -119,10 +123,24 @@ test('local model rechecks do not conflict with an in-flight remote edit', () =>
   }
 });
 
-test('a failed AI settlement recovers without restarting Jobs', async () => {
+test.each(['contended', 'failed'] as const)(
+  'a %s AI settlement recovers without restarting Jobs',
+  verifyAiSettlement,
+);
+
+async function verifyAiSettlement(scenario: 'contended' | 'failed') {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(100_000);
-  const db = new ApplicationDatabase(':memory:', Date.now);
+  let refusals = 0;
+  const db = new ApplicationDatabase(':memory:', Date.now, {
+    beforeWrite() {
+      if (refusals > 0) {
+        refusals--;
+        throw new WriterGateContention();
+      }
+      return () => {};
+    },
+  });
   const jobs = new Jobs(db, {
     syntheticInternalTypes: ['fixture.save'],
     clock: {
@@ -166,7 +184,10 @@ test('a failed AI settlement recovers without restarting Jobs', async () => {
         return begun;
       }
       if (request.probe) calls.probe++;
-      else calls.real++;
+      else {
+        calls.real++;
+        if (scenario === 'contended') refusals = 5;
+      }
       return {
         status: 'response',
         body: '{"ok":true}',
@@ -211,16 +232,30 @@ test('a failed AI settlement recovers without restarting Jobs', async () => {
       },
     });
     const jobId = db.transaction((tx) => {
-      tx.db
-        .run(sql`CREATE TEMP TRIGGER fail_ai_settlement BEFORE UPDATE ON main.ai_usage
-        WHEN OLD.outcome = 'started'
-        BEGIN SELECT RAISE(ABORT, 'synthetic isolated write failure'); END`);
+      if (scenario === 'failed')
+        tx.db
+          .run(sql`CREATE TEMP TRIGGER fail_ai_settlement BEFORE UPDATE ON main.ai_usage
+      WHEN OLD.outcome = 'started'
+      BEGIN SELECT RAISE(ABORT, 'synthetic isolated write failure'); END`);
       return jobs.enqueue(tx, { type, key: type + ':one', payload: {} });
     });
     jobs.start();
     await vi.advanceTimersByTimeAsync(25);
     expect(calls).toEqual({ real: 1, probe: 0 });
     expect(publications).toBe(0);
+    if (scenario === 'contended') {
+      expect(db.read((r) => jobs.status(r, jobId))).toBe('running');
+      expect(writer.read({ kind: 'storage-gates' }).body).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(refusals).toBe(0);
+      expect(calls).toEqual({ real: 1, probe: 0 });
+      expect(publications).toBe(1);
+      expect(db.read((r) => jobs.status(r, jobId))).toBe('done');
+      expect(db.read((r) => r.all(sql`SELECT outcome FROM ai_usage`))).toEqual([
+        { outcome: 'success' },
+      ]);
+      return;
+    }
     expect(db.read((r) => jobs.status(r, jobId))).toBe('blocked');
     expect(writer.read({ kind: 'storage-gates' }).body).toEqual([destination]);
     expect(db.read((r) => r.select().from(aiCheckRetry).get())).toMatchObject({
@@ -249,7 +284,7 @@ test('a failed AI settlement recovers without restarting Jobs', async () => {
     db.close();
     vi.useRealTimers();
   }
-});
+}
 
 test('turning AI off after a call is inspected stops it before it is sent', async () => {
   const db = new ApplicationDatabase(':memory:');

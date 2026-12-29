@@ -4,6 +4,7 @@ import { conversationNow } from './conversation-reservation.js';
 import {
   PublicationUnavailable,
   type PublicationPermit,
+  type ReaderKind,
 } from './live/permit.js';
 
 export function socketOpen(reply: FastifyReply) {
@@ -21,6 +22,7 @@ export async function submitReservation(
   status: number,
   body: Uint8Array | undefined,
   signal: AbortSignal,
+  kind: ReaderKind,
   current?: () => boolean,
   now = conversationNow,
 ) {
@@ -57,6 +59,7 @@ export async function submitReservation(
         }
       },
       AbortSignal.any([signal, expiry.signal]),
+      kind,
     );
     return { outcome, claimedAt, submittedAt };
   } catch (error) {

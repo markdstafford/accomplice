@@ -184,8 +184,9 @@ export function practice(folder) {
   put('state/dev', '101');
   put('state/n', '200');
   put('state/free', '30');
-  // Stop Node's preload package-scope search before it reaches the real home.
-  put('state/package.json', '{}');
+  // Node resolves --require from the fixture cwd, not from state/device.cjs.
+  // End its package-scope search here, inside the sandbox.
+  put('package.json', '{}');
   put(
     'state/device.cjs',
     `const fs = require('node:fs');

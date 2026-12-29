@@ -543,7 +543,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   [clean reingestion](clean-reingestion.md). `installed.sh` installs, updates and goes back for the
   signed app, and `spare-account.sh` tries it in a spare macOS account; both are tested in
   `tools/verify/reingestion-installed.test.mjs`, and the steps are in
-  [set up the installed app](installed-setup.md). `set-depth.mjs` uses a read-only
+  [set up the installed app](installed-setup.md). The fixture's fake remount
+  preloads a device-number override; its root `package.json` stops Node's
+  cwd-based preload lookup before it reads outside the fixture.
+  `set-depth.mjs` uses a read-only
   precheck and verified namespace readback; `service.mjs` adds a fixed authenticated
   installed mode through `tools/mac/read-installed-bearer.mjs`.
 

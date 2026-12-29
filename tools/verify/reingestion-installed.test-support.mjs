@@ -14,7 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -27,8 +27,12 @@ const jobPlist =
 const plist = (body) => `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>${body}</dict></plist>`;
 
+// CI gives its checks a made-up HOME, which homedir() would return.
+export const realHome = userInfo().homedir;
 // Everything the scripts may start besides the stand-ins. A command that isn't here
 // fails, so a new one can't reach the real Mac because it has no stand-in yet.
+// This list alone keeps launch jobs safe: the sandbox's other rules don't stop a
+// program from talking to launchd. Never add one that can.
 const programs = [
   ...['bash', 'sh', 'cat', 'chmod', 'cp', 'date', 'echo', 'ln', 'ls', 'mkdir'],
   ...['mv', 'ps', 'rm', 'rmdir', 'sleep'],
@@ -36,15 +40,26 @@ const programs = [
 for (const name of [
   ...['awk', 'basename', 'bsdtar', 'cmp', 'cut', 'dirname', 'ditto', 'env'],
   ...['find', 'grep', 'head', 'id', 'mktemp', 'sed', 'seq', 'sort', 'sqlite3'],
-  ...['stat', 'tail', 'tar', 'touch', 'tr', 'true', 'wc', 'xargs'],
+  ...[
+    'stat',
+    'sw_vers',
+    'tail',
+    'tar',
+    'tee',
+    'touch',
+    'tr',
+    'true',
+    'wc',
+    'xargs',
+  ],
 ])
   programs.push('/usr/bin/' + name);
 programs.push('/usr/libexec/PlistBuddy');
 
 /**
- * Runs a command that can only change files in this folder. macOS refuses it the
- * network, other processes, every system service (launch jobs, the Keychain and login
- * items need one), and the contents of the real home and Applications folders.
+ * Runs a command that can only change files in this folder and start the programs
+ * above. macOS refuses it the network, signals to other processes, system services such
+ * as the Keychain's, and the contents of the real home and Applications folders.
  * CI runs these tests on the Mac that has the real app.
  */
 export function confined(root, file, args) {
@@ -60,7 +75,7 @@ export function confined(root, file, args) {
 (allow signal (target same-sandbox))
 (deny file-write*)
 (allow file-write* ${inside} (literal "/dev/null") (subpath "/dev/fd"))
-(deny file-read-data ${paths('subpath', [realpathSync(homedir()), '/Applications'])})
+(deny file-read-data ${paths('subpath', [realpathSync(realHome), '/Applications'])})
 (allow file-read-data ${inside})
 (deny process-exec*)
 (allow process-exec* ${inside} ${paths('literal', programs)})`;

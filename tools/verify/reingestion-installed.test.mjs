@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import {
@@ -20,6 +20,7 @@ import {
   database,
   notes,
   practice,
+  realHome,
 } from './reingestion-installed.test-support.mjs';
 
 const options = {
@@ -111,7 +112,9 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
       `rm '${outside}/kept'`,
       `kill -0 ${process.pid}`,
       `: </dev/tcp/127.0.0.1/${port}`,
-      `ls '${homedir()}'`,
+      `ls '${realHome}'`,
+      // Finding the account's name takes a system service; without one it's a number.
+      '[[ "$(id -un)" == *[!0-9]* ]]',
       'ls /Applications',
     ])
       assert.ok(!(await shell(command)), command + ' should be refused');

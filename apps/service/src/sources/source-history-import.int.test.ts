@@ -300,12 +300,12 @@ test('imports both bodies and evidence through the common writer', async () => {
       OR blocked_reason = 'embedding-storage-starting'
     GROUP BY type ORDER BY type`,
   );
-  // Recorded for comparison with main, not asserted: it tracks runner speed.
   console.log(
     '12-place uninterrupted import: ' +
       elapsedMs +
       ' ms; model jobs: ' +
       JSON.stringify(parkedModelWork),
   );
+  expect(elapsedMs).toBeLessThanOrEqual(45_000);
   expect(parkedModelWork).toEqual([]);
 }, 450_000);

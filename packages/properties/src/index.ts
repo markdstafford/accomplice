@@ -7,6 +7,7 @@ export {
   readStoredProperties,
   readLastKnownMaterials,
   readStoredViewProperty,
+  readSparseViewProperties,
 } from './properties.js';
 export type {
   PropertyValue,

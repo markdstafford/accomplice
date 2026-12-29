@@ -1,3 +1,4 @@
+import type { PublicationDiagnostic } from './live/permit-telemetry.js';
 import type { ViewPatch } from '@accomplice/contract';
 import {
   conversationNow,
@@ -113,7 +114,12 @@ export class DatabaseWorker
     startup: DatabaseStartup,
     onUnexpectedExit: () => void,
     onJobEvent?: (event: JobEvent) => void,
-    live?: { wake(): void; writerWait(ms: number): void; gateTimeout(): void },
+    live?: {
+      wake(): void;
+      writerWait(ms: number): void;
+      gateTimeout(event: PublicationDiagnostic): void;
+      gateDiagnostic?(event: PublicationDiagnostic): void;
+    },
     history?: SlackReadTransport,
     onHistoryEvent?: (event: SlackHistoryEvent) => void,
     onRebuildTrace?: (trace: RebuildTrace) => void,
@@ -167,7 +173,10 @@ export class DatabaseWorker
             onRebuildTrace?.(response.trace);
             break;
           case 'gate_timeout':
-            live?.gateTimeout();
+            live?.gateTimeout(response.event);
+            break;
+          case 'gate_diagnostic':
+            live?.gateDiagnostic?.(response.event);
             break;
           case 'slack_history_event':
             try {

@@ -38,6 +38,7 @@ export type Batch = {
   data: string;
   reason?: SnapshotRequiredReason;
   frames: number;
+  groupMs?: number;
   // The first batch found built views still applying newer input. Nothing was
   // sent; the caller retries with first-batch semantics on the next wake.
   waiting?: true;
@@ -51,6 +52,35 @@ export function encodeEvent(event: StreamEvent, builtIn = false): string {
     : legacyStreamEvent;
   const frame = schema.parse(event);
   return `data: ${JSON.stringify(frame)}\n\n`;
+}
+
+// Only internally constructed built-in group replacements use this path.
+// Projected IDs are checked in the same pass that admits their membership.
+const identifier = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function encodeGroups(
+  event: Extract<StreamEvent, { type: 'view-groups' }>,
+  visible: (id: string) => boolean,
+) {
+  if (
+    !Number.isSafeInteger(event.position) ||
+    event.position < 0 ||
+    !identifier.test(event.viewId) ||
+    event.order?.some((id) => !identifier.test(id))
+  )
+    throw new UnsafeProjection();
+  for (const group of event.replacements) {
+    if (
+      !identifier.test(group.id) ||
+      !group.label.length ||
+      group.count !== group.items.length
+    )
+      throw new UnsafeProjection();
+    for (const ref of group.items) {
+      if (ref.kind !== 'conversation' || !visible(ref.id))
+        throw new UnsafeProjection();
+    }
+  }
+  return `data: ${JSON.stringify(event)}\n\n`;
 }
 
 export function rejection(head: number, reason: SnapshotRequiredReason): Batch {
@@ -72,6 +102,7 @@ export function renderBatch(
   initial: boolean,
   replayLimit: number,
   check: CheckBudget,
+  deferProof = false,
 ): Batch {
   const { databaseId, head, oldestRetained } = readLogHead(db);
   const after = checkpoint?.position ?? head;
@@ -131,7 +162,7 @@ export function renderBatch(
     );
     if (topicsOnly && rows.some((row) => row.requiresResnapshot))
       throw new UnsafeProjection();
-    const scope = providers.read(db, check);
+    const scope = providers.read(db, check, deferProof);
     if (builtIn) {
       for (const row of rows) {
         check();
@@ -146,6 +177,7 @@ export function renderBatch(
     // in that transaction, while their transfer witnesses are still readable.
     const retired = new Set<string>();
     const structural = new Map<string, Set<string>>();
+    let topology = false;
     if (builtIn) {
       for (const row of rows) {
         check();
@@ -159,6 +191,7 @@ export function renderBatch(
         )
           throw new UnsafeProjection();
         if (row.kind !== topologyChange) continue;
+        topology = true;
         const proof = scope.structure(row);
         const positions = row.data.structuralPositions;
         if (!proof || !Array.isArray(positions)) throw new UnsafeProjection();
@@ -185,6 +218,7 @@ export function renderBatch(
       rows.some((row) => row.requiresResnapshot && !structurallyReplaced(row))
     )
       throw new UnsafeProjection();
+    if (topology) scope.provePlacements();
     // This notice conveys no row data and can purge the preview before the
     // list is ready. Keep the server checkpoint at the last caught-up frame.
     const contentPrefix: string[] = [];
@@ -400,10 +434,23 @@ export function renderBatch(
         firstOrdinary = Math.min(firstOrdinary, event.position);
       }
     }
+    if (
+      groupChanges.some(
+        ({ data }) => typeof data.view === 'string' && views.has(data.view),
+      )
+    )
+      scope.prepareGroups();
+    let groupCpu =
+      groupChanges.length || groups.size ? process.threadCpuUsage() : undefined;
     for (const event of scope.projectGroups(groupChanges, rows, views)) {
       if (groups.has(event.viewId) || !views.has(event.viewId))
         throw new UnsafeProjection();
       groups.set(event.viewId, event);
+    }
+    let groupMs = 0;
+    if (groupCpu) {
+      const { user, system } = process.threadCpuUsage(groupCpu);
+      groupMs = (user + system) / 1000;
     }
     const seen = new Set<string>();
     for (const { ref, position } of logged) {
@@ -437,17 +484,27 @@ export function renderBatch(
       prefix.length > contentPrefix.length &&
       [...views].some((view) => providers.hasDirectory(view))
     )
-      directory = providers.directory(db, check);
-    for (const event of groups.values()) {
-      if (
-        event.replacements.some(({ items }) =>
-          items.some(
-            (ref) => !scope.visible(ref) || deniedUntilEnter.has(refKey(ref)),
-          ),
-        )
-      )
-        throw new UnsafeProjection();
-      append({ ...event, position: head }, ordinary);
+      directory = providers.directory(db, check, deferProof);
+    if (groups.size) {
+      groupCpu = process.threadCpuUsage();
+      for (const event of groups.values()) {
+        check();
+        const isMember = scope.groupMembership(event.viewId);
+        const data = builtIn
+          ? encodeGroups(
+              { ...event, position: head },
+              deniedUntilEnter.size
+                ? (id) =>
+                    isMember(id) && !deniedUntilEnter.has('conversation:' + id)
+                : isMember,
+            )
+          : encodeEvent({ ...event, position: head });
+        bytes += Buffer.byteLength(data);
+        if (bytes > hardBytes) throw new WorkBudgetExceeded();
+        ordinary.push(data);
+      }
+      const { user, system } = process.threadCpuUsage(groupCpu);
+      groupMs += (user + system) / 1000;
     }
     if (directory)
       append({ type: 'view-directory', directory, position: head }, ordinary);
@@ -461,7 +518,12 @@ export function renderBatch(
     );
     const data = prefix.join('') + ordinary.join('');
     check();
-    return { head, data, frames: prefix.length + ordinary.length };
+    return {
+      head,
+      data,
+      frames: prefix.length + ordinary.length,
+      ...(groups.size && { groupMs }),
+    };
   } catch (error) {
     if (!(
       error instanceof UnsafeProjection ||

@@ -51,6 +51,11 @@ export function assertSynchronousResult(result: unknown): void {
   }
 }
 
+/** The writer permit expired before opening a transaction. */
+export class WriterGateContention extends Error {
+  readonly code = 'writer_gate_contention';
+}
+
 export class ApplicationDatabase {
   readonly #sqlite: Sqlite.Database;
   readonly #db: BetterSQLite3Database;

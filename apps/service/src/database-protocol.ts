@@ -1,3 +1,4 @@
+import type { PublicationDiagnostic } from './live/permit-telemetry.js';
 import type { VectorFixture } from './vector-fixture.js';
 import type { ViewPatch } from '@accomplice/contract';
 import type { AttentionCommand } from '@accomplice/attention';
@@ -182,6 +183,7 @@ export interface DatabaseStartup {
   /** Only the real service entrypoint enables managed model network access. */
   downloadLocalModel?: true;
   publicationGate?: SharedArrayBuffer;
+  publicationTelemetry?: SharedArrayBuffer;
 }
 
 export type ConversationFixture =
@@ -321,7 +323,7 @@ export type Response =
   | { type: 'head' }
   | { type: 'writer_wait'; ms: number }
   | { type: 'rebuild_trace'; trace: RebuildTrace }
-  | { type: 'gate_timeout' }
+  | { type: 'gate_timeout' | 'gate_diagnostic'; event: PublicationDiagnostic }
   | { type: 'job_event'; event: JobEvent }
   | { type: 'slack_history_event'; event: SlackHistoryEvent }
   | {

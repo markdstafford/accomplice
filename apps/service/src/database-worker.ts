@@ -1,6 +1,6 @@
 import type { ReferenceLookup } from '@accomplice/conversations';
 import { attachConversationViews } from './view-writer.js';
-import { readLogHead } from '@accomplice/store';
+import { readLogHead, WriterGateContention } from '@accomplice/store';
 import { readViewHandoff, viewOwner, viewSettled } from '@accomplice/views';
 import {
   Attention,
@@ -84,6 +84,7 @@ import { SetupWriter } from './onboarding.js';
 import { activateSecret, performAction } from './actions.js';
 import { registerScratch } from './dev/scratch/actions.js';
 import { WriterGateTimeout, writerPermit } from './live/permit.js';
+import { gateTelemetryAt } from './live/permit-telemetry.js';
 import {
   ConversationReservation,
   conversationNow,
@@ -123,6 +124,7 @@ async function start({
   vectorFixture: phrases,
   jobInventoryFixture,
   publicationGate,
+  publicationTelemetry,
   scratch,
   receiptRetentionMs,
   memorySecretBoot,
@@ -151,7 +153,16 @@ async function start({
           if (coveredPermitWait !== undefined) coveredPermitWait += ms;
           send({ type: 'writer_wait', ms });
         },
-        () => send({ type: 'gate_timeout' }),
+        (event) =>
+          send({
+            type: 'gate_timeout',
+            event: { ...event, ...gateTelemetryAt(publicationTelemetry) },
+          }),
+        (event) =>
+          send({
+            type: 'gate_diagnostic',
+            event: { ...event, ...gateTelemetryAt(publicationTelemetry) },
+          }),
       );
     const traceRebuild =
       composition === 'development' &&
@@ -1295,9 +1306,10 @@ async function start({
         if (error instanceof WriterGateTimeout) throw error;
         if (!(error instanceof ConversationUnavailable)) {
           send({
-            type: isSqliteFailure(error)
-              ? 'storage_unavailable'
-              : 'internal_error',
+            type:
+              error instanceof WriterGateContention || isSqliteFailure(error)
+                ? 'storage_unavailable'
+                : 'internal_error',
             id,
           });
           return;
@@ -1881,7 +1893,9 @@ async function start({
         }
         send({
           type:
-            error instanceof ConversationUnavailable || isSqliteFailure(error)
+            error instanceof ConversationUnavailable ||
+            error instanceof WriterGateContention ||
+            isSqliteFailure(error)
               ? 'storage_unavailable'
               : 'internal_error',
           id,

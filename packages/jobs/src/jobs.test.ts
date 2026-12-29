@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ApplicationDatabase } from '@accomplice/store';
+import { ApplicationDatabase, WriterGateContention } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { afterEach, expect, test, vi } from 'vitest';
 import { z } from 'zod';
@@ -1965,4 +1965,41 @@ test('a saturated model destination leaves only its in-flight check admitted', a
   const stopped = jobs.stop();
   await clock.to();
   await stopped;
+});
+
+test('writer permit contention defers a claim and recovers an unstarted publication without repeating external work', async () => {
+  const { db, jobs, clock, queue, define, rows, history, fatal } = harness();
+  const external = vi.fn();
+  const published = vi.fn();
+  const reconcile = vi.fn((ctx: JobContext) => {
+    ctx.commitIfCurrent(noDomainGuards, published);
+  });
+  define(
+    (ctx) => {
+      external();
+      vi.spyOn(db, 'transaction').mockImplementationOnce(() => {
+        throw new WriterGateContention();
+      });
+      ctx.commitIfCurrent(noDomainGuards, published);
+    },
+    { retry: { kind: 'never' }, onLeaseExpired: 'reconcile-only', reconcile },
+  );
+  queue(1);
+  jobs.start();
+  vi.spyOn(db, 'transaction').mockImplementationOnce(() => {
+    throw new WriterGateContention();
+  });
+  await clock.to();
+  expect(rows()[0]).toMatchObject({ state: 'pending', attempts: 0 });
+  expect(history()).toEqual([]);
+  expect(external).not.toHaveBeenCalled();
+  await clock.to(clock.time + 40);
+  expect(external).toHaveBeenCalledTimes(1);
+  expect(reconcile).toHaveBeenCalledTimes(1);
+  expect(published).toHaveBeenCalledTimes(1);
+  expect(fatal.count).toBe(0);
+  expect(rows()[0]?.state).toBe('done');
+  const stop = jobs.stop();
+  await clock.to();
+  await stop;
 });

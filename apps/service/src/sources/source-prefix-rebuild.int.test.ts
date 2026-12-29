@@ -338,7 +338,6 @@ function assertTrace(trace: RebuildTrace[], startsAt?: Sample['tag']) {
   expect(holds.every(({ acquired, released }) => released >= acquired)).toBe(
     true,
   );
-  // Recorded, not asserted: the 250 ms writer target depends on the runner.
   return Math.max(
     ...holds.map(({ acquired, released }) => released - acquired),
   );
@@ -655,6 +654,7 @@ async function measureUngatedRebuild(
       ),
     }),
   );
+  expect(maxWriterHoldMs).toBeLessThanOrEqual(250);
   return reads;
 }
 
@@ -1084,4 +1084,5 @@ test('stops on SIGTERM and resumes the committed rebuild step', async ({
       resumedCursor: first.tag.cursor,
     }),
   );
+  expect(maxWriterHoldMs).toBeLessThanOrEqual(250);
 }, 200_000);

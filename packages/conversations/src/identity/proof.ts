@@ -19,7 +19,11 @@ import {
   type MaterialEvidence,
   type Properties,
 } from '@accomplice/properties';
-import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
+import type {
+  BrowseInputLookup,
+  DatabaseTransaction,
+  ReadDatabase,
+} from '@accomplice/store';
 import type { Proof, ProofMaterial, SupportFact } from '../visibility/facts.js';
 
 export class InvalidConversationOperation extends Error {
@@ -75,6 +79,7 @@ export function metadataScope(
   ref: string,
   viewer: string,
   lastKnown = false,
+  lookup?: BrowseInputLookup,
 ) {
   const source = readSlackSource(db);
   if (
@@ -85,7 +90,12 @@ export function metadataScope(
   )
     return;
   const global = { sourceId: source.id, placeId: null };
+  const placeGrant = (place: RecordIdentity, viewer: string) => {
+    lookup?.('grant', place.sourceId, viewer, place.identifier);
+    return placeAccessEvidence(db, place, viewer)?.visible;
+  };
   if (ref.startsWith('source-place:')) {
+    lookup?.('place', ref.slice(13));
     const place = db
       .select()
       .from(sourcePlaces)
@@ -96,21 +106,23 @@ export function metadataScope(
       !place.removed &&
       knownPlaceType(place) &&
       place.sourceId === source.id &&
-      (lastKnown
-        ? placeAccessEvidence(db, place, viewer)?.visible
-        : canReadPlace(db, place, viewer))
+      (lastKnown ? placeGrant(place, viewer) : canReadPlace(db, place, viewer))
     )
       return { sourceId: source.id, placeId: place.identifier };
   } else if (
     ref.startsWith('source-account:') ||
     ref.startsWith(accountPermit)
   ) {
+    const id = ref.slice(ref.indexOf(':') + 1);
+    lookup?.('account', id);
     const account = db
       .select()
       .from(sourceAccounts)
-      .where(eq(sourceAccounts.id, ref.slice(ref.indexOf(':') + 1)))
+      .where(eq(sourceAccounts.id, id))
       .get();
     if (!account) return;
+    if (ref.startsWith(accountPermit))
+      lookup?.('account-grant', account.id, viewer);
     if (
       ref.startsWith(accountPermit) &&
       db
@@ -126,6 +138,7 @@ export function metadataScope(
         .get()
     )
       return;
+    lookup?.('account-grant', account.id, 'local');
     const access = db
       .select()
       .from(sourceAccountAccess)
@@ -143,6 +156,7 @@ export function metadataScope(
     )
       return global;
   } else if (ref.startsWith('source-evidence:')) {
+    lookup?.('evidence', ref.slice(16));
     const evidence = db
       .select()
       .from(sourceEvidence)
@@ -159,7 +173,7 @@ export function metadataScope(
       (!scope.place ||
         (scope.place.sourceId === source.id &&
           (lastKnown
-            ? placeAccessEvidence(db, scope.place, scope.viewer)?.visible
+            ? placeGrant(scope.place, scope.viewer)
             : canReadPlace(db, scope.place, scope.viewer))))
     )
       return { ...global, placeId: scope.place?.identifier ?? null };

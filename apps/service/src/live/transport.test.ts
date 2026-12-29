@@ -1,3 +1,11 @@
+import {
+  initialHealth,
+  monotonicMilliseconds,
+  registerSourceChanges,
+  writeSlackConnection,
+  writeSourceHealth,
+} from '@accomplice/sources';
+import { BrowseProofPending } from '../browse-proof-basis.js';
 import { advance } from './transport.js';
 import { WorkBudgetExceeded } from './replay.js';
 import { EventEmitter } from 'node:events';
@@ -21,7 +29,11 @@ import { mutateScratch, registerScratch } from '../dev/scratch/actions.js';
 import { scratchProvider } from '../dev/scratch/provider.js';
 import { decodeMarker } from './marker.js';
 import { PublicationPermit, PublicationUnavailable } from './permit.js';
-import { LiveProviders, type LiveProvider } from './providers.js';
+import {
+  LiveProviders,
+  UnsafeProjection,
+  type LiveProvider,
+} from './providers.js';
 import { LiveTransport, type RestReadFixture } from './transport.js';
 
 class SocketResponse extends EventEmitter {
@@ -39,8 +51,8 @@ class SocketResponse extends EventEmitter {
     this.bytes.push(data);
     return true;
   }
-  end(data: string) {
-    this.write(data);
+  end(data?: string) {
+    if (data !== undefined) this.write(data);
     this.writableEnded = true;
     this.emit('close');
   }
@@ -713,7 +725,7 @@ test.each(['snapshot', 'directory'] as const)(
                 );
               }),
             );
-            clock += 13;
+            clock += route === 'snapshot' ? 17 : 13;
             yield;
             throw new Error('stale read continued');
           }
@@ -1029,4 +1041,132 @@ test('preview optional work stops at 1.2 s but finishing uses the existing reque
   } finally {
     instance.closeStreams();
   }
+});
+
+test.each([false, true])(
+  'deferred live placement holds back at the same marker (denied=%s)',
+  async (denied) => {
+    vi.useRealTimers();
+    const view = 'local-all';
+    const viewSet = new Set([view]);
+    const socket = new SocketResponse();
+    const continued = Promise.withResolvers<void>();
+    let changed = false;
+    let proved = false;
+    const provider: LiveProvider = {
+      kind: 'conversation',
+      views: [view],
+      continueProof() {
+        expect(socket.writableEnded).toBe(true);
+        expect(socket.events().map(({ type }) => type)).toEqual(['caught-up']);
+        proved = true;
+        continued.resolve();
+        return true;
+      },
+      read(_db, _check, defer) {
+        return {
+          view: () => ({ snapshot: () => [] }),
+          visibility: {
+            isVisible: () => true,
+            denied: () => [],
+            withdrawal: () => undefined,
+            prepareRows() {
+              if (changed && !proved && defer)
+                throw new BrowseProofPending('placement');
+              if (proved && denied) throw new UnsafeProjection();
+            },
+            project: () => [],
+          },
+        };
+      },
+    };
+    transport = new LiveTransport(
+      reader,
+      new PublicationPermit(),
+      new LiveProviders([provider]),
+      20,
+      log,
+    );
+    await transport.stream(viewSet, undefined, socket.reply());
+    const event = socket.events()[0]!;
+    expect(event.type).toBe('caught-up');
+    if (event.type !== 'caught-up') throw new Error('missing marker');
+    const at = decodeMarker(event.marker);
+    writer.changeLog.registerKind('fixture.browse-changed', {});
+    writer.transaction((tx) =>
+      tx.recordChange({
+        kind: 'fixture.browse-changed',
+        subjectKind: 'conversation',
+        subjectId: 'fixture',
+        viewHints: [view],
+        withdrawal: false,
+        requiresResnapshot: false,
+        data: {},
+      }),
+    );
+    changed = true;
+    transport.wake();
+    await continued.promise;
+    const resumed = new SocketResponse();
+    await transport.stream(viewSet, at, resumed.reply());
+    expect(resumed.events().map(({ type }) => type)).toEqual([
+      denied ? 'snapshot-required' : 'caught-up',
+    ]);
+  },
+);
+
+test('a tentative Slack gate expires on an otherwise idle Browse marker', async () => {
+  const view = 'local-all';
+  registerSourceChanges(writer);
+  writer.transaction((tx) => {
+    writeSlackConnection(
+      tx,
+      'fixture-slack',
+      {
+        workspaceId: 'TFIXTURE',
+        workspaceName: 'Fixture',
+        workspaceDomain: 'fixture',
+        appId: 'AFIXTURE',
+        grantedScopes: [],
+        slackUserId: 'UFIXTURE',
+        slackUserDisplayName: null,
+      },
+      Date.now(),
+      false,
+    );
+    writeSourceHealth(
+      tx,
+      'fixture-slack',
+      initialHealth(Date.now()),
+      Date.now(),
+    );
+    const wall = Date.now() - 19_000;
+    const mono = monotonicMilliseconds() - 19_000;
+    tx.db.run(sql`
+      INSERT INTO slack_live_state(source_id,binding,opening_ms,confirmed_ms,confirmed_monotonic_ms)
+      VALUES ('fixture-slack','binding',${wall},${wall},${mono})
+    `);
+  });
+  const { head } = reader.readCommitted(readLogHead);
+  const provider: LiveProvider = {
+    ...scratchProvider,
+    views: [view],
+    kind: 'conversation',
+  };
+  transport = new LiveTransport(
+    reader,
+    new PublicationPermit(),
+    new LiveProviders([provider]),
+    20,
+    log,
+  );
+  const socket = new SocketResponse();
+  await transport.stream(new Set([view]), undefined, socket.reply());
+  expect(socket.events().map(({ type }) => type)).toEqual(['caught-up']);
+  await vi.advanceTimersByTimeAsync(1_001);
+  expect(reader.readCommitted(readLogHead).head).toBe(head);
+  expect(socket.events().map(({ type }) => type)).toEqual([
+    'caught-up',
+    'snapshot-required',
+  ]);
 });

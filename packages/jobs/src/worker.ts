@@ -1,3 +1,4 @@
+import { WriterGateContention } from '@accomplice/store';
 import type {
   ApplicationDatabase,
   DatabaseTransaction,
@@ -421,12 +422,15 @@ export class Jobs {
           this.#busyFailures = 0;
           this.#busyUntil = 0;
         } catch (error) {
-          const delay = busyDelay(error, this.#busyFailures);
+          const delay =
+            error instanceof WriterGateContention
+              ? busyDelays.at(-1)
+              : busyDelay(error, this.#busyFailures);
           if (delay === undefined) {
             this.#fatal();
             return;
           }
-          this.#busyFailures++;
+          if (!(error instanceof WriterGateContention)) this.#busyFailures++;
           this.#busyUntil = this.#clock.now() + delay;
           // A partially successful pump may already have scheduled an earlier wake.
           this.#arm(this.#busyUntil, true);
@@ -446,7 +450,12 @@ export class Jobs {
         write();
         return;
       } catch (error) {
-        const delay = busyDelay(error, failures);
+        const delay =
+          error instanceof WriterGateContention
+            ? busyDelays[failures]
+            : busyDelay(error, failures);
+        if (delay === undefined && error instanceof WriterGateContention)
+          return;
         if (delay === undefined) throw error;
         await new Promise<void>((resolve) => this.#clock.timer(delay, resolve));
       }
@@ -931,6 +940,7 @@ export class Jobs {
     });
     let disposition: Disposition | void = undefined;
     let failed = false;
+    let contended = false;
     try {
       signal.throwIfAborted();
       const definition = this.#queue.type(claim.type);
@@ -939,8 +949,9 @@ export class Jobs {
           ? definition.reconcile!
           : definition.handler;
       disposition = await handler(ctx, this.#queue.payload(claim));
-    } catch {
-      failed = true;
+    } catch (error) {
+      contended = error instanceof WriterGateContention;
+      failed = !contended;
     }
     // An unwinding handler may have detached I/O. Cancellation resumes handler code
     // but does not release its local key gate until those calls actually settle.
@@ -956,7 +967,7 @@ export class Jobs {
         // A timer may have expired this attempt while finalization backed off.
         if (signal.aborted || active.completed) return;
         const now = this.#clock.now();
-        if (now >= claim.leaseExpiresAt || now >= active.deadline)
+        if (contended || now >= claim.leaseExpiresAt || now >= active.deadline)
           this.#queue.expire(claim, now, true);
         else this.#queue.finalize(claim, disposition, failed);
       });

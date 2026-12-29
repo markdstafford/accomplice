@@ -1645,3 +1645,24 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `packages/conversations/src/grouping/evaluation.ts` normalizes the private
   archive's timestamped, attributed excerpt objects (as well as legacy strings)
   for both prompt versions and ignores underscore-prefixed label metadata.
+
+### Browse input reuse and publication turns (#258)
+
+- Store migration 0052 owns the private `browse_input_revision` and `browse_input_changes`
+  ring. `packages/store/src/browse-inputs.ts` verifies consecutive typed keys; the REST
+  `view_read_fence` is unchanged. Offline Browse preparation recognizes migration 51.
+- `packages/conversations/src/visibility/browse-routing.ts` shares the complete and
+  keyed placement predicate. `identity/proof.ts` and `packages/properties/src/evidence.ts`
+  observe lookups at metadata and visibility-parent boundaries. `visibility/read-port.ts`
+  shares one existential message predicate for live visibility and directory witnesses.
+- `apps/service/src/browse-proof-basis.ts` owns reverse dependencies, deferred work and
+  keyed count contributions for the `attention-live.ts` provider; `live/transport.ts`
+  owns the single-flight proof turns, Slack expiry wake and same-marker holdback.
+  `view-rest.ts` keeps exact fenced bytes and independently counts corrected cohorts.
+  Scoped replacement groups use `view_group_member_order` via Views' `projection.ts`.
+- `live/permit.ts` implements ownership and the writer-side hold watch. The companion
+  `permit-telemetry.ts` publishes numeric samples without waiting for the main isolate.
+  `database-worker.ts` maps typed pre-transaction contention to storage unavailable;
+  Jobs defers bookkeeping or expires the original lease without retrying a handler inline.
+
+See [#258 verification evidence](cheap-live-updates-verification.md) for the local checks and unverified release gates.

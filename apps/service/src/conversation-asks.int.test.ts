@@ -4,7 +4,12 @@ import { encodeMarker } from './live/marker.js';
 import { attentionLive } from './attention-live.js';
 import { LiveProviders } from './live/providers.js';
 import { renderBatch } from './live/replay.js';
-import { readLogHead } from '@accomplice/store';
+import {
+  browseInputPage,
+  browseInputRevision,
+  readLogHead,
+  type ReadDatabase,
+} from '@accomplice/store';
 import { attachConversationViews } from './view-writer.js';
 import {
   viewIds,
@@ -1684,7 +1689,10 @@ test('formal manager DM leaves To do only after admitted clearance; no policy mo
       ? checked.promise.then(() => judgment(input))
       : judgment(input),
   );
+  const incoming = w.db.read(browseInputRevision)!;
   w.post('DM', 2_000, 'Five customers', viewer, 1_000);
+  const incomingKeys = w.db.read((db) => browseKeyKinds(db, incoming));
+  expect(incomingKeys.message).toBeGreaterThan(0);
   expect(w.detail(address)).toMatchObject({
     attention: 'input',
     importance: 'high',
@@ -1692,8 +1700,13 @@ test('formal manager DM leaves To do only after admitted clearance; no policy mo
   });
   expect(w.todo()?.items).toMatchObject([{ checking: true }]);
   await timers(100);
+  const checkResult = w.db.read(browseInputRevision)!;
   checked.resolve(null);
   await timers(100);
+  console.info('Synthetic Browse input trace', {
+    incoming: incomingKeys,
+    aiResult: w.db.read((db) => browseKeyKinds(db, checkResult)),
+  });
   expect(w.detail(address)).toMatchObject({
     state: 'set',
     attention: 'watch',
@@ -1709,6 +1722,18 @@ test('formal manager DM leaves To do only after admitted clearance; no policy mo
   expect(w.todo()).toEqual({ items: [] });
   expect(w.detail(address)).toBeUndefined();
 });
+
+function browseKeyKinds(db: ReadDatabase, start: bigint) {
+  const end = browseInputRevision(db)!;
+  const kinds = new Map<string, number>();
+  for (let at = start; at < end;) {
+    const page = browseInputPage(db, at, end);
+    if (!page?.length) throw new Error('Synthetic input trace lost its range');
+    for (const { kind } of page) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+    at += BigInt(page.length);
+  }
+  return Object.fromEntries(kinds);
+}
 
 test('Catch up distinguishes opening from Done, and Undo follows qualifying activity', async () => {
   const w = fixture(':memory:', undefined, true, true, true);
@@ -1750,6 +1775,7 @@ test('Catch up distinguishes opening from Done, and Undo follows qualifying acti
   expect(members(todo)).toEqual([]);
   expect(members(catchUp)).toEqual([itemId]);
   const atOpen = w.head();
+  const openInputs = w.db.read(browseInputRevision)!;
   expect(
     w.action({
       route: 'openItem',
@@ -1759,6 +1785,10 @@ test('Catch up distinguishes opening from Done, and Undo follows qualifying acti
   ).toBe(200);
   await timers();
   expect(members(catchUp)).toEqual([]);
+  const openKeys = w.db.read((db) => browseKeyKinds(db, openInputs));
+  console.info('Synthetic Browse input trace', { open: openKeys });
+  expect(openKeys.row).toBeUndefined();
+  expect(openKeys.grant).toBeUndefined();
   expect(w.db.changeLog.readAfter(atOpen, 1000)).toContainEqual(
     expect.objectContaining({
       kind: viewChange,

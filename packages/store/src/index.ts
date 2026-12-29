@@ -2,6 +2,7 @@ export const packageName = '@accomplice/store';
 
 export {
   ApplicationDatabase,
+  WriterGateContention,
   openCommittedReader,
   assertSynchronousCallback,
   assertSynchronousResult,
@@ -66,3 +67,11 @@ export {
 } from './preview-content-changes.js';
 
 export { previewEmojiChange } from './preview-emoji-changes.js';
+
+export {
+  browseInputRevision,
+  browseInputPage,
+  browseInputKey,
+  type BrowseInputKind,
+  type BrowseInputLookup,
+} from './browse-inputs.js';

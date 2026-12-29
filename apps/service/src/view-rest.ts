@@ -1,3 +1,4 @@
+import type { BrowseProofBasis } from './browse-proof-basis.js';
 import { sql } from 'drizzle-orm';
 import {
   emojiCandidates,
@@ -27,7 +28,7 @@ import {
   type PreviewPlace,
   type PreviewEmojiInput,
 } from '@accomplice/contract';
-import type { ReadDatabase } from '@accomplice/store';
+import { browseInputRevision, type ReadDatabase } from '@accomplice/store';
 import {
   readPreviewAsks,
   readViewAttentionSteps,
@@ -38,11 +39,16 @@ import {
   conversationViewHasRow,
   currentConversationBinding,
   resolveBrowseCohorts,
+  UnprovedBrowseProjection,
   type BrowseReconstruction,
   type BrowseCohorts,
   type ConversationBinding,
 } from '@accomplice/conversations';
-import { readStoredViewProperty, type ItemRef } from '@accomplice/properties';
+import {
+  readSparseViewProperties,
+  readStoredViewProperty,
+  type ItemRef,
+} from '@accomplice/properties';
 import {
   capabilities,
   groupingAccumulator,
@@ -186,9 +192,11 @@ function readers(
       return value.value;
   }
 
-  function row({ itemKind, itemId }: ItemRef) {
+  function row(
+    { itemKind, itemId }: ItemRef,
+    cache = new Map<string, ViewValue>(),
+  ) {
     const ref = { itemKind, itemId };
-    const cache = new Map<string, ViewValue>();
     let detailRead = false;
     let attention: ReturnType<typeof readViewAttention>;
     function* detail() {
@@ -232,6 +240,17 @@ function readers(
     proveLeads,
     referenceName,
     row,
+    *prepareRows(refs: readonly ItemRef[], names: Iterable<string>) {
+      const defs = [...new Set(names)].flatMap((name) => {
+        const def = storedViewProperties.get(name);
+        return def ? [def] : [];
+      });
+      const sparse = readSparseViewProperties(db(), refs, defs, viewMaterial);
+      yield;
+      return new Map(
+        refs.map((ref) => [ref.itemId, row(ref, sparse.get(ref.itemId))]),
+      );
+    },
     presentation,
   };
 }
@@ -832,6 +851,7 @@ export function prepareConversationRead(
   optionalExpired: () => boolean = () => false,
   report?: (sample: BrowseReconstruction) => void,
   emoji?: PreviewEmojiInput,
+  basis?: BrowseProofBasis,
 ): RestViewRead {
   const now = Date.now();
   let status: 200 | 404 = 200;
@@ -855,14 +875,40 @@ export function prepareConversationRead(
   let dateChanged: ((at: number) => boolean) | undefined;
   function* steps(): Generator<void> {
     const ports = readers(db);
-    const corrections: BrowseCohorts = ports.binding
-      ? yield* resolveBrowseCohorts(
-          db,
-          ports.binding,
-          previewId?.slice(2),
-          report,
-        )
-      : new Map();
+    let certified: Map<string, { total: number; unread: number }> | undefined;
+    if (
+      basis &&
+      previewId === undefined &&
+      browseInputRevision(db()) !== undefined
+    ) {
+      try {
+        while (!basis.step(db(), 'directory', () => {})) yield;
+        certified = new Map(
+          viewIds.map((id) => [
+            id,
+            basis.count(
+              db(),
+              id,
+              () => {},
+              () => false,
+            ),
+          ]),
+        );
+      } catch (error) {
+        // A corrected snapshot is responsive recovery, not certification of
+        // the stale placement. Its cohorts are counted on the original path.
+        if (!(error instanceof UnprovedBrowseProjection)) throw error;
+      }
+    }
+    const corrections: BrowseCohorts =
+      ports.binding && !certified
+        ? yield* resolveBrowseCohorts(
+            db,
+            ports.binding,
+            previewId?.slice(2),
+            report,
+          )
+        : new Map();
     if (previewId !== undefined) {
       if (emoji) {
         status = yield* prepareEmojiReply(
@@ -1033,10 +1079,21 @@ export function prepareConversationRead(
           const staged = [];
           const comma = total > 0;
           const leads = render ? yield* ports.proveLeads(batch) : undefined;
+          const rows = render
+            ? yield* ports.prepareRows(
+                batch.map(({ itemKind, itemId }) => ({ itemKind, itemId })),
+                [
+                  'title',
+                  'state',
+                  ...definition.rowProperties,
+                  ...(definition.group ? [definition.group] : []),
+                ],
+              )
+            : undefined;
           for (const ref of batch) {
             if (!render) yield* ports.prove(ref);
             if (render) {
-              const row = ports.row(ref);
+              const row = rows!.get(ref.itemId)!;
               staged.push({ ref, row, lead: leads!.get(ref.itemId.slice(2))! });
               if (grouping)
                 yield* grouping.add(
@@ -1108,7 +1165,7 @@ export function prepareConversationRead(
       const counts =
         id === selected && selectedCounts
           ? selectedCounts
-          : yield* members(entry.definition, false);
+          : (certified?.get(id) ?? (yield* members(entry.definition, false)));
       if (i) body.append(',');
       yield* encodeJson(
         body,

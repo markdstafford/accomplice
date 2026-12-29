@@ -311,6 +311,40 @@ export function slotHeader(db: ReadDatabase, addr: Address) {
   });
 }
 
+/** A bounded header-only probe; a present slot stays on the stepped reader. */
+export function missingViewSlots(
+  db: ReadDatabase,
+  addresses: readonly Address[],
+) {
+  const keys = addresses.map(({ key, item, def }) => [
+    key,
+    item.itemKind,
+    item.itemId,
+    def.name,
+    def.scope,
+  ]);
+  return db
+    .all<{ key: string }>(
+      sql`
+    WITH requested AS (
+      SELECT json_extract(value,'$[0]') AS key,
+        json_extract(value,'$[1]') AS kind, json_extract(value,'$[2]') AS id,
+        json_extract(value,'$[3]') AS name, json_extract(value,'$[4]') AS scope
+      FROM json_each(${JSON.stringify(keys)})
+    )
+    SELECT key FROM requested
+    WHERE CASE WHEN scope = 'shared' THEN NOT EXISTS (
+      SELECT 1 FROM ${sharedValues}
+      WHERE item_kind = requested.kind AND item_id = requested.id AND name = requested.name
+    ) ELSE NOT EXISTS (
+      SELECT 1 FROM ${personalValues}
+      WHERE item_kind = requested.kind AND item_id = requested.id AND name = requested.name
+    ) END
+  `,
+    )
+    .map(({ key }) => key);
+}
+
 export function canReadSlotMaterial(
   db: ReadDatabase,
   addr: Address,

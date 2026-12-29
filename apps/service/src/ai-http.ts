@@ -299,10 +299,16 @@ export class AiHttp {
       query.kind !== 'readiness'
     ) {
       try {
-        return await this.permit.run(() => ({
-          status: 200 as const,
-          body: this.reader.readCommitted((db) => readConfiguration(db, query)),
-        }));
+        return await this.permit.run(
+          () => ({
+            status: 200 as const,
+            body: this.reader.readCommitted((db) =>
+              readConfiguration(db, query),
+            ),
+          }),
+          undefined,
+          'ai-read',
+        );
       } catch (error) {
         if (error instanceof ConfigError) return errorReply(error.code);
         throw error;
@@ -333,7 +339,9 @@ export class AiHttp {
     };
     try {
       await null;
-      await (this.permit ? this.permit.run(read) : read());
+      await (this.permit
+        ? this.permit.run(read, undefined, 'ai-check-estimate')
+        : read());
     } catch {
       // The last one still serves, and the next hour tries again.
     }
@@ -345,7 +353,9 @@ export class AiHttp {
     const count = () => this.reader.readCommitted(countWaiting);
     let waiting: ReturnType<typeof countWaiting>;
     try {
-      waiting = await (this.permit ? this.permit.run(count) : count());
+      waiting = await (this.permit
+        ? this.permit.run(count, undefined, 'ai-waiting-count')
+        : count());
     } catch {
       // The page says less without the counts, but it still works.
       return reply;
@@ -391,7 +401,9 @@ export class AiHttp {
         );
         reply.code(result.status).send(body);
       };
-      return this.permit ? await this.permit.run(read) : read();
+      return this.permit
+        ? await this.permit.run(read, undefined, 'ai-incomplete-checks')
+        : read();
     } catch {
       return errorReply('storage_unavailable');
     }

@@ -54,6 +54,7 @@ import {
   viewBuckets,
   viewMember,
   groupedPlacements,
+  scopedGroupedPlacements,
   viewMembers,
   hasActivitySinceOpened,
   known,
@@ -244,6 +245,7 @@ export function conversationViewReads(db: ReadDatabase) {
   const witness = (id: string) =>
     binding && currentConversationMessage(db, binding, id);
   return {
+    binding,
     visible,
     accessUnavailable,
     read,
@@ -317,7 +319,13 @@ export function authorizedGroupReplacements(
   const zone = viewTimeZone(db);
   if (groupingBasis(def, now, zone) !== input.basis) return unsafe();
 
-  const placements = groupedPlacements(db, view.id, input.groups);
+  const placements = scopedGroupedPlacements(
+    db,
+    view.id,
+    input.groups,
+    check,
+    unsafe,
+  );
   const ordinals = new Map(placements.map(({ id }, i) => [id, i]));
   const checked = new Set<string>();
   const permit = (ref: ItemRef) => {
@@ -399,17 +407,23 @@ export function authorizedGroupReplacements(
   labels.set(groupId(property, ['pending']), 'Not yet known');
   const replacements = placements.flatMap(({ id, items }) => {
     if (!input.groups.has(id)) return [];
-    for (const ref of items) permit(ref);
     let label = labels.get(id);
-    if (!label && def.kind === 'reference' && items.length)
-      label = read([items[0]!]).find((bucket) => bucket.id === id)?.label;
+    if (!label && items.length) {
+      const anchor = items[0];
+      if (anchor == null) return unsafe();
+      const ref = { itemKind: 'conversation', itemId: anchor };
+      permit(ref);
+      label = read([ref]).find((bucket) => bucket.id === id)?.label;
+    }
     if (!label) return unsafe();
     return [
       {
         id,
         label,
         count: items.length,
-        items: items.map(({ itemKind: kind, itemId: id }) => ({ kind, id })),
+        items: items.map((id) =>
+          id === null ? unsafe() : { kind: 'conversation', id },
+        ),
       },
     ];
   });

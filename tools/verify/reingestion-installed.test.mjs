@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import {
+  cpSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -8,6 +9,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -52,7 +54,26 @@ function setUp(t) {
     await pass('check');
     database(mac.data, 'imported');
   };
-  return { ...mac, pass, refuse, restart, version, kept, install };
+  const open = () => run(join(mac.root, 'bin/open'), []);
+  /** From now on macOS stays with this copy, even when it is moved, until the app is opened. */
+  const follow = () => mac.put('state/follows', String(statSync(mac.app).ino));
+  const running = () =>
+    existsSync(join(mac.root, 'state/job')) &&
+    readFileSync(join(mac.root, 'state/job'), 'utf8') !== '';
+  const ran = () => readFileSync(join(mac.data, 'ran-version'), 'utf8');
+  return {
+    ...mac,
+    pass,
+    refuse,
+    restart,
+    version,
+    kept,
+    install,
+    open,
+    follow,
+    running,
+    ran,
+  };
 }
 
 // Each has its own made-up Mac, and most of the time goes to starting commands.
@@ -171,6 +192,156 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     await mac.pass('check');
     rmSync(fail);
     assert.match((await mac.pass('undo-update')) + mac.version(), /first$/);
+  });
+
+  const otherCopy = (place) =>
+    new RegExp(`runs the copy of Accomplice in \\S*${place}, not the one in`);
+
+  test('a first install is not ready while macOS runs the app it moved', async (t) => {
+    const mac = setUp(t);
+    mac.follow();
+    await mac.pass('install', mac.image('first'));
+    await mac.restart();
+    assert.equal(mac.ran(), 'december');
+    await mac.refuse(otherCopy('first/old-app'), 'check');
+    await mac.open();
+    await mac.restart();
+    assert.match(await mac.pass('check'), /PASS/);
+    assert.equal(mac.ran(), 'first');
+  });
+
+  test('a first install recovers when the old app made its own database', async (t) => {
+    const mac = setUp(t);
+    writeFileSync(join(mac.app, 'schema'), 'zero');
+    mac.follow();
+    await mac.pass('install', mac.image('first'));
+    await mac.restart();
+    await mac.refuse(otherCopy('first/old-app'), 'check');
+    await mac.open();
+    await mac.restart();
+    // Now the right app runs, and refuses what the old one made.
+    await mac.refuse(/Run '\S+ prepare'/, 'check');
+    assert.match(await mac.pass('prepare'), /PASS/);
+    assert.match(await mac.pass('check'), /PASS/);
+    assert.equal(mac.ran(), 'first');
+  });
+
+  const refusedData = /would not open this data/;
+
+  // The steps that the script prints, up to the command.
+  const followSteps = async (mac) => {
+    await mac.open();
+    await mac.restart();
+  };
+
+  for (const [schema, stopped] of [
+    ['one', otherCopy('update-[^/]*/old-app')],
+    ['two', refusedData],
+  ])
+    test(`an update to database version ${schema} stops while macOS runs the app it moved`, async (t) => {
+      const mac = setUp(t);
+      await mac.install();
+      mac.follow();
+      const second = mac.image('second', undefined, schema);
+      await mac.refuse(stopped, 'update', second);
+      await mac.refuse(/Run '\S+ update'/, 'update', second);
+      assert.equal(mac.version(), 'second');
+      // The old version must not go on writing to the updated data.
+      assert.ok(!mac.running());
+      // A restart alone does not help.
+      await mac.restart();
+      await mac.refuse(stopped, 'check');
+      await followSteps(mac);
+      assert.match(await mac.pass('update'), /PASS: updated/);
+      assert.equal(mac.ran(), 'second');
+      await mac.pass('check');
+      assert.match(await mac.pass('undo-update'), /back to the version/);
+      assert.equal(mac.ran(), 'first');
+      assert.deepEqual(notes(mac.data), ['imported']);
+    });
+
+  test('a check can finish an update whose data the old app could open', async (t) => {
+    const mac = setUp(t);
+    await mac.install();
+    mac.follow();
+    await mac.refuse(/not the one in/, 'update', mac.image('second'));
+    await followSteps(mac);
+    await mac.pass('check');
+    assert.equal(mac.ran(), 'second');
+    await mac.refuse(/already installed/, 'update', mac.image('second'));
+  });
+
+  for (const [schema, stopped] of [
+    ['one', otherCopy('update-[^/]*/newer-app')],
+    ['two', refusedData],
+  ])
+    test(`undoing an update from database version ${schema} ends with clean data`, async (t) => {
+      const mac = setUp(t);
+      await mac.install();
+      await mac.pass('update', mac.image('second', undefined, schema));
+      database(mac.data, 'after second');
+      mac.follow();
+      await mac.refuse(stopped, 'undo-update');
+      if (schema === 'one')
+        assert.deepEqual(notes(mac.data), ['imported', 'from another copy']);
+      assert.ok(!mac.running());
+      await mac.restart();
+      await mac.refuse(/Run '\S+ undo-update'/, 'undo-update');
+      await followSteps(mac);
+      // It may run by now, but on data that the newer app could have changed.
+      await mac.refuse(/undo-update/, 'check');
+      await mac.refuse(/undo-update' instead/, 'prepare');
+      const said = await mac.pass('undo-update');
+      assert.match(said, /back to the version/);
+      const [, earlier] = /since then is kept in (.*)/.exec(said);
+      assert.ok(existsSync(earlier));
+      assert.equal(mac.ran(), 'first');
+      assert.deepEqual(notes(mac.data), ['imported']);
+      const folder = join(mac.home, 'accomplice-installed');
+      const [kept] = readdirSync(folder).filter((f) => f.startsWith('update-'));
+      assert.deepEqual(notes(join(folder, kept, 'data-after-update')), [
+        'imported',
+        'after second',
+      ]);
+    });
+
+  test('an update that cannot start names the other copy', async (t) => {
+    const mac = setUp(t);
+    await mac.install();
+    mac.follow();
+    // It keeps failing, so the app gives up while macOS starts it again.
+    mac.put('state/fail-after-start');
+    await mac.refuse(
+      otherCopy('update-[^/]*/old-app'),
+      'update',
+      mac.image('second'),
+    );
+  });
+
+  test('an update replaces nothing while another copy runs, or when it can’t tell', async (t) => {
+    const mac = setUp(t);
+    await mac.install();
+    mac.follow();
+    renameSync(mac.app, join(mac.home, 'accomplice-installed/first/moved'));
+    cpSync(join(mac.home, 'accomplice-installed/first/moved'), mac.app, {
+      recursive: true,
+    });
+    await mac.refuse(otherCopy('first/moved'), 'update', mac.image('second'));
+    await mac.open();
+    await mac.restart();
+    const hidden = mac.put('state/hidden');
+    await mac.refuse(/Could not tell/, 'update', mac.image('second'));
+    await mac.refuse(/Could not tell/, 'check');
+    rmSync(hidden);
+    assert.equal(mac.version(), 'first');
+    await mac.pass('update', mac.image('second'));
+  });
+
+  test('build gives its tools no terminal to ask in', async (t) => {
+    const mac = setUp(t);
+    await mac.pass('build');
+    const calls = readFileSync(join(mac.root, 'state/calls'), 'utf8');
+    assert.match(calls, /nx run mac:package .* stdin \/dev\/null$/m);
   });
 
   test('build keeps the installed app’s password program', async (t) => {

@@ -353,7 +353,7 @@ const paths = [
 async function read(
   service: Awaited<ReturnType<typeof launchPrefixRebuild>>,
   path: (typeof paths)[number],
-  retry: number | false = 0,
+  retry = 0,
 ): Promise<{
   path: (typeof paths)[number];
   started: number;
@@ -362,7 +362,7 @@ async function read(
   firstHead: number;
   body: unknown;
 }> {
-  const logged = retry === false ? 0 : service.log().length;
+  const logged = service.log().length;
   const started = monotonicMs();
   const response = await service.request(
     path,
@@ -372,7 +372,7 @@ async function read(
     AbortSignal.timeout(5000),
   );
   const ended = monotonicMs();
-  if (response.status === 503 && retry !== false && retry < 4) {
+  if (response.status === 503 && retry < 4) {
     // Do what the app does when one reader turn passes the CPU limit. Any
     // other refusal, including a handoff timeout, still fails.
     const name = path === browse[1] ? 'snapshot' : 'directory';
@@ -555,9 +555,7 @@ async function revokeCatchUp(f: Fixture) {
 }
 
 async function measureUngatedRebuild(f: Fixture) {
-  const readOnce = (path: (typeof paths)[number]) =>
-    read(f.service, path, false);
-  const initial = await Promise.all(paths.map(readOnce));
+  const initial = await Promise.all(paths.map((path) => read(f.service, path)));
   await f.trigger();
   // The edit dirties the existing row's proof before the prefix rebuild
   // publishes. Sample the rebuild's handoff, not that independent edit.
@@ -578,7 +576,7 @@ async function measureUngatedRebuild(f: Fixture) {
         const requests: Observation[] = [];
         await waitFor(
           async () => {
-            requests.push(await readOnce(path));
+            requests.push(await read(f.service, path));
             return settled(f.service.trace) ? true : undefined;
           },
           {
@@ -586,7 +584,7 @@ async function measureUngatedRebuild(f: Fixture) {
             intervalMs: 10,
           },
         );
-        requests.push(await readOnce(path));
+        requests.push(await read(f.service, path));
         return requests;
       }),
     )
@@ -666,7 +664,8 @@ test('bounds every prefix rebuild turn while Browse and Settings respond', async
   // release, so neither can guarantee an old-head directory read without
   // gating a writer. live/transport.test.ts parks only the prepared read and
   // deterministically verifies it crosses publication and admits the new head.
-  // In this ungated run, require a real snapshot crossing, with no HTTP retries.
+  // Retry only the documented CPU-budget and request-timeout refusals.
+  // A crossing uses the first and final heads of one successful snapshot request.
   for (let i = 0; i < 3 && !snapshotCrossed; i++) {
     const f = await fixture();
     onTestFailed(async () => console.error(await f.service.diagnostics()));

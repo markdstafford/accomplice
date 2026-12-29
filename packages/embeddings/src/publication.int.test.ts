@@ -7,6 +7,9 @@ import {
 } from '@accomplice/ai';
 import { Jobs, type JobEvent } from '@accomplice/jobs';
 import { sql } from 'drizzle-orm';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Embeddings } from './embeddings.js';
 import type { InputRef } from './inputs.js';
 import { EntryStorage } from './storage.js';
@@ -310,6 +313,153 @@ test('settles empty coverage before a model file or vector storage is available'
 });
 
 const building = 'space:normalized-v2:local';
+
+test('stored serving inputs signal only committed usable edges across reopen and loss', async () => {
+  vi.useFakeTimers();
+  registerLocalTargetValidator({
+    version: 'fixture',
+    check: () => ({ status: 'valid', reason: null }),
+  });
+  const revision = 'local:normalized-v2:local:2';
+  const dir = mkdtempSync(join(tmpdir(), 'serving-readiness-'));
+  const file = join(dir, 'embedding.sqlite');
+  const published = vi.fn();
+  const compute = vi.fn(() =>
+    Promise.reject(new Error('Stored vectors need no computation')),
+  );
+  let refuse = false;
+  let ready = false;
+  let current: ReturnType<typeof open> | undefined;
+  function open() {
+    const db = new ApplicationDatabase(file);
+    db.migrate();
+    db.loadVectorExtension();
+    db.changeLog.registerKind('fixture.unrelated', {});
+    const embeddings = new Embeddings(db, new Jobs(db), {
+      vectorEnabled: () => ready,
+      checkSupport: () => true,
+      compute,
+      published,
+      servingReady: ({ db }) => {
+        db.run(sql`INSERT INTO readiness_fixture DEFAULT VALUES`);
+        if (refuse) throw new Error('Rollback readiness');
+      },
+    });
+    embeddings.inputs.register({
+      kind: 'unit',
+      changes: { upsert: 'fixture.upsert', remove: 'fixture.remove' },
+      page: () => ({ inputs: [], next: null }),
+      versionAt: () => 1,
+      read: () => ({
+        status: 'permitted',
+        version: 1,
+        support: [],
+        fields: {
+          kind: 'unit',
+          fidelity: 'full',
+          places: [],
+          messages: [{ text: 'Stored fixture' }],
+        },
+      }),
+    });
+    return {
+      db,
+      embeddings,
+      close() {
+        embeddings.close();
+        db.close();
+      },
+    };
+  }
+  const settle = () => vi.advanceTimersByTimeAsync(10);
+  const count = () =>
+    current!.db.read(
+      (db) =>
+        db.get<{ n: number }>(sql`SELECT count(*) AS n FROM readiness_fixture`)!
+          .n,
+    );
+  try {
+    current = open();
+    const storage = new EntryStorage(
+      current.embeddings.inputs,
+      () => true,
+      true,
+    );
+    current.db.transaction(({ db }) => {
+      db.run(sql`CREATE TABLE readiness_fixture (id INTEGER PRIMARY KEY)`);
+      db.run(
+        sql`UPDATE embedding_spaces SET status = 'serving' WHERE id = ${building}`,
+      );
+      db.run(sql`UPDATE ai_target_checks SET status = 'valid', reason = NULL,
+        validator_version = 'fixture' WHERE revision_id = ${revision}`);
+      const vector = Float32Array.from({ length: 1024 }, (_, i) => +(i === 0));
+      for (const id of ['left', 'right'])
+        storage.put(
+          db,
+          building,
+          revision,
+          { id, kind: 'unit', version: 1 },
+          [],
+          vector,
+          1024,
+          1,
+        );
+    });
+    current.close();
+    current = open();
+    current.embeddings.start();
+    await settle();
+    expect(count()).toBe(0);
+    ready = true;
+    refuse = true;
+    current.embeddings.wake();
+    await expect(settle()).rejects.toThrow('Rollback readiness');
+    expect(count()).toBe(0);
+    refuse = false;
+    current.embeddings.wake();
+    await settle();
+    expect(count()).toBe(1);
+    expect(
+      current.db.readCommitted((db) =>
+        current!.embeddings.compareServingUnits(db, 'left', 'right'),
+      ),
+    ).toMatchObject({ status: 'ready', score: 1 });
+    current.db.transaction((tx) =>
+      tx.recordChange({
+        kind: 'fixture.unrelated',
+        subjectKind: 'fixture',
+        subjectId: 'unrelated',
+        data: {},
+      }),
+    );
+    current.embeddings.wake();
+    await settle();
+    expect(count()).toBe(1);
+
+    ready = false;
+    current.embeddings.wake();
+    await settle();
+    expect(count()).toBe(1);
+    ready = true;
+    current.embeddings.wake();
+    await settle();
+    expect(count()).toBe(2);
+
+    current.close();
+    current = open();
+    current.embeddings.start();
+    await settle();
+    expect(count()).toBe(3);
+    current.embeddings.wake();
+    await settle();
+    expect(count()).toBe(3);
+    expect(published).not.toHaveBeenCalled();
+    expect(compute).not.toHaveBeenCalled();
+  } finally {
+    current?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 /** Topic inputs, a compute the test releases, and every announcement made. */
 function announcements(named: boolean, refuse = false) {

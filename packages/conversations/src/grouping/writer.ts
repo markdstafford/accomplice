@@ -57,6 +57,8 @@ import {
   buildPairPrompt,
   buildSplitPrompt,
   pairAnswer,
+  pairDecision,
+  type PairDecision,
   pairPromptVersion,
   splitAnswer,
   splitDecision,
@@ -66,7 +68,10 @@ import {
 } from '../judge/prompt.js';
 import { createLink, retireOwnedLink, slackTarget } from '../links/links.js';
 import {
+  conversationLinkEvidence,
   conversationMaintenance,
+  conversationMergeEdges,
+  conversationMergeEdgeSupport,
   conversationMembership,
   conversationUnits,
 } from '../schema/conversations.js';
@@ -144,6 +149,24 @@ const scopePayload = z.strictObject({
   before: z.number().optional(),
 });
 type Scope = z.infer<typeof scopePayload>;
+const readinessRef = 'grouping:similarity-readiness-recheck';
+const readinessKey = scopeJob + ':similarity-readiness';
+const readinessBudgetMs = 10;
+const readinessPayload = z.strictObject({
+  mode: z.literal('similarity-readiness'),
+  cursor: z.strictObject({ key: z.string(), latest: z.number() }).optional(),
+});
+type Readiness = z.infer<typeof readinessPayload>;
+const answeredPair = z.strictObject({ answeredQuestion: z.string() });
+const pairCursor = (row: Work) =>
+  row.cursor &&
+  answeredPair.safeParse(JSON.parse(row.cursor)).data?.answeredQuestion;
+const materialKey = ({
+  materialRef,
+  observedVersion,
+  accessEpoch,
+}: MaterialEvidence) =>
+  JSON.stringify([materialRef, observedVersion, accessEpoch]);
 const accessRef = (source: string, place?: string) =>
   'grouping-access:' + fingerprint([source, place]);
 // A gap in the source gate fences an in-flight result, but doesn't by itself
@@ -203,6 +226,30 @@ const groupingHold = (db: ReadDatabase) => {
     : undefined;
 };
 type Work = typeof groupingWork.$inferSelect;
+type PairInput = {
+  kind: 'prepared';
+  viewer: string;
+  left: string[];
+  right: string[];
+  explicit: ReturnType<typeof explicitObservations>;
+  raw: Work['raw'];
+  admitted: Work['admitted'];
+  codes: Work['guards'];
+  question: ReturnType<typeof buildPairPrompt>;
+  eligible: boolean;
+  unresolved: boolean;
+  confirmed: boolean;
+  materials: MaterialEvidence[];
+  metadata: Side['metadata'];
+  revision: string;
+  recurrence: string[];
+  accountKeys: string[];
+};
+type UnavailablePair = {
+  kind: 'unavailable';
+  viewer: string;
+  inaccessible: boolean;
+};
 const keyOf = (o: GroupingOperands) =>
   o.kind === 'pair'
     ? workKey('pair', ...o.parts)
@@ -291,8 +338,9 @@ export class OutcomeGrouping {
       ...run,
       type: scopeJob,
       priorityClass: 'background',
-      payload: scopePayload,
+      payload: z.union([scopePayload, readinessPayload]),
       handler: (ctx, input) => {
+        if ('mode' in input) return this.#drainReadiness(ctx, input);
         ctx.commitIfCurrent(idle, (tx) => this.#refreshScope(tx, input));
       },
     });
@@ -353,10 +401,13 @@ export class OutcomeGrouping {
       payload: z.strictObject({
         id: z.string(),
         after: z.string().optional(),
+        review: z.tuple([z.string(), z.string()]).optional(),
       }),
       handler: (ctx, input) => {
         const hold = ctx.read(groupingHold);
         if (hold) return blocked(hold);
+        if (input.review)
+          return this.#pair(ctx, { kind: 'pair', parts: input.review }, true);
         ctx.commitIfCurrent(idle, (tx) => this.#discover(tx, input.id));
       },
     });
@@ -448,6 +499,153 @@ export class OutcomeGrouping {
       payload: { ...scope, after: '' },
     });
   }
+  similarityReady(tx: DatabaseTransaction) {
+    const pending = tx.db.get(sql`
+      SELECT 1 FROM conversation_grouping_work
+      WHERE state = 'pending_vectors' AND kind IN ('similarity', 'pair') LIMIT 1
+    `);
+    if (!pending && !this.hasDependencies(tx.db, readinessRef)) return;
+    this.jobs.enqueue(tx, {
+      type: scopeJob,
+      key: readinessKey,
+      payload: { mode: 'similarity-readiness' },
+    });
+    if (pending)
+      tx.db.run(sql`UPDATE ai_order_clock
+        SET vector_ms = 0, vector_progress = vector_progress + 1 WHERE id = 1`);
+  }
+
+  #drainReadiness(ctx: JobContext, input: Readiness) {
+    // Sort the indexed wait set on the committed read side, not under the
+    // writer permit. Missing operands sort last but still get cleaned up.
+    const page = ctx.read((db) =>
+      db.all<{ key: string; latest: number }>(sql`
+      WITH waiting AS (
+        SELECT work_key FROM conversation_grouping_work
+          WHERE state = 'pending_vectors' AND kind IN ('similarity', 'pair')
+        UNION
+        SELECT work_key FROM conversation_grouping_support
+          WHERE material_ref = ${readinessRef} AND role = 'input'
+      ), ranked AS (
+        SELECT w.work_key AS key, max(coalesce(a.end_ms, -1), coalesce(b.end_ms, -1)) AS latest
+        FROM waiting JOIN conversation_grouping_work w USING (work_key)
+        LEFT JOIN conversation_grouping_parts p ON p.id =
+          coalesce(json_extract(w.operands, '$.part'), json_extract(w.operands, '$.parts[0]'))
+        LEFT JOIN conversation_grouping_parts q ON q.id = json_extract(w.operands, '$.parts[1]')
+        LEFT JOIN conversation_units a ON a.id = p.unit_id
+        LEFT JOIN conversation_units b ON b.id = q.unit_id
+      )
+      SELECT key, latest FROM ranked
+      ${
+        input.cursor
+          ? sql`WHERE latest < ${input.cursor.latest} OR
+        (latest = ${input.cursor.latest} AND key > ${input.cursor.key})`
+          : sql``
+      }
+      ORDER BY latest DESC, key LIMIT ${pageSize + 1}
+    `),
+    );
+    ctx.commitIfCurrent(idle, (tx) => {
+      const started = performance.now();
+      let processed = 0;
+      for (const { key } of page) {
+        if (
+          processed === pageSize ||
+          (processed > 0 && performance.now() - started >= readinessBudgetMs)
+        )
+          return continueWith({ ...input, cursor: page[processed - 1]! });
+        processed++;
+        const work = tx.db
+          .select({
+            operands: groupingWork.operands,
+            state: groupingWork.state,
+          })
+          .from(groupingWork)
+          .where(eq(groupingWork.key, key))
+          .get();
+        if (!work) continue;
+        const o = work.operands;
+        if (o.kind === 'similarity' && work.state === 'pending_vectors') {
+          this.#queueVectorCheck(tx, o);
+        } else if (
+          o.kind === 'pair' &&
+          (work.state === 'pending_vectors' ||
+            this.#awaitingReadiness(tx.db, key))
+        ) {
+          this.#queueVectorCheck(tx, o);
+        }
+      }
+    });
+  }
+
+  #awaitingReadiness(db: ReadDatabase, key: string) {
+    return !!db.get(sql`SELECT 1 FROM conversation_grouping_support
+      WHERE work_key = ${key} AND role = 'input' AND material_ref = ${readinessRef}`);
+  }
+
+  #markReadiness(tx: DatabaseTransaction, key: string, pending: boolean) {
+    if (pending)
+      tx.db
+        .insert(groupingSupport)
+        .values({ key, ref: readinessRef, role: 'input' })
+        .onConflictDoNothing()
+        .run();
+    else
+      tx.db
+        .delete(groupingSupport)
+        .where(
+          and(
+            eq(groupingSupport.key, key),
+            eq(groupingSupport.role, 'input'),
+            eq(groupingSupport.ref, readinessRef),
+          ),
+        )
+        .run();
+  }
+
+  #queueVectorCheck(
+    tx: DatabaseTransaction,
+    o: Exclude<GroupingOperands, { kind: 'split' }>,
+    live = false,
+  ) {
+    const key = o.kind === 'similarity' ? discoverJob + ':' + o.part : keyOf(o);
+    if (this.jobs.hasObligation(tx, key)) {
+      if (o.kind === 'pair') this.#reviewParkedPair(tx, key, o.parts);
+      return;
+    }
+    this.jobs.enqueue(tx, {
+      type: o.kind === 'similarity' ? discoverJob : judgeJob,
+      key,
+      payload: o.kind === 'similarity' ? { id: o.part } : o,
+      priority: live
+        ? this.jobs.tuning.maxBasePriority
+        : this.jobs.tuning.minBasePriority,
+    });
+  }
+
+  #parkedAnswer(db: ReadDatabase, key: string) {
+    return !!db.get(sql`SELECT 1 FROM jobs j
+      JOIN conversation_grouping_work w ON w.work_key = j.key
+      WHERE j.key = ${key} AND j.state = 'blocked' AND w.judgment IS NOT NULL LIMIT 1`);
+  }
+
+  #reviewParkedPair(
+    tx: DatabaseTransaction,
+    key: string,
+    parts: [string, string],
+  ) {
+    if (!this.#parkedAnswer(tx.db, key)) return;
+    const review = discoverJob + ':review:' + key;
+    if (this.jobs.hasObligation(tx, review)) return;
+    // Re-evaluate effects or settle a revert without unblocking a provider.
+    // The normal judge carrier keeps its retry floor unless an answer settles it.
+    this.jobs.enqueue(tx, {
+      type: discoverJob,
+      key: review,
+      payload: { id: parts[0], review: parts },
+    });
+  }
+
   placeMetadataChanged(tx: DatabaseTransaction, place: RecordIdentity) {
     this.#queueScope(tx, {
       source: place.sourceId,
@@ -641,12 +839,14 @@ export class OutcomeGrouping {
               .run();
         }
       }
-      return this.jobs.enqueue(tx, {
+      const job = this.jobs.enqueue(tx, {
         type: judgeJob,
         key,
         payload: o,
         priority,
       });
+      if (o.kind === 'pair') this.#reviewParkedPair(tx, key, o.parts);
+      return job;
     }
   }
 
@@ -659,7 +859,15 @@ export class OutcomeGrouping {
   ) {
     tx.db
       .delete(groupingSupport)
-      .where(and(eq(groupingSupport.key, key), eq(groupingSupport.role, role)))
+      .where(
+        and(
+          eq(groupingSupport.key, key),
+          eq(groupingSupport.role, role),
+          role === 'input'
+            ? sql`${groupingSupport.ref} <> ${readinessRef}`
+            : undefined,
+        ),
+      )
       .run();
     const materials = new Map(proof.map((item) => [item.materialRef, item]));
     const accesses =
@@ -1068,7 +1276,12 @@ export class OutcomeGrouping {
     this.invalidate(tx, recurrenceRef(author));
   }
 
-  #wakePart(tx: DatabaseTransaction, id: string, live: boolean) {
+  #wakePart(
+    tx: DatabaseTransaction,
+    id: string,
+    live: boolean,
+    vectorOnly = false,
+  ) {
     const rows = tx.db
       .selectDistinct({ work: groupingWork })
       .from(groupingSupport)
@@ -1076,7 +1289,10 @@ export class OutcomeGrouping {
       .where(eq(groupingSupport.ref, partRef(id)))
       .all();
     for (const { work } of rows)
-      if (work.kind === 'pair') this.#enqueue(tx, work.operands, live);
+      if (work.operands.kind === 'pair') {
+        if (vectorOnly) this.#queueVectorCheck(tx, work.operands, live);
+        else this.#enqueue(tx, work.operands, live);
+      }
   }
 
   vectorChanged(tx: DatabaseTransaction, id: string) {
@@ -1093,7 +1309,7 @@ export class OutcomeGrouping {
         )
       )`);
     this.#enqueue(tx, { kind: 'similarity', part: id });
-    this.#wakePart(tx, id, true);
+    this.#wakePart(tx, id, true, true);
   }
 
   #embeddingRevision(
@@ -1295,7 +1511,7 @@ export class OutcomeGrouping {
       work?.revision !== revision ||
       (cursor.success && cursor.data.revision !== scanRevision)
     )
-      this.#wakePart(tx, id, false);
+      this.#wakePart(tx, id, false, work?.revision === revision);
     const similarity = vector?.status === 'ready';
     const page = candidateParts(
       tx.db,
@@ -1325,7 +1541,7 @@ export class OutcomeGrouping {
       const exists = this.#work(tx.db, key);
       // A waiting pair will capture the latest evidence on admission. In
       // particular, an unevaluated parked pair is not new scan work.
-      if (exists && this.jobs.hasObligation(tx, key, false)) {
+      if (exists && this.jobs.hasObligation(tx, key)) {
         last = other;
         continue;
       }
@@ -1344,10 +1560,12 @@ export class OutcomeGrouping {
       const input = this.#pairInput(tx.db, pair.parts);
       if (!input || input.kind !== 'prepared') continue;
       if (
-        (exists && exists.revision !== input.revision) ||
-        (!exists && input.explicit.raw.length)
-      )
-        this.#enqueue(tx, pair);
+        exists ? this.#pairChanged(tx.db, exists, input) : input.raw.length > 0
+      ) {
+        if (exists && exists.revision === input.revision)
+          this.#queueVectorCheck(tx, pair, true);
+        else this.#enqueue(tx, pair);
+      }
     }
     const next = cut || page.ids.length > scanSize ? last : null;
     tx.db
@@ -1413,19 +1631,18 @@ export class OutcomeGrouping {
       this.#recurrence.get(start.id) ??
       new Map<string, { recurring: boolean; proof: MaterialEvidence[] }>();
     const cached = actorMemo.get(key);
-    if (
-      cached &&
-      cached.proof.every((edge) => {
-        const now = capture(db, edge.materialRef);
-        return (
-          now !== undefined &&
-          now.observedVersion === edge.observedVersion &&
-          now.accessEpoch === edge.accessEpoch &&
-          now.visibilityEpoch === edge.visibilityEpoch
-        );
-      })
-    )
-      return cached;
+    if (cached) {
+      const proof = cached.proof.map((edge) => {
+        const current = capture(db, edge.materialRef);
+        return current &&
+          materialKey(current) === materialKey(edge) &&
+          current.visibilityEpoch === edge.visibilityEpoch
+          ? current
+          : undefined;
+      });
+      if (proof.every((edge) => edge !== undefined))
+        return { recurring: cached.recurring, proof };
+    }
 
     const matched = new Set<string>();
     const include = (id: string, text: string) => {
@@ -1489,7 +1706,12 @@ export class OutcomeGrouping {
     return result;
   }
 
-  #pairInput(db: ReadDatabase, ids: [string, string]) {
+  #pairInput(
+    db: ReadDatabase,
+    ids: [string, string],
+    // Only publication of an already-sent question may use this admission.
+    confirmedSimilarity?: Work['admitted'][number],
+  ): PairInput | UnavailablePair | undefined {
     const viewer = viewerOf(db);
     const tuning = readGroupingTuning(this.config, db);
     if (!viewer) return;
@@ -1512,7 +1734,6 @@ export class OutcomeGrouping {
             b.members.some(
               (m) => !m.deleted || m.sourceVersion.kind === 'inferred-deleted',
             )),
-        vanished: !l || !r,
       } as const;
     const explicit = explicitObservations(db, l, r, tuning, viewer);
     const gap = activityGap(l.prompt, r.prompt);
@@ -1529,18 +1750,22 @@ export class OutcomeGrouping {
             const current = capture(db, item.materialRef);
             return current &&
               current.observedVersion === item.observedVersion &&
-              current.accessEpoch === item.accessEpoch
+              current.accessEpoch === item.accessEpoch &&
+              (item.visibilityEpoch === undefined ||
+                current.visibilityEpoch === item.visibilityEpoch)
               ? current
               : undefined;
           })
         : [];
     if (vectorSupport.some((item) => item === undefined))
       vector = { status: 'pending' };
+    const pending = vector?.status === 'pending';
+    const raw = [...explicit.raw];
     if (
       vector?.status === 'ready' &&
       qualifiesSimilarity(vector.score, gap, shared, tuning)
     )
-      explicit.raw.push({
+      raw.push({
         code: 'similarity',
         left: l.rows[0]!.id,
         right: r.rows[0]!.id,
@@ -1548,13 +1773,21 @@ export class OutcomeGrouping {
         space: vector.space,
         versions: vector.versions,
       });
+    const independent = admitSignals(explicit.raw, {}, {}).admitted;
+    const confirming =
+      pending &&
+      confirmedSimilarity &&
+      qualifiesSimilarity(
+        confirmedSimilarity.score ?? -Infinity,
+        gap,
+        shared,
+        tuning,
+      )
+        ? confirmedSimilarity
+        : undefined;
     const similarityOnly =
-      explicit.raw.some((s) => s.code === 'similarity') &&
-      !admitSignals(
-        explicit.raw.filter((s) => s.code !== 'similarity'),
-        {},
-        {},
-      ).admitted.length;
+      !independent.length &&
+      (confirming || raw.some((s) => s.code === 'similarity'));
     const start = (side: Side) => {
       const kind = side.perMessage.get(side.rows[0]!.id)?.kind;
       return {
@@ -1566,11 +1799,7 @@ export class OutcomeGrouping {
     };
     const leftStart = start(l),
       rightStart = start(r);
-    const { admitted, codes } = admitSignals(
-      explicit.raw,
-      leftStart,
-      rightStart,
-    );
+    const { admitted, codes } = admitSignals(raw, leftStart, rightStart);
     const recurrence = similarityOnly
       ? [l, r].flatMap((side) => {
           const author = side.perMessage.get(side.rows[0]!.id);
@@ -1581,17 +1810,41 @@ export class OutcomeGrouping {
       right = r.rows.map((m) => m.id);
     const fence = !canJoin(db, left, right);
     if (fence) codes.push('cut');
-    const prompt =
-      admitted.length && !fence
-        ? buildPairPrompt(l.prompt, r.prompt, admitted, tuning.promptSideChars)
-        : undefined;
-    if (admitted.length && !fence && !prompt) codes.push('witness_budget');
-    const materials = distinctSupport([
+    // The pair header reflects the messages' source times, not edit clocks.
+    // Admission still uses activity spans, including edits.
+    const promptSide = (side: Side) => ({
+      ...side.prompt,
+      end: side.rows.reduce(
+        (end, m) => Math.max(end, m.sourceTime),
+        side.prompt.start,
+      ),
+    });
+    const question = buildPairPrompt(
+      promptSide(l),
+      promptSide(r),
+      independent,
+      tuning.promptSideChars,
+    );
+    if (!question) codes.push('witness_budget');
+    const eligible = !!question && !fence && admitted.length > 0;
+    const unresolved = pending && !fence && !!question;
+    const confirmed =
+      unresolved &&
+      !!confirming &&
+      admitSignals(
+        [...explicit.raw, confirming],
+        leftStart,
+        rightStart,
+      ).admitted.some((s) => s.code === 'similarity');
+    const nonVector = distinctSupport([
       ...l.evidence.values(),
       ...r.evidence.values(),
       ...[...explicit.witnesses].flatMap(
         (id) => capture(db, messageRef(id)) ?? [],
       ),
+    ]);
+    const materials = distinctSupport([
+      ...nonVector,
       ...(leftStart.proof ?? []),
       ...(rightStart.proof ?? []),
       ...(vector?.status === 'ready' &&
@@ -1600,28 +1853,39 @@ export class OutcomeGrouping {
         : []),
     ]);
     const metadata = new Map([...l.metadata, ...r.metadata]);
+    const facts = (signals: Work['raw']) =>
+      signals.map(({ code, left, right, marker }) => [
+        code,
+        left,
+        right,
+        marker,
+      ]);
     const revision = fingerprint([
-      viewer,
-      a.members.map((m) => m.id),
-      b.members.map((m) => m.id),
-      semanticEvidence(materials),
-      pairPolicy(tuning),
-      explicit.raw,
-      admitted,
-      codes,
-      vector,
       pairPromptVersion,
-      prompt?.input,
-      l.missing,
-      r.missing,
+      viewer,
+      question?.input,
+      question && [[...question.left], [...question.right]],
+      [a.members, b.members].map((members) =>
+        members.map((m) => [m.id, m.author, m.deleted, m.originalMissing]),
+      ),
       [l, r].map((side) =>
-        [...side.perMessage].map(([id, who]) => [
-          id,
-          who?.id,
-          who?.kind,
-          who?.accounts,
+        side.rows.map((m) => [
+          m.id,
+          side.bodies.get(m.id),
+          side.perMessage.get(m.id)?.id,
+          side.perMessage.get(m.id)?.kind,
+          side.perMessage.get(m.id)?.accounts,
         ]),
       ),
+      l.missing,
+      r.missing,
+      facts(explicit.raw),
+      facts(independent),
+      nonVector.map(({ materialRef, accessEpoch, visibilityEpoch }) => [
+        materialRef,
+        accessEpoch,
+        visibilityEpoch,
+      ]),
     ]);
     return {
       kind: 'prepared' as const,
@@ -1629,9 +1893,13 @@ export class OutcomeGrouping {
       left,
       right,
       explicit,
+      raw,
       admitted,
       codes,
-      prompt,
+      question,
+      eligible,
+      unresolved,
+      confirmed,
       materials,
       metadata,
       revision,
@@ -1641,17 +1909,202 @@ export class OutcomeGrouping {
           (who?.accounts ?? []).map((id) => 'source-account:' + id),
         ),
       ),
-      pending: vector?.status === 'pending',
     };
   }
 
-  async #pair(ctx: JobContext, o: Extract<GroupingOperands, { kind: 'pair' }>) {
+  #pairChanged(db: ReadDatabase, work: Work, input: PairInput) {
+    if (
+      work.revision !== input.revision ||
+      fingerprint([work.raw, work.admitted, work.guards]) !==
+        fingerprint([input.raw, input.admitted, input.codes]) ||
+      input.unresolved !==
+        (work.state === 'pending_vectors' ||
+          this.#awaitingReadiness(db, work.key))
+    )
+      return true;
+    const previous = db
+      .select()
+      .from(groupingSupport)
+      .where(
+        and(
+          eq(groupingSupport.key, work.key),
+          eq(groupingSupport.role, 'input'),
+          sql`${groupingSupport.version} IS NOT NULL`,
+        ),
+      )
+      .all();
+    return (
+      fingerprint(
+        previous
+          .map((s) => JSON.stringify([s.ref, s.version, s.accessEpoch]))
+          .sort(),
+      ) !== fingerprint(input.materials.map(materialKey).sort())
+    );
+  }
+
+  #materialsCurrent(db: ReadDatabase, materials: MaterialEvidence[]) {
+    return materials.every((item) => {
+      const current = capture(db, item.materialRef);
+      return (
+        current &&
+        materialKey(current) === materialKey(item) &&
+        current.visibilityEpoch === item.visibilityEpoch &&
+        current.sourceGateGeneration === item.sourceGateGeneration
+      );
+    });
+  }
+
+  #pairDependencies(
+    tx: DatabaseTransaction,
+    key: string,
+    parts: [string, string],
+    input: PairInput,
+  ) {
+    this.#depend(
+      tx,
+      key,
+      [
+        ...parts.map(partRef),
+        ...input.recurrence,
+        ...input.accountKeys,
+        ...[...input.explicit.markers].map(targetRef),
+      ],
+      input.materials,
+    );
+    const ground = new Set(
+      [
+        ...input.explicit.witnesses,
+        ...input.raw.flatMap(({ left, right }) => [left, right]),
+      ].map(messageRef),
+    );
+    this.#depend(
+      tx,
+      key,
+      [],
+      input.materials.filter(({ materialRef }) => ground.has(materialRef)),
+      'signal',
+    );
+  }
+
+  #persistPair(
+    tx: DatabaseTransaction,
+    work: Work,
+    parts: [string, string],
+    input: PairInput,
+    state: Work['state'],
+    accepted?: string,
+  ) {
+    this.#pairDependencies(tx, work.key, parts, input);
+    this.#markReadiness(
+      tx,
+      work.key,
+      input.unresolved && !!(accepted || work.judgment),
+    );
+    tx.db
+      .update(groupingWork)
+      .set({
+        generation: work.generation + 1,
+        state,
+        revision: input.revision,
+        raw: z.array(observation).parse(input.raw),
+        admitted: z.array(observation).parse(input.admitted),
+        guards: z.array(guardCode).parse(input.codes),
+        ...(accepted && {
+          judgment: accepted,
+          cursor: JSON.stringify({ answeredQuestion: input.revision }),
+        }),
+      })
+      .where(eq(groupingWork.key, work.key))
+      .run();
+  }
+
+  #savedPair(db: ReadDatabase, work: Work, input: PairInput) {
+    const prompt = input.question;
+    if (!work.judgment || !prompt || pairCursor(work) !== input.revision)
+      return;
+    const row = db
+      .select()
+      .from(groupingJudgments)
+      .where(eq(groupingJudgments.id, work.judgment))
+      .get();
+    if (
+      row?.key !== work.key ||
+      row.kind !== 'pair' ||
+      row.prompt !== pairPromptVersion
+    )
+      return;
+    const saved = pairDecision.safeParse(row.decision);
+    if (saved.success && validatePair(saved.data, prompt.left, prompt.right))
+      return { judgment: row.id, answer: saved.data };
+  }
+
+  // Compare the actual owned proof, not the historical manifest (which is
+  // immutable even when an answer is reused with different support).
+  #pairEffectCurrent(
+    db: ReadDatabase,
+    key: string,
+    input: PairInput,
+    answer: PairDecision,
+  ) {
+    const effects = this.#owned(db, key);
+    if (answer.relation === 'neither') return !effects.length;
+    const effect = effects[0];
+    if (effects.length !== 1 || !effect) return false;
+    const same = answer.relation === 'same' && answer.confidence === 'high';
+    let proof: MaterialEvidence[];
+    if (same && effect.kind === 'edge') {
+      const edge = db
+        .select()
+        .from(conversationMergeEdges)
+        .where(eq(conversationMergeEdges.id, effect.id))
+        .get();
+      if (!edge || edge.closed !== null) return false;
+      proof = db
+        .select({ evidence: conversationMergeEdgeSupport.evidence })
+        .from(conversationMergeEdgeSupport)
+        .where(eq(conversationMergeEdgeSupport.edgeId, effect.id))
+        .all()
+        .map(({ evidence }) => evidence);
+    } else if (!same && effect.kind === 'link') {
+      const [id, bundle] = JSON.parse(effect.id) as [string, number];
+      proof = db
+        .select({ evidence: conversationLinkEvidence.evidence })
+        .from(conversationLinkEvidence)
+        .where(
+          and(
+            eq(conversationLinkEvidence.linkId, id),
+            eq(conversationLinkEvidence.bundle, bundle),
+          ),
+        )
+        .all()
+        .map(({ evidence }) => evidence);
+    } else return false;
+    const current = new Set(proof.map(materialKey));
+    return (
+      input.materials.every((item) => current.has(materialKey(item))) &&
+      (input.unresolved
+        ? proof.every((item) => {
+            const now = capture(db, item.materialRef);
+            return now && materialKey(now) === materialKey(item);
+          })
+        : current.size === input.materials.length)
+    );
+  }
+
+  async #pair(
+    ctx: JobContext,
+    o: Extract<GroupingOperands, { kind: 'pair' }>,
+    review = false,
+  ) {
     const key = keyOf(o);
-    const prepared = ctx.read((db) => ({
+    if (review && !ctx.read((db) => this.#parkedAnswer(db, key))) {
+      ctx.commitIfCurrent(idle, () => {});
+      return;
+    }
+    const { snapshot, work } = ctx.read((db) => ({
       snapshot: this.#pairInput(db, o.parts),
       work: this.#work(db, key),
     }));
-    const { snapshot, work } = prepared;
     if (!snapshot || !work) {
       ctx.commitIfCurrent(idle, () => {});
       return;
@@ -1664,8 +2117,9 @@ export class OutcomeGrouping {
     }
     if (snapshot.kind !== 'prepared') {
       ctx.commitIfCurrent(idle, (tx) => {
-        if (snapshot.vanished && !snapshot.inaccessible && !hasHidden(tx.db)) {
+        if (!snapshot.inaccessible && !hasHidden(tx.db)) {
           this.#retire(tx, key, snapshot.viewer);
+          this.#markReadiness(tx, key, false);
           tx.db
             .update(groupingWork)
             .set({ state: 'none', revision: null })
@@ -1675,117 +2129,109 @@ export class OutcomeGrouping {
       });
       return;
     }
-    if (snapshot.revision === work.revision && work.state !== 'dirty') {
-      ctx.commitIfCurrent(idle, () => {});
-      return;
-    }
-    const guards = this.#guards(
+    const notSuperseded = (db: ReadDatabase) =>
+      this.#work(db, key)?.generation === work.generation;
+    const exact = this.#guards(
       snapshot.viewer,
       snapshot.materials,
-      (db) => this.#pairInput(db, o.parts)?.revision === snapshot.revision,
-      (db) => this.#work(db, key)?.generation === work.generation,
+      (db) => this.#materialsCurrent(db, snapshot.materials),
+      notSuperseded,
     );
-    const status =
-      snapshot.codes.length && !snapshot.prompt && !snapshot.pending
-        ? 'guarded'
-        : snapshot.pending &&
-            !snapshot.prompt &&
-            !snapshot.codes.includes('witness_budget') &&
-            !snapshot.codes.includes('cut')
-          ? 'pending_vectors'
-          : !snapshot.prompt && snapshot.codes.length
-            ? 'guarded'
-            : 'none';
-    const refs = [
-      ...o.parts.map(partRef),
-      ...snapshot.recurrence,
-      ...snapshot.accountKeys,
-      ...[...snapshot.explicit.markers].map(targetRef),
-    ];
-    const ground = new Set(
-      [
-        ...snapshot.explicit.witnesses,
-        ...snapshot.explicit.raw.flatMap(({ left, right }) => [left, right]),
-      ].map(messageRef),
-    );
-    const recordDependencies = (tx: DatabaseTransaction) => {
-      this.#depend(tx, key, refs, snapshot.materials);
-      this.#depend(
-        tx,
-        key,
-        [],
-        snapshot.materials.filter(({ materialRef }) => ground.has(materialRef)),
-        'signal',
-      );
-    };
-    const persist = (
-      tx: DatabaseTransaction,
-      state: Work['state'],
-      judgment?: string,
-    ) => {
-      recordDependencies(tx);
-      tx.db
-        .update(groupingWork)
-        .set({
-          generation: work.generation + 1,
-          state,
-          revision: snapshot.revision,
-          raw: z.array(observation).parse(snapshot.explicit.raw),
-          admitted: z.array(observation).parse(snapshot.admitted),
-          guards: z.array(guardCode).parse(snapshot.codes),
-          ...(judgment && { judgment }),
-        })
-        .where(eq(groupingWork.key, key))
-        .run();
-    };
-    if (!snapshot.prompt) {
-      ctx.commitIfCurrent(guards, (tx, { stale }) => {
+    const prompt = snapshot.question;
+    if (!snapshot.eligible || !prompt) {
+      ctx.commitIfCurrent(exact, (tx, { stale }) => {
         if (stale) return;
         if (
-          (status === 'none' ||
-            (status === 'guarded' &&
-              !snapshot.codes.some(
-                (c) => c === 'cut' || c === 'witness_budget',
-              ))) &&
-          !hasHidden(tx.db)
-        )
+          !snapshot.unresolved &&
+          !snapshot.codes.some((c) => c === 'cut' || c === 'witness_budget')
+        ) {
           this.#retire(tx, key, snapshot.viewer);
-        persist(tx, status);
+          this.#depend(tx, key, [], [], 'proof');
+        }
+        this.#persistPair(
+          tx,
+          work,
+          o.parts,
+          snapshot,
+          snapshot.unresolved
+            ? work.judgment
+              ? 'judged'
+              : 'pending_vectors'
+            : snapshot.codes.length
+              ? 'guarded'
+              : 'none',
+        );
       });
       return;
     }
-    const prompt = snapshot.prompt;
-    // Keep observations and the reverse index while route setup is pending too.
-    this.database.transaction((tx) => {
+    const saved = ctx.read((db) => this.#savedPair(db, work, snapshot));
+    if (saved) {
+      ctx.commitIfCurrent(exact, (tx, { stale }) => {
+        if (stale) return;
+        this.jobs.retireUnclaimed(tx, key);
+        if (!this.#pairEffectCurrent(tx.db, key, snapshot, saved.answer))
+          this.#applyPair(tx, key, snapshot, saved.answer, saved.judgment);
+        else if (saved.answer.relation === 'neither' && !snapshot.unresolved)
+          this.#depend(tx, key, [], snapshot.materials, 'proof');
+        this.#persistPair(tx, work, o.parts, snapshot, 'judged');
+      });
+      return;
+    }
+    if (review) {
+      ctx.commitIfCurrent(exact, (tx, { stale }) => {
+        if (!stale) this.#persistPair(tx, work, o.parts, snapshot, 'dirty');
+      });
+      return;
+    }
+    const handoff = this.#guards(
+      snapshot.viewer,
+      snapshot.materials,
+      (db) => {
+        const current = this.#pairInput(db, o.parts);
+        return (
+          current?.kind === 'prepared' &&
+          current.eligible &&
+          current.revision === snapshot.revision &&
+          this.#materialsCurrent(db, snapshot.materials)
+        );
+      },
+      notSuperseded,
+    );
+    // Persist the attempted question before AI can acquire a send reservation.
+    // Never overwrite the previous answer, even on a newer dirty attempt.
+    const capturing = this.database.transaction((tx) => {
       if (
         !this.jobs.ownsAttempt(tx, ctx.job) ||
-        !this.database.read(
-          (db) =>
-            guards.accessIntact(db) &&
-            guards.notSuperseded(db) &&
-            guards.inputsUnchanged(db),
-        )
+        !handoff.accessIntact(tx.db) ||
+        !handoff.notSuperseded(tx.db) ||
+        !handoff.inputsUnchanged(tx.db)
       )
-        return;
-      recordDependencies(tx);
+        return false;
+      this.#pairDependencies(tx, key, o.parts, snapshot);
+      this.#markReadiness(tx, key, snapshot.unresolved && !!work.judgment);
       tx.db
         .update(groupingWork)
         .set({
           state: 'dirty',
           revision: snapshot.revision,
-          raw: z.array(observation).parse(snapshot.explicit.raw),
-          admitted: z.array(observation).parse(snapshot.admitted),
-          guards: z.array(guardCode).parse(snapshot.codes),
+          raw: snapshot.raw,
+          admitted: snapshot.admitted,
+          guards: snapshot.codes,
         })
         .where(eq(groupingWork.key, key))
         .run();
+      return true;
     });
+    if (!capturing) {
+      ctx.commitIfCurrent(handoff, () => continueWith(o));
+      return;
+    }
     const judged = await this.call(
       ctx,
       prompt.input,
       pairAnswer,
       {
-        ...guards,
+        ...handoff,
         inputFingerprint: snapshot.revision,
         statusEvidence: snapshot.materials,
       },
@@ -1798,81 +2244,116 @@ export class OutcomeGrouping {
     const answer = pairAnswer.parse(judged.value);
     if (!validatePair(answer, prompt.left, prompt.right))
       throw new Error('Invalid grouping decision');
-    ctx.commitIfCurrent(guards, (tx, { stale }) => {
-      if (stale) return;
-      const { provenance } = judged;
-      const value = answer;
+
+    // Refresh proof at publication. Ready score/space metadata need not
+    // match the handoff; pending vectors require the previously admitted
+    // proof to still be exact, and never give authority for a new send.
+    const similarity = snapshot.admitted.find((s) => s.code === 'similarity');
+    let published: PairInput | undefined;
+    let proof: PairInput | undefined;
+    const publication = this.#guards(
+      snapshot.viewer,
+      snapshot.materials,
+      (db) => {
+        const current = this.#pairInput(db, o.parts, similarity);
+        if (
+          current?.kind !== 'prepared' ||
+          current.revision !== snapshot.revision ||
+          !this.#materialsCurrent(db, snapshot.materials) ||
+          (!current.eligible && !current.confirmed)
+        )
+          return false;
+        published = current;
+        proof = current.confirmed
+          ? {
+              ...current,
+              materials: distinctSupport([
+                ...current.materials,
+                ...snapshot.materials,
+              ]),
+            }
+          : current;
+        return true;
+      },
+      notSuperseded,
+    );
+    ctx.commitIfCurrent(publication, (tx, { stale }) => {
+      if (stale || !published || !proof) return;
       const judgment = this.#judgment(
         tx,
         work,
-        provenance,
+        judged.provenance,
         pairPromptVersion,
-        value,
-        snapshot.materials,
+        answer,
+        proof.materials,
         prompt.selected,
         prompt.witnesses,
       );
-      this.#publishMetadata(
-        tx,
-        snapshot.viewer,
-        snapshot.metadata,
-        snapshot.materials,
-      );
-      const same = value.relation === 'same' && value.confidence === 'high';
-      const effects = this.#owned(tx.db, key);
-      const previousEdges = effects
-        .filter((effect) => effect.kind === 'edge')
-        .map((effect) => effect.id);
-      const proof = snapshot.materials;
-      const edge = reviseEdge(
-        tx,
-        this.properties,
-        snapshot.viewer,
-        this.now(),
-        previousEdges,
-        same
-          ? {
-              left: snapshot.left,
-              right: snapshot.right,
-              proof,
-              disclose: value.supportingMessageIds,
-            }
-          : undefined,
-        judgment,
-      );
-      for (const effect of effects)
-        if (effect.kind === 'link') retireOwnedLink(tx, effect.id, this.now());
-      tx.db.delete(groupingEffects).where(eq(groupingEffects.key, key)).run();
-      if (edge) this.#effect(tx, key, 'edge', edge);
-      if (!same && value.relation !== 'neither') {
-        this.#effect(
-          tx,
-          key,
-          'link',
-          createLink(
-            tx,
-            this.properties,
-            {
-              kind: 'related',
-              from: snapshot.left[0]!,
-              to: snapshot.right[0]!,
-              bundles: [proof],
-            },
-            snapshot.viewer,
-            this.now(),
-            { judgment, disclose: value.supportingMessageIds },
-          ),
-        );
-      }
-      this.#depend(tx, key, [], proof, 'proof');
-      persist(tx, 'judged', judgment);
-      this.topologyChanged(tx, [...snapshot.left, ...snapshot.right]);
-      for (const id of new Set([
-        componentOf(tx.db, snapshot.left[0]!),
-        componentOf(tx.db, snapshot.right[0]!),
-      ]))
-        if (id) this.#considerSplit(tx, id, true);
+      this.#applyPair(tx, key, proof, answer, judgment);
+      this.#persistPair(tx, work, o.parts, published, 'judged', judgment);
     });
+  }
+
+  #applyPair(
+    tx: DatabaseTransaction,
+    key: string,
+    input: PairInput,
+    value: PairDecision,
+    judgment: string,
+  ) {
+    this.#publishMetadata(tx, input.viewer, input.metadata, input.materials);
+    const same = value.relation === 'same' && value.confidence === 'high';
+    const effects = this.#owned(tx.db, key);
+    const proof = input.materials;
+    const edge = reviseEdge(
+      tx,
+      this.properties,
+      input.viewer,
+      this.now(),
+      effects
+        .filter((effect) => effect.kind === 'edge')
+        .map((effect) => effect.id),
+      same
+        ? {
+            left: input.left,
+            right: input.right,
+            proof,
+            disclose: value.supportingMessageIds,
+          }
+        : undefined,
+      judgment,
+    );
+    for (const effect of effects)
+      if (effect.kind === 'link') retireOwnedLink(tx, effect.id, this.now());
+    tx.db.delete(groupingEffects).where(eq(groupingEffects.key, key)).run();
+    if (edge) this.#effect(tx, key, 'edge', edge);
+    if (!same && value.relation !== 'neither') {
+      this.#effect(
+        tx,
+        key,
+        'link',
+        createLink(
+          tx,
+          this.properties,
+          {
+            kind: 'related',
+            from: input.left[0]!,
+            to: input.right[0]!,
+            bundles: [proof],
+          },
+          input.viewer,
+          this.now(),
+          { judgment, disclose: value.supportingMessageIds },
+        ),
+      );
+    }
+    this.#depend(tx, key, [], proof, 'proof');
+    this.topologyChanged(tx, [...input.left, ...input.right]);
+    for (const id of new Set([
+      componentOf(tx.db, input.left[0]!),
+      componentOf(tx.db, input.right[0]!),
+    ]))
+      if (id) this.#considerSplit(tx, id, true);
   }
 
   #guards(

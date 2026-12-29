@@ -46,6 +46,7 @@ export function composeEmbeddings(
     ({ state, reason }) =>
       log('local-model-' + (reason ? state + '-' + reason : state)),
   ),
+  servingReady?: (tx: DatabaseTransaction) => void,
 ) {
   let vectorEnabled = false;
   registerLocalTargetValidator(local.validator);
@@ -59,6 +60,7 @@ export function composeEmbeddings(
     vectorEnabled: () => vectorEnabled,
     log,
     ...(published && { published }),
+    ...(servingReady && { servingReady }),
     download: () => local.download,
     checkPublished: (tx, job) => aiJobs.finishSearch(tx, job),
     checkExhausted: (tx, key, job) => aiJobs.searchExhausted(tx, key, job),

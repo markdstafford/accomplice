@@ -255,6 +255,7 @@ export function readSide(
   };
   return {
     prompt,
+    bodies,
     missing,
     rows: readableMessages,
     metadata,

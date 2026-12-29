@@ -203,6 +203,32 @@ impl Agent {
     }
 }
 
+pub(super) fn agent_pid(uid: libc::uid_t, deadline: Instant) -> Result<Option<i32>, NativeError> {
+    let agent = Agent { uid };
+    let (ok, out, _) = launchctl(&["print", &agent.target(LABEL)], deadline)?;
+    if !ok {
+        return Err(NativeError::SupervisorUnavailable);
+    }
+    match inspect_job(&out)? {
+        Job::Stopped => Ok(None),
+        Job::Running => {
+            let text = std::str::from_utf8(&out).map_err(|_| NativeError::SupervisorUnavailable)?;
+            let mut fields = text
+                .lines()
+                .filter_map(|line| line.strip_prefix("\tpid = "));
+            let pid = fields
+                .next()
+                .and_then(|value| value.parse::<i32>().ok())
+                .filter(|&pid| pid > 1);
+            if pid.is_none() || fields.next().is_some() {
+                return Err(NativeError::SupervisorUnavailable);
+            }
+            Ok(pid)
+        }
+        _ => Err(NativeError::SupervisorUnavailable),
+    }
+}
+
 #[link(name = "ServiceManagement", kind = "framework")]
 extern "C" {}
 
@@ -295,6 +321,12 @@ fn check_preparation(account: &Account) -> Result<(), NativeError> {
 pub fn start() -> Result<(), NativeError> {
     let account = Account::current()?;
     let control = account.lock()?;
+    if release_version() != "0.0.0" {
+        super::installed_health::require_canonical()?;
+        if account.update_pending()? {
+            return Err(NativeError::BackgroundServiceOff);
+        }
+    }
     let agent = Agent { uid: account.uid };
     start_control(
         &account,
@@ -417,13 +449,90 @@ pub fn cli(args: &[OsString]) -> Option<Result<(), NativeError>> {
     Some(match args[1].to_str() {
         Some("stop-for-replacement") => maintain(false),
         Some("start-after-replacement") => maintain(true),
+        Some("request-start-after-replacement") => request_start(),
+        Some("probe-replacement") => probe_replacement(),
         Some("prepare-browse-routing") => prepare_browse_routing(false),
         Some("restore-browse-routing-backup") => prepare_browse_routing(true),
         _ => Err(NativeError::InvalidMaintenanceCommand),
     })
 }
 
+pub fn release_version() -> &'static str {
+    option_env!("ACCOMPLICE_RELEASE_VERSION").unwrap_or("0.0.0")
+}
+
+fn probe_replacement() -> Result<(), NativeError> {
+    if release_version() == "0.0.0" {
+        return Err(NativeError::InvalidMaintenanceCommand);
+    }
+    super::installed_health::require_canonical()?;
+    let account = Account::current()?;
+    let agent = Agent { uid: account.uid };
+    agent.no_dev_agent()?;
+    enabled_registration(agent.registration()?)?;
+    if agent_pid(account.uid, Instant::now() + LAUNCHCTL_BUDGET)?.is_none() {
+        println!("stopped");
+        return Ok(());
+    }
+    let result = tauri::async_runtime::block_on(super::installed_health::probe(account.uid));
+    match result {
+        Ok(health) => println!("{}", health.state()),
+        Err(NativeError::WrongCopy) => println!("wrong_copy"),
+        Err(NativeError::IncompatibleHealth) => println!("incompatible"),
+        Err(NativeError::SupervisorUnavailable | NativeError::SupervisorDeadline) => {
+            println!("uncertain")
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+fn request_start() -> Result<(), NativeError> {
+    if release_version() == "0.0.0" {
+        return Err(NativeError::InvalidMaintenanceCommand);
+    }
+    super::installed_health::require_canonical()?;
+    let account = Account::current()?;
+    let control = account.lock()?;
+    if !account.update_pending()? {
+        return Err(NativeError::InvalidMaintenanceCommand);
+    }
+    let agent = Agent { uid: account.uid };
+    agent.no_dev_agent()?;
+    enabled_registration(agent.registration()?)?;
+    if agent_pid(account.uid, Instant::now() + LAUNCHCTL_BUDGET)?.is_some() {
+        return Err(NativeError::SupervisorUnavailable);
+    }
+    let status = std::process::Command::new(
+        "/Applications/Accomplice.app/Contents/Resources/service/bin/node",
+    )
+    .env_clear()
+    .arg("--no-global-search-paths")
+    .arg("/Applications/Accomplice.app/Contents/Resources/service/app/dist/prepare-browse-routing.js")
+    .arg("verify-ownership")
+    .status()
+    .map_err(|_| NativeError::BackgroundStateUnavailable)?;
+    if !status.success() {
+        return Err(NativeError::BackgroundStateUnavailable);
+    }
+    if agent_pid(account.uid, Instant::now() + LAUNCHCTL_BUDGET)?.is_some() {
+        return Err(NativeError::SupervisorUnavailable);
+    }
+    match control.read()? {
+        Intent::MaintenanceHold => control.write(Intent::Enabled)?,
+        Intent::Enabled => (),
+        _ => return Err(NativeError::BackgroundServiceOff),
+    }
+    if agent_pid(account.uid, Instant::now() + LAUNCHCTL_BUDGET)?.is_some() {
+        return Err(NativeError::SupervisorUnavailable);
+    }
+    agent.start()
+}
+
 fn prepare_browse_routing(restore: bool) -> Result<(), NativeError> {
+    if release_version() != "0.0.0" {
+        super::installed_health::require_canonical()?;
+    }
     let account = Account::current()?;
     let control = account.lock()?;
     if control.read()? != Intent::MaintenanceHold {
@@ -461,6 +570,12 @@ fn prepare_browse_routing(restore: bool) -> Result<(), NativeError> {
 }
 
 fn maintain(resume: bool) -> Result<(), NativeError> {
+    if release_version() != "0.0.0" {
+        super::installed_health::require_canonical()?;
+        if resume {
+            return Err(NativeError::InvalidMaintenanceCommand);
+        }
+    }
     let account = Account::current()?;
     let control = account.lock()?;
     let agent = Agent { uid: account.uid };

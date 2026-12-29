@@ -90,7 +90,8 @@ export type CoveredOffer = {
 
 /** Successful attention bodies stay on the writer, even after their offer expires. */
 export type CoveredAction =
-  { kind: 'receipt' } | { kind: 'outcome'; reply: ContractReply };
+  | { kind: 'receipt' }
+  | { kind: 'outcome'; reply: ContractReply };
 
 export type CoveredRelease = {
   failed?: true;
@@ -160,6 +161,8 @@ export interface SourceDatabase {
 
 export interface DatabaseStartup {
   filename: string;
+  throughMigration?: number;
+  checkpointOnClose?: boolean;
   slackHistoryPort?: MessagePort;
   slackPictureFixture?: true;
   slackLive?: { overlap?: number; testFaults?: true };
@@ -235,7 +238,10 @@ export type ConversationFixture =
     };
 
 export type SlackTestFault =
-  'intake-commit' | 'gap-disposition' | 'locale-receipt' | 'locale-pending';
+  | 'intake-commit'
+  | 'gap-disposition'
+  | 'locale-receipt'
+  | 'locale-pending';
 
 export type Operation =
   | {

@@ -179,6 +179,28 @@ test('waits for first-start Keychain creation and requests one kickstart', async
     expect(output).not.toContain(privateValue);
 });
 
+test('a numbered handoff does not fall back to WebView health or request a start', async () => {
+  const service = new Fixture();
+  service.info.mockResolvedValue({
+    baseUrl: origin,
+    secret,
+    installedRelease: '1.2.3',
+    replacementPending: true,
+  });
+  service.native.installedHealth = vi
+    .fn()
+    .mockRejectedValue('supervisor-unavailable');
+  const { controller } = setup(service);
+  await tick(500);
+  expect(controller.state.get().replacement).toEqual({
+    state: 'getting-ready',
+    version: '1.2.3',
+  });
+  expect(service.start).not.toHaveBeenCalled();
+  expect(service.calls).toHaveLength(0);
+  expect(service.streams).toHaveLength(0);
+});
+
 test('fast missing-item polls keep the starting status and one deadline', async () => {
   const service = new Fixture();
   service.info.mockResolvedValue({ baseUrl: origin, secret: null });

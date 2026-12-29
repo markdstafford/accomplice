@@ -6,10 +6,12 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { helperGeneration } from './keychain-helper.mjs';
+import { releaseVersion } from './release-version.mjs';
 import { audit, capture, minimumMacOS, run } from './native-payload.mjs';
 import {
   stageWorkspacePayload,
@@ -44,6 +46,7 @@ function inputs() {
     );
   return {
     platform: process.platform,
+    releaseVersion: releaseVersion(),
     arch: process.arch,
     pinned,
     node: process.versions.node,
@@ -122,7 +125,12 @@ function stage() {
       : join(output, 'deps', String(staged.size), pkg.name);
     staged.set(manifest, to);
     mkdirSync(to, { recursive: true });
-    cpSync(manifest, join(to, 'package.json'));
+    if (isApp)
+      writeFileSync(
+        join(to, 'package.json'),
+        JSON.stringify({ ...pkg, version: cacheKey.releaseVersion }) + '\n',
+      );
+    else cpSync(manifest, join(to, 'package.json'));
     if (workspace) {
       stageWorkspacePayload(from, to, pkg);
       if (pkg.name === '@accomplice/store') {

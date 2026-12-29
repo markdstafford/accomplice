@@ -7,6 +7,15 @@ export {
   assertSynchronousCallback,
   assertSynchronousResult,
 } from './database.js';
+export {
+  authorizeInstalledRelease,
+  compareReleaseVersions,
+  inspectInstalledRelease,
+  priorReleaseSchema,
+  rejectInstalledFloor,
+  StorageReleaseError,
+} from './storage-release.js';
+
 export { installedVectorExtensionPath } from './vector-extension.js';
 export { readViewReadFence } from './view-read-fence.js';
 export { decodeReadJson } from './view-read-json.js';

@@ -603,6 +603,9 @@ export function App({
                   openSettings(currentInvoker(), false, 'Background Service'),
                 )
             }
+            showInApplications={() => {
+              void native.showInApplications?.().catch(() => undefined);
+            }}
           />
         </div>
         {firstRun &&

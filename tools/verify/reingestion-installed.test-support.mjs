@@ -86,6 +86,9 @@ export function database(folder, note) {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(folder, 'accomplice.sqlite'));
   db.exec('CREATE TABLE IF NOT EXISTS made_up (note TEXT)');
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS ai_language_settings (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL); INSERT OR IGNORE INTO ai_language_settings VALUES (1, 0)',
+  );
   db.prepare('INSERT INTO made_up VALUES (?)').run(note);
   db.close();
 }
@@ -168,7 +171,8 @@ ${body}`;
 [[ "$1" != kill ]] || case "$3" in *installed) F=job ;; *) F=dev ;; esac
 case "$1" in
   print) [[ -e "$S/$F" ]] || exit 113
-    [[ ! -s "$S/$F" ]] || printf '\\tpid = %s\\n' "$(cat "$S/$F")"
+    if [[ -s "$S/$F" ]]; then printf '\\tpid = %s\\n' "$(cat "$S/$F")"
+    else printf '\\tstate = not running\\n'; fi
     [[ $F == dev ]] || cat "$S/settings" ;;
   kill) if [[ "$2" == SIGKILL ]]; then "$S/serve"; else : >"$S/$F"; fi ;;
   bootout) rm -f "$S/$F" ;;
@@ -265,7 +269,9 @@ cp "$C/version" "$D/ran-version"
     inside('schema', schema);
     inside(
       'Contents/Info.plist',
-      plist('<key>CFBundleVersion</key><string>0</string>'),
+      plist(
+        '<key>CFBundleVersion</key><string>0</string><key>CFBundleShortVersionString</key><string>0.0.0</string>',
+      ),
     );
     inside(
       jobPlist,
@@ -280,6 +286,10 @@ cp "$C/version" "$D/ran-version"
       'Contents/Resources/service/bin/node',
       bash(`echo "$*" >>"$S/calls"
 case "$*" in
+  *"release-files.mjs ai-off"*) [[ "$(/usr/bin/sqlite3 -readonly "$3" 'SELECT enabled FROM ai_language_settings WHERE id = 1')" == 0 ]] ;;
+  *"release-files.mjs legacy-hold"*) grep -q '"version":1,"intent":"maintenance-hold"' "$3" ;;
+  *"release-files.mjs ownership-available"*) [[ ! -e "$S/writer-lock-busy" ]] ;;
+  *"release-files.mjs sync"*) [[ -e "$3" ]] ;;
   *input-type*) [[ -s "$S/job" ]] ;;
   *" 29") exit 1 ;;
   *) echo "Ran: \${*##*/}" ;;
@@ -292,7 +302,7 @@ esac`),
 echo "$2" >>"$S/calls"
 [[ ! -e "$S/fail-$2" ]] || { echo "$2 did not complete" >&2; exit 1; }
 case "$2" in
-  stop-for-replacement) echo '{"intent":"maintenance-hold"}' >"$I"; : >"$S/job" ;;
+  stop-for-replacement) echo '{"version":1,"intent":"maintenance-hold"}' >"$I"; : >"$S/job" ;;
   prepare-browse-routing) grep -q hold "$I" || exit 1
     cp "$APP/schema" "$D/schema"; rm -f "$D/browse-preparation.json" ;;
   start-after-replacement) grep -q hold "$I" || exit 1

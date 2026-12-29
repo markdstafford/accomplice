@@ -9886,57 +9886,103 @@
       "health_200": {
         "type": "object",
         "properties": {
-          "status": {
-            "type": "string",
-            "enum": [
-              "starting",
-              "ready"
-            ]
-          },
           "version": {
             "type": "string",
-            "minLength": 1
+            "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?![\\s\\S])"
+          },
+          "contractVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "status": {
+            "type": "string",
+            "const": "ready"
           },
           "database": {
             "type": "string",
-            "enum": [
-              "ok",
-              "unavailable"
-            ]
+            "const": "ok"
           }
         },
         "required": [
-          "status",
           "version",
+          "contractVersion",
+          "status",
           "database"
-        ]
+        ],
+        "additionalProperties": false
       },
       "health_503": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "enum": [
-              "starting",
-              "ready"
-            ]
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string",
+                "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?![\\s\\S])"
+              },
+              "contractVersion": {
+                "type": "number",
+                "const": 1
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "starting",
+                  "updating"
+                ]
+              },
+              "database": {
+                "type": "string",
+                "const": "unavailable"
+              }
+            },
+            "required": [
+              "version",
+              "contractVersion",
+              "status",
+              "database"
+            ],
+            "additionalProperties": false
           },
-          "version": {
-            "type": "string",
-            "minLength": 1
-          },
-          "database": {
-            "type": "string",
-            "enum": [
-              "ok",
-              "unavailable"
-            ]
+          {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string",
+                "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?![\\s\\S])"
+              },
+              "contractVersion": {
+                "type": "number",
+                "const": 1
+              },
+              "status": {
+                "type": "string",
+                "const": "error"
+              },
+              "database": {
+                "type": "string",
+                "const": "unavailable"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "backup_failed",
+                  "migration_failed",
+                  "downgrade_blocked",
+                  "storage_floor_invalid",
+                  "startup_failed"
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "contractVersion",
+              "status",
+              "database",
+              "reason"
+            ],
+            "additionalProperties": false
           }
-        },
-        "required": [
-          "status",
-          "version",
-          "database"
         ]
       },
       "health_403_error": {

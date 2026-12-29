@@ -2,6 +2,8 @@ fn main() {
     let permissions = tauri_build::AppManifest::new().commands(&[
         "connection_info",
         "start_service",
+        "installed_health",
+        "show_in_applications",
         "background_status",
         "remove_background_service",
         "setup_background_service",

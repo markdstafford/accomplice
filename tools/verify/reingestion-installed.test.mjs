@@ -14,6 +14,7 @@ import {
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
 import {
   confined,
@@ -201,6 +202,48 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     await mac.pass('check');
     assert.equal(mac.version(), 'first');
   });
+
+  for (const setting of ['enabled', 'unreadable'])
+    test(`legacy update resumes the old app when AI is ${setting}`, async (t) => {
+      const mac = setUp(t);
+      await mac.install();
+      const db = new DatabaseSync(join(mac.data, 'accomplice.sqlite'));
+      try {
+        db.exec(
+          setting === 'enabled'
+            ? 'UPDATE ai_language_settings SET enabled = 1'
+            : 'ALTER TABLE ai_language_settings RENAME TO disabled_fixture',
+        );
+      } finally {
+        db.close();
+      }
+      const image = mac.image('second');
+      await mac.refuse(
+        /Accomplice is available again.*Turn AI off/,
+        'update',
+        image,
+      );
+      assert.equal(mac.version(), 'first');
+      assert.ok(mac.running());
+      assert.deepEqual(notes(mac.data), ['imported']);
+      assert.deepEqual(
+        readdirSync(join(mac.home, 'accomplice-installed')).filter(
+          (name) => name === 'updating' || name.startsWith('update-'),
+        ),
+        [],
+      );
+      const retry = new DatabaseSync(join(mac.data, 'accomplice.sqlite'));
+      try {
+        retry.exec(
+          setting === 'enabled'
+            ? 'UPDATE ai_language_settings SET enabled = 0'
+            : 'ALTER TABLE disabled_fixture RENAME TO ai_language_settings',
+        );
+      } finally {
+        retry.close();
+      }
+      assert.match(await mac.pass('update', image), /PASS: updated/);
+    });
 
   for (const step of ['stop-for-replacement', 'prepare-browse-routing'])
     test('an update that fails at ' + step + ' can be retried', async (t) => {

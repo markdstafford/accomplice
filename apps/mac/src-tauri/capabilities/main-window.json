@@ -5,6 +5,8 @@
   "permissions": [
     "allow-connection-info",
     "allow-start-service",
+    "allow-installed-health",
+    "allow-show-in-applications",
     "allow-background-status",
     "allow-remove-background-service",
     "allow-setup-background-service",

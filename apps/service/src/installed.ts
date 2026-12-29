@@ -1,3 +1,3 @@
 import { runService } from './boot.js';
 
-await runService('standard', true);
+await runService('standard', import.meta.url);

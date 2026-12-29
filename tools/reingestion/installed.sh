@@ -36,6 +36,7 @@ LOG="$HOME/Library/Logs/Accomplice/service.log"
 KEEP="$HOME/accomplice-installed"
 FIRST="$KEEP/first"
 NEW="$KEEP/new-app"
+MAINTENANCE="$PROFILES/Accomplice-maintenance"
 IMAGE="$REPO/tools/mac/dist/package/Accomplice.dmg"
 PORT=43127
 MOUNT=
@@ -98,9 +99,53 @@ wait_dev_ready() {
 copy_folder() {
   rm -rf "$2.partial"
   cp -Rpc "$1" "$2.partial"
+  files sync-tree "$2.partial"
   mv "$2.partial" "$2"
+  files sync "$(dirname "$2")"
 }
 service() { "$MAIN" background-service "$1"; }
+files() { "$NODE" "$REPO/tools/reingestion/release-files.mjs" "$@"; }
+record() {
+  local tmp
+  tmp="$(mktemp "$1.partial.XXXXXX")"
+  printf '%s\n' "$2" >"$tmp"
+  files sync "$tmp"
+  mv -f "$tmp" "$1"
+  files sync "$(dirname "$1")"
+}
+same_volume() {
+  [[ "$(stat -f %d "$1")" == "$(stat -f %d "$2")" ]] ||
+    die "The app and recovery paths are on different volumes. Nothing was moved."
+}
+bundle_version() {
+  setting "$1/Contents/Info.plist" CFBundleShortVersionString
+}
+numbered() { [[ -d "$1" && "$(bundle_version "$1")" != 0.0.0 ]]; }
+verify_bundle() {
+  local actual
+  codesign --verify --deep --strict "$1" &&
+    actual="$(code_hash "$1")" && [[ -n "$actual" && "$actual" == "$2" ]]
+}
+no_numbered_transaction() {
+  [[ ! -e "$MAINTENANCE/pending.json" && ! -L "$MAINTENANCE/pending.json" ]] ||
+    die "A numbered operation is unfinished. Do not start a different operation."
+}
+prove_legacy_stop() {
+  local printed
+  files legacy-hold "$DATA/background-service.json" &&
+    printed="$(launchctl print "$JOB" 2>/dev/null)" &&
+    ! grep -q $'^\tpid = ' <<<"$printed" &&
+    grep -Eq $'^\tstate = (not running|waiting)$' <<<"$printed" &&
+    ! loaded "$DEV" &&
+    files ownership-available "$DATA" ||
+    die "The maintenance hold or a clean stop could not be confirmed. Nothing was replaced."
+}
+resume_legacy_without_update() {
+  if service start-after-replacement && wait_ready && [[ "$(running_node)" == "$NODE" ]]; then
+    die "Accomplice is available again. Turn AI off (or confirm the setting after the failed read), then run '$0 update' again."
+  fi
+  die "The old app and data are unchanged, but the service did not resume. Restart the Mac, then run '$MAIN background-service start-after-replacement' and '$0 check' before retrying."
+}
 # macOS can keep the launch settings of the app that was there before.
 right_settings() {
   local want now
@@ -203,6 +248,18 @@ unpack() {
   unmount
   codesign --verify --deep --strict "$NEW" || die "The new app's signature is not valid."
   [[ -f "$NEW/$HELPER" ]] || die "The new app is too old for these steps."
+  if numbered "$NEW"; then
+    local release plist="$NEW/Contents/Info.plist"
+    release="$(bundle_version "$NEW")"
+    [[ "$(setting "$plist" CFBundleIdentifier)" == com.accomplice.mac &&
+       "$(setting "$plist" CFBundleExecutable)" == accomplice-mac &&
+       "$(setting "$NEW/$JOB_PLIST" Label)" == com.accomplice.service.installed &&
+       "$(setting "$NEW/$JOB_PLIST" BundleProgram)" == Contents/Resources/service/bin/node ]] &&
+      [[ "$("$NEW/Contents/MacOS/accomplice-mac" --release-version)" == "$release" ]] &&
+      "$NEW/Contents/Resources/service/bin/node" "$REPO/tools/reingestion/release-files.mjs" \
+        check-release "$NEW/Contents/Resources/service/app/package.json" "$release" ||
+      die "The signed app and service do not agree on the candidate's identity."
+  fi
 }
 
 install_app() {
@@ -252,6 +309,17 @@ install_app() {
 
 check() {
   need_first
+  no_numbered_transaction
+  if numbered "$APP"; then
+    local kept=
+    if [[ -f "$KEEP/updating" ]]; then
+      kept="$(cat "$KEEP/updating")"
+      [[ ! -e "$kept/data-after-update" ]] || die "An undo is unfinished. Run '$0 undo-update'."
+      check_update_pair "$kept"
+    fi
+    finish_numbered_start "$kept" check
+    return
+  fi
   ! loaded "$DEV" || die "The development service is loaded. Only one can run. Unload it: launchctl bootout $DEV"
   loaded "$JOB" || die "macOS hasn't registered the installed service. Open Accomplice, approve it in Login Items if asked, then run this again."
   right_settings || { refuse_other_copy; die "macOS still has the old app's launch settings. Restart the Mac, then run this again."; }
@@ -284,32 +352,134 @@ start_or_explain() {
   need_own_copy stop
 }
 
+check_update_pair() {
+  local kept="$1"
+  [[ "$kept" == "$KEEP"/update-* && -d "$kept/data" ]] &&
+    verify_bundle "$kept/old-app" "$(cat "$kept/old-hash")" &&
+    verify_bundle "$APP" "$(cat "$kept/target-hash")" ||
+    die "The saved update pair could not be verified. Nothing was changed."
+}
+
+finish_numbered_start() {
+  local kept="$1" action="$2" outcome elapsed started=$SECONDS proved=false
+  outcome="$(service probe-replacement)" || outcome=uncertain
+  if [[ "$action" == update && "$outcome" == stopped && -n "$kept" ]]; then
+    local retained=
+    [[ ! -f "$kept/outcome" ]] || retained="$(cat "$kept/outcome")"
+    case "$retained" in
+      migration_failed | backup_failed | downgrade_blocked | storage_floor_invalid | startup_failed)
+        die "Startup reported $retained. Run '$0 undo-update' instead of starting it again." ;;
+    esac
+    if [[ ! -f "$kept/start-requested" ]]; then
+      app_closed
+      prove_legacy_stop
+      service prepare-browse-routing || die "The data is not eligible. Run '$0 undo-update'."
+      record "$kept/start-requested" "$(bundle_version "$APP")"
+    fi
+    service request-start-after-replacement ||
+      die "The start request could not be confirmed. Run '$0 check'."
+    outcome=uncertain
+  fi
+  while :; do
+    case "$outcome" in
+      ready)
+        if [[ -n "$kept" ]]; then
+          record "$kept/outcome" ready
+          mv -f "$KEEP/updating" "$KEEP/last-update"
+          files sync "$KEEP"
+          echo "PASS: updated. The data and app from before are in $kept"
+        else echo "PASS: the installed service is running and ready."; fi
+        return ;;
+      starting | updating) proved=true ;;
+      wrong_copy)
+        [[ -z "$kept" ]] || record "$kept/outcome" wrong_copy
+        die "An older copy of Accomplice opened. Quit Accomplice, restart your Mac, then open it from Applications. Run '$0 check'." ;;
+      migration_failed | backup_failed | downgrade_blocked | storage_floor_invalid | startup_failed)
+        if [[ -n "$kept" ]]; then
+          record "$kept/outcome" "$outcome"
+          die "Startup reported $outcome. The checked pair is in $kept. Run '$0 undo-update'."
+        fi
+        die "Startup reported $outcome. Review your recovery copy before repeating startup." ;;
+      incompatible) die "The background service did not return compatible health. Run '$0 check'." ;;
+    esac
+    elapsed=$((SECONDS - started))
+    if [[ "$action" == check ]] || (( elapsed >= 120 )) || { ! "$proved" && (( elapsed >= 30 )); }; then
+      [[ -z "$kept" ]] || record "$kept/outcome" startup_attention
+      if "$proved"; then
+        die "Accomplice is still getting your data ready. Run 'tools/reingestion/installed.sh check' to see when it’s ready."
+      fi
+      die "Startup could not be confirmed. Run 'tools/reingestion/installed.sh check' to see when it’s ready."
+    fi
+    sleep 1
+    outcome="$(service probe-replacement)" || outcome=uncertain
+  done
+}
+
 update() {
   need_first
-  local kept
-  app_closed
+  no_numbered_transaction
+  local kept old_hash target_hash answer
   if [[ -f "$KEEP/updating" ]]; then
     kept="$(cat "$KEEP/updating")"
+    [[ ! -e "$kept/data-after-update" ]] || die "An undo is unfinished. Run '$0 undo-update'."
+    if numbered "$APP" && [[ "$(code_hash "$APP")" == "$(cat "$kept/target-hash")" ]]; then
+      check_update_pair "$kept"
+      finish_numbered_start "$kept" update
+      return
+    fi
+    app_closed
     echo "Carrying on with the update that was interrupted."
-    service stop-for-replacement || true
-    wait_stopped "$JOB"
+    [[ -d "$APP" ]] || die "Applications is empty. Verify the saved pair at $kept, restore the signed old app to Applications without opening it, then run '$0 undo-update'."
+    service stop-for-replacement || die "The service could not be stopped. Nothing was replaced."
+    prove_legacy_stop
   else
+    app_closed
+    if numbered "$APP"; then
+      die "This checkout cannot replace a numbered build safely. No app or data was changed."
+    fi
     space 10
     [[ -z "$(pid "$JOB")" ]] || need_own_copy
     unpack "${1:-}"
-    [[ "$(code_hash "$NEW/$HELPER")" == "$(code_hash "$APP/$HELPER")" ]] ||
+    old_hash="$(code_hash "$APP")"
+    target_hash="$(code_hash "$NEW")"
+    verify_bundle "$APP" "$old_hash" || die "The canonical app signature could not be verified."
+    [[ -n "$old_hash" && -n "$target_hash" ]] || die "A bundle identity could not be read."
+    cmp -s "$NEW/$HELPER" "$APP/$HELPER" ||
       die "The new app can't read the passwords the installed one saved. Build it with '$0 build' while the installed app is in place."
-    [[ "$(code_hash "$NEW")" != "$(code_hash "$APP")" ]] || die "That version is already installed. Build a newer one first: $0 build"
+    [[ "$target_hash" != "$old_hash" ]] || die "That version is already installed. Build a newer one first: $0 build"
+    same_volume "$APPS" "$KEEP"
+    if [[ -t 0 ]]; then
+      echo "Finish any active checks, turn AI off and quit Accomplice before continuing."
+      read -rp "Continue with the update? [y/N] " answer
+      [[ "$answer" == y || "$answer" == Y ]] || die "Update cancelled."
+    fi
+    app_closed
     service stop-for-replacement || die "The service could not be stopped. Nothing was replaced. Run this again."
-    wait_stopped "$JOB"
+    prove_legacy_stop
+    files ai-off "$DATA/accomplice.sqlite" || resume_legacy_without_update
     # A name of its own, so no update can ever reuse an earlier one's copy.
     kept="$(mktemp -d "$KEEP/update-$(stamp)-XXXX")"
     echo "Copying all the data."
     copy_folder "$DATA" "$kept/data"
-    printf '%s' "$kept" >"$KEEP/updating"
+    record "$kept/old-hash" "$old_hash"
+    record "$kept/target-hash" "$target_hash"
+    record "$KEEP/updating" "$kept"
+  fi
+  same_volume "$APPS" "$kept"
+  if [[ ! -e "$kept/old-app" ]]; then
+    verify_bundle "$APP" "$(cat "$kept/old-hash")" &&
+      verify_bundle "$NEW" "$(cat "$kept/target-hash")" ||
+      die "The update bundle identities changed. Nothing was moved."
   fi
   if [[ ! -e "$kept/old-app" ]]; then mv "$APP" "$kept/old-app"; fi
   [[ -e "$APP" ]] || mv "$NEW" "$APP"
+  files sync "$APPS"
+  files sync "$kept"
+  if numbered "$APP"; then
+    check_update_pair "$kept"
+    finish_numbered_start "$kept" update
+    return
+  fi
   service prepare-browse-routing || die "The database could not be prepared. Run '$0 undo-update'."
   start_or_explain
   right_settings || echo "Restart the Mac when convenient: this version changed its launch settings."
@@ -319,6 +489,8 @@ update() {
 
 prepare() {
   need_first
+  no_numbered_transaction
+  ! numbered "$APP" || die "For a numbered build, run '$0 check' and follow its recovery instructions."
   app_closed
   [[ "$(next_step)" != u* ]] || die "Run '$0 $(next_step)' instead. It hasn't finished."
   service stop-for-replacement || true
@@ -330,14 +502,34 @@ prepare() {
 
 undo_update() {
   need_first
-  local from="$KEEP/updating" kept earlier
+  no_numbered_transaction
+  local from="$KEEP/updating" kept earlier answer
   [[ -f "$from" ]] || from="$KEEP/last-update"
   [[ -f "$from" ]] || die "There is no update to undo."
   kept="$(cat "$from")"
   [[ -d "$kept/data" ]] || die "The copy in $kept is missing. Nothing was changed."
+  if [[ "$from" == "$KEEP/last-update" && ! -e "$kept/data-after-update" ]]; then
+    [[ "$(code_hash "$APP")" == "$(cat "$kept/target-hash")" ]] ||
+      die "The last update does not match the app in Applications."
+  fi
   app_closed
-  if [[ -e "$APP" ]]; then service stop-for-replacement || true; fi
-  wait_stopped "$JOB"
+  [[ -e "$APP" ]] || die "Verify the saved pair at $kept. Restore the checked old app to Applications without opening it, then run '$0 undo-update'."
+  if [[ -e "$kept/old-app" ]]; then
+    verify_bundle "$kept/old-app" "$(cat "$kept/old-hash")" ||
+      die "The old bundle signature or identity could not be verified."
+  fi
+  verify_bundle "$APP" "$(cat "$kept/target-hash")" ||
+    verify_bundle "$APP" "$(cat "$kept/old-hash")" ||
+    die "The canonical bundle does not belong to this recovery copy."
+  same_volume "$APPS" "$kept"
+  echo "Saved data: $kept/data"
+  echo "Displaced data: $kept/data-after-update"
+  if [[ -t 0 ]]; then
+    read -rp "Put back the saved copy? [y/N] " answer
+    [[ "$answer" == y || "$answer" == Y ]] || die "Recovery cancelled."
+  fi
+  service stop-for-replacement || die "The service could not be stopped. Nothing was restored."
+  prove_legacy_stop
   if [[ -e "$DATA" && ! -e "$kept/data-after-update" ]]; then mv "$DATA" "$kept/data-after-update"; fi
   # Data from an earlier try may have been opened by the newer app since.
   if [[ -e "$DATA" ]]; then
@@ -347,7 +539,10 @@ undo_update() {
   fi
   copy_folder "$kept/data" "$DATA"
   # Without a saved app, the update stopped before it replaced anything.
-  if [[ -e "$kept/old-app" && ! -e "$kept/newer-app" && -e "$APP" ]]; then mv "$APP" "$kept/newer-app"; fi
+  if [[ -e "$kept/old-app" && ! -e "$kept/newer-app" &&
+    "$(code_hash "$APP")" == "$(cat "$kept/target-hash")" ]]; then
+    mv "$APP" "$kept/newer-app"
+  fi
   if [[ ! -e "$APP" ]]; then
     rm -rf "$KEEP/copying-app"
     ditto "$kept/old-app" "$KEEP/copying-app"
@@ -359,12 +554,17 @@ undo_update() {
   need_own_copy stop
   mv "$from" "$kept/undone"
   echo "PASS: back to the version and data from before the update. The newer data is in $kept/data-after-update"
+  echo "Before enabling AI: Some checks may run again, and you may be charged again. Your daily limit still applies."
 }
 
 go_back() {
+  no_numbered_transaction
+  if [[ -f "$KEEP/updating" ]] || [[ "$(next_step)" == undo-update ]]; then
+    die "An update or restore is unfinished. Run '$0 $(next_step)' first."
+  fi
   [[ -d "$FIRST" ]] || die "There is no install to go back from."
   app_closed
-  local original aside tries=0 old
+  local original aside tries=0 old retired
   original="$(cat "$FIRST/original")"
   # Even if it isn't running this second: a service that keeps failing starts again.
   if loaded "$JOB" && [[ -e "$MAIN" ]]; then service stop-for-replacement || true; fi
@@ -395,7 +595,9 @@ go_back() {
     wait_dev_ready "$old/service.log" || die "The development service did not become ready. Look in $old/service.log."
     echo "The development service is running again."
   fi
-  mv "$FIRST" "$KEEP/went-back-$(stamp)"
+  retired="$KEEP/went-back-$(stamp)"
+  mv "$FIRST" "$retired"
+  [[ ! -e "$KEEP/last-update" ]] || mv "$KEEP/last-update" "$retired/last-update"
   echo "PASS: everything is as it was before the install."
 }
 

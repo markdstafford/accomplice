@@ -1,10 +1,12 @@
 mod installed;
 #[cfg(any(feature = "installed", test))]
 mod installed_bearer;
+mod installed_health;
 mod intent;
 mod keychain;
 
 pub use installed::cli as maintenance_cli;
+pub use installed::release_version;
 mod settings;
 mod supervisor;
 
@@ -36,6 +38,8 @@ pub enum NativeError {
     NotInstalled,
     SupervisorUnavailable,
     SupervisorDeadline,
+    WrongCopy,
+    IncompatibleHealth,
     Internal,
 }
 
@@ -78,6 +82,10 @@ impl Connection {
 pub struct ConnectionInfo {
     base_url: String,
     secret: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed_release: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replacement_pending: Option<bool>,
 }
 
 #[tauri::command]
@@ -89,6 +97,7 @@ pub async fn connection_info<R: tauri::Runtime>(
     let base_url = connection.origin()?.to_owned();
     let installed = connection.installed;
     spawn_blocking(move || {
+        let mut replacement_pending = None;
         if installed {
             let account = intent::Account::current()?;
             if account.read()? != intent::Intent::Enabled {
@@ -97,10 +106,15 @@ pub async fn connection_info<R: tauri::Runtime>(
             if account.preparation_required()? {
                 return Err(NativeError::PreparationRequired);
             }
+            if release_version() != "0.0.0" {
+                replacement_pending = Some(account.update_pending()?);
+            }
         }
         Ok(ConnectionInfo {
             base_url,
             secret: keychain::local_access_secret()?,
+            installed_release: replacement_pending.map(|_| release_version()),
+            replacement_pending,
         })
     })
     .await
@@ -124,6 +138,31 @@ pub async fn start_service(connection: State<'_, Connection>) -> Result<(), Nati
     })
     .await
     .map_err(|_| NativeError::Internal)?
+}
+
+#[tauri::command]
+pub async fn installed_health<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    connection: State<'_, Connection>,
+) -> Result<Option<installed_health::VerifiedHealth>, NativeError> {
+    main_window(&window)?;
+    if !connection.installed || release_version() == "0.0.0" {
+        return Ok(None);
+    }
+    let uid = connection.uid;
+    spawn_blocking(move || tauri::async_runtime::block_on(installed_health::probe(uid)).map(Some))
+        .await
+        .map_err(|_| NativeError::Internal)?
+}
+
+#[tauri::command]
+pub async fn show_in_applications<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+) -> Result<(), NativeError> {
+    main_window(&window)?;
+    spawn_blocking(installed_health::show_in_applications)
+        .await
+        .map_err(|_| NativeError::Internal)?
 }
 
 fn main_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), NativeError> {

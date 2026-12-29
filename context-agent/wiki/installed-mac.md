@@ -292,3 +292,19 @@ automation. It sends no prompt and checks the real SDK handshake and current iso
 If sign-in predates the CLI update, it can also check account reuse. It does not prove a live send
 will work or qualify future releases. If it stops, leave AI off and report the stop. Updating
 Accomplice may not help if managed settings deny the check or no compatibility fix exists yet.
+## Numbered release plumbing (#259)
+
+- Packaging accepts `ACCOMPLICE_RELEASE_VERSION` (defaults to `0.0.0`).
+  The service payload cache includes it. The package check compares the
+  native executable, signed Info.plist and bundled service manifest.
+- Numbered startup checks that the Node executable and service entry are
+  canonical before it opens the product database. Native health independently
+  checks the launch job, process start identity, executable mapping and port
+  owner across the authenticated request. A 503 can still prove this is the
+  correct process; only strict versioned 200 health means ready.
+- Numbered control and writer ownership use the private maintenance sibling.
+  The pending marker is a stop sign for GUI starts; the GUI does not perform
+  replay or release a maintenance hold.
+- The numbered filesystem exchange, transaction journal, matched restore and
+  stop receipt protocol are not implemented here. Do not use a numbered build
+  to qualify #259 or start release distribution until those are in place.

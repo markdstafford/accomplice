@@ -18,22 +18,30 @@ function hold(directory: string): Sqlite.Database {
 }
 
 function release(locks: Sqlite.Database[]): void {
-  // Closing rolls back the open transaction and releases the OS lock.
-  try {
-    locks.pop()?.close();
-  } finally {
-    locks.pop()?.close();
+  let failure: unknown;
+  for (let lock; (lock = locks.pop()); ) {
+    try {
+      lock.close();
+    } catch (error) {
+      failure ??= error;
+    }
   }
+  if (failure) throw failure;
 }
 
 export function acquireLocks(
   accountDirectory: string,
   dataDirectory: string,
+  maintenanceDirectory?: string,
 ): () => void {
   const locks: Sqlite.Database[] = [];
   try {
-    locks.push(hold(accountDirectory));
-    if (accountDirectory !== dataDirectory) locks.push(hold(dataDirectory));
+    for (const directory of new Set([
+      ...(maintenanceDirectory ? [maintenanceDirectory] : []),
+      accountDirectory,
+      dataDirectory,
+    ]))
+      locks.push(hold(directory));
   } catch (error) {
     release(locks);
     if (error instanceof Sqlite.SqliteError && error.code === 'SQLITE_BUSY')

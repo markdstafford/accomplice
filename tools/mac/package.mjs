@@ -2,6 +2,7 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -18,6 +19,7 @@ import {
   run,
 } from './native-payload.mjs';
 import { installedPlist, nodeInApp } from './installed-launch.mjs';
+import { releaseVersion } from './release-version.mjs';
 import {
   helperGeneration,
   helperIdentifier,
@@ -107,6 +109,22 @@ export function verifyApp(app) {
     code,
   );
   verifySignatures(app, code);
+  const version = releaseVersion();
+  const metadata = capture('/usr/bin/plutil', [
+    '-extract',
+    'CFBundleShortVersionString',
+    'raw',
+    join(app, 'Contents/Info.plist'),
+  ]).trim();
+  const service = JSON.parse(
+    readFileSync(
+      join(app, 'Contents/Resources/service/app/package.json'),
+      'utf8',
+    ),
+  ).version;
+  const native = capture(main, ['--release-version']).trim();
+  if (metadata !== version || service !== version || native !== version)
+    throw new Error('Packaged app and service releases disagree');
   console.log(
     'Verified image app and ' + code.length + ' individual Mach-O files.',
   );
@@ -160,6 +178,7 @@ export function signCode(signing, file, id, entitlements) {
 }
 
 function packageMac() {
+  const version = releaseVersion();
   const signing = signingIdentity();
   const options = packagingOptions(process.argv.slice(2), signing.name !== '-');
   const generation = helperGeneration();
@@ -183,6 +202,7 @@ function packageMac() {
       // The helper must use this build's known staging path.
       env: {
         ...process.env,
+        ACCOMPLICE_RELEASE_VERSION: version,
         CARGO_TARGET_DIR: join(mac, 'src-tauri/target'),
         MACOSX_DEPLOYMENT_TARGET: minimumMacOS,
       },
@@ -196,6 +216,13 @@ function packageMac() {
       app,
       { recursive: true },
     );
+    run('/usr/bin/plutil', [
+      '-replace',
+      'CFBundleShortVersionString',
+      '-string',
+      version,
+      join(app, 'Contents/Info.plist'),
+    ]);
     const agents = join(app, 'Contents/Library/LaunchAgents');
     mkdirSync(agents, { recursive: true });
     cpSync(

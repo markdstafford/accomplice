@@ -297,6 +297,12 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `apps/service/src/background-intent.ts` checks the same record at installed boot only;
   development ignores the intent but shares the account lock. `apps/mac/src/connection/controller.ts` handles the native lifecycle
   before HTTP, and `settings/background-service.tsx` provides the offline controls.
+- `connection/installed_health.rs` qualifies numbered health against the registered
+  process birth time, executable mapping and loopback listener before and after the
+  authenticated request. The WebView uses this probe, not fallback SDK health, when
+  `connection_info` identifies a numbered release.
+- `tools/mac/release-version.mjs` validates the release build input. Bundle metadata,
+  the native `--release-version` command and the staged service manifest must agree.
 - `apps/service/src/launch-agent/` renders and registers the development job. The separate GUI
   test runs only when enabled in a disposable login account.
 - `tools/local-service-settings.json` is the source for the generated TypeScript and Rust
@@ -1530,7 +1536,7 @@ job and foreground replay reconcile generated work from that suffix. The separat
   resumable offline batches, finished-marker and whole-directory backup rotation,
   certification and guarded restore from the current pair only. Preparation
   and restore accept explicit prior migrations (`priorBrowseSchemas`); installed
-  boot still requires the current migration and its certificate. Restore
+  boot requires the expected migration and its certificate. Restore
   compares a verified scratch copy at the live migration index so newly recorded
   lifecycle gates and Team evidence cannot be lost. The bundled `prepare-browse-routing.ts` entry point is
   separate from service startup.
@@ -1538,6 +1544,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `connection/intent.rs` reads the private status record without taking that
   control lock. The existing offline Background Service surface gives
   ordered commands. See [current verification limits](browse-routing.md).
+- `packages/store/src/storage-release.ts` owns the narrow installed writer transaction
+  for migration 0053 and later floor raises. `prepareNumberedStorage` reuses the
+  Browse restore check for a startup snapshot before authorizing the floor.
 - `apps/service/src/sources/browse-scale-{seed,process,probe}.test-support.mjs`
   builds offline templates and separate full replay oracles, then launches
   fresh authenticated HTTP probes. The two integration files keep the cold

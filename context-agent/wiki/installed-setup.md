@@ -340,3 +340,20 @@ connection, current grant, and occurrence proof. Rollback does not restore a tok
 Slack invalidated. Reuse both saved Slack tokens when possible; see the same-identity
 **Replace credentials** or **Disconnect → Reconnect** instructions in
 [Slack setup](slack-setup.md#optional-custom-emoji-pictures-216).
+## First update to a numbered build
+
+Finish active checks, turn off AI and quit the app before confirming in Terminal.
+The script verifies the saved AI setting after the old service stops. If it
+cannot verify that AI is off, it does not make an update copy or move the app;
+it tries to resume the unchanged app and tells you what to do if that fails.
+
+The first update still has a gap between the two app moves. If Applications
+is empty after an interruption, leave Accomplice closed. Verify the saved app
+and data at the directory recorded in `updating`. Copy the saved old app to
+a private temporary directory on the Applications volume, verify that copy,
+and rename it to the canonical path only if the path remains empty. Do not
+open it. Run `undo-update` instead; it will put back the matching saved data.
+If verification fails, stop without overwriting anything.
+
+During first startup, use `check` to distinguish slow preparation from a
+reported failure. Do not assume a timeout means migration failed.

@@ -44,7 +44,18 @@ export const json = (body: unknown, status = 200) =>
 export const failure = (status: number, code: string) =>
   json({ error: { code, message: 'Synthetic error' } }, status);
 export const health = (status = 'ready', database = 'ok') =>
-  json({ status, database, version: 'test' });
+  json(
+    status === 'ready' && database === 'unavailable'
+      ? {
+          status: 'error',
+          database,
+          reason: 'startup_failed',
+          version: '0.0.0',
+          contractVersion: 1,
+        }
+      : { status, database, version: '0.0.0', contractVersion: 1 },
+    status === 'ready' && database === 'ok' ? 200 : 503,
+  );
 
 export const motionValue = (
   style: MotionStyle,
@@ -78,10 +89,12 @@ export class Fixture {
     send(...events: StreamEvent[]): void;
     end(): void;
   }[] = [];
-  info = vi.fn(async (): ReturnType<NativeClient['connectionInfo']> => ({
-    baseUrl: origin,
-    secret,
-  }));
+  info = vi.fn(
+    async (): ReturnType<NativeClient['connectionInfo']> => ({
+      baseUrl: origin,
+      secret,
+    }),
+  );
   start = vi.fn(async () => {});
   unlisten = vi.fn();
   openSlack = vi.fn(async () => {});

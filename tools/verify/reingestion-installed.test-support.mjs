@@ -14,6 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +26,61 @@ const jobPlist =
 
 const plist = (body) => `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>${body}</dict></plist>`;
+
+// CI gives its checks a made-up HOME, which homedir() would return.
+export const realHome = userInfo().homedir;
+// Everything the scripts may start besides the stand-ins. A command that isn't here
+// fails, so a new one can't reach the real Mac because it has no stand-in yet.
+// This list alone keeps launch jobs safe: the sandbox's other rules don't stop a
+// program from talking to launchd. Never add one that can.
+const programs = [
+  ...['bash', 'sh', 'cat', 'chmod', 'cp', 'date', 'echo', 'ln', 'ls', 'mkdir'],
+  ...['mv', 'ps', 'rm', 'rmdir', 'sleep'],
+].map((name) => '/bin/' + name);
+for (const name of [
+  ...['awk', 'basename', 'bsdtar', 'cmp', 'cut', 'dirname', 'ditto', 'env'],
+  ...['find', 'grep', 'head', 'id', 'mktemp', 'sed', 'seq', 'sort', 'sqlite3'],
+  ...[
+    'stat',
+    'sw_vers',
+    'tail',
+    'tar',
+    'tee',
+    'touch',
+    'tr',
+    'true',
+    'wc',
+    'xargs',
+  ],
+])
+  programs.push('/usr/bin/' + name);
+programs.push('/usr/libexec/PlistBuddy');
+
+/**
+ * Runs a command that can only change files in this folder and start the programs
+ * above. macOS refuses it the network, signals to other processes, system services such
+ * as the Keychain's, and the contents of the real home and Applications folders.
+ * CI runs these tests on the Mac that has the real app.
+ */
+export function confined(root, file, args) {
+  const paths = (kind, names) =>
+    names.map((name) => `(${kind} ${JSON.stringify(name)})`).join(' ');
+  const inside = paths('subpath', [realpathSync(root)]);
+  const profile = `(version 1)
+(allow default)
+(deny network*)
+(deny mach-lookup)
+(deny mach-register)
+(deny signal)
+(allow signal (target same-sandbox))
+(deny file-write*)
+(allow file-write* ${inside} (literal "/dev/null") (subpath "/dev/fd"))
+(deny file-read-data ${paths('subpath', [realpathSync(realHome), '/Applications'])})
+(allow file-read-data ${inside})
+(deny process-exec*)
+(allow process-exec* ${inside} ${paths('literal', programs)})`;
+  return ['/usr/bin/sandbox-exec', ['-p', profile, file, ...args]];
+}
 
 export function database(folder, note) {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -62,19 +118,21 @@ export function practice(folder) {
   const data = join(profiles, 'Accomplice');
   const devData = join(profiles, 'Accomplice-dev one');
   const app = join(root, 'Applications/Accomplice.app');
-  const copy = (name) =>
-    put(
-      'checkout/tools/reingestion/' + name,
-      readFileSync(join(repo, 'tools/reingestion', name), 'utf8')
-        .replace('\nAPPS=/Applications\n', `\nAPPS='${root}/Applications'\n`)
-        .replace(
-          '\nSHARED=/Users/Shared\n',
-          `\nSHARED='${root}/Users/Shared'\n`,
-        ),
-      0o700,
-    );
-  const script = copy('installed.sh');
-  const spare = copy('spare-account.sh');
+  // Each script names a real folder once. Without that line the copy would use the real one.
+  const copy = (name, folders) => {
+    let text = readFileSync(join(repo, 'tools/reingestion', name), 'utf8');
+    for (const [variable, real] of folders) {
+      const line = `\n${variable}=${real}\n`;
+      if (!text.includes(line)) throw new Error(`${name} has no ${variable}`);
+      text = text.replace(line, `\n${variable}='${root}${real}'\n`);
+    }
+    return put('checkout/tools/reingestion/' + name, text, 0o700);
+  };
+  const script = copy('installed.sh', [['APPS', '/Applications']]);
+  const spare = copy('spare-account.sh', [
+    ['APPS', '/Applications'],
+    ['SHARED', '/Users/Shared'],
+  ]);
   mkdirSync(join(root, 'Users/Shared'), { recursive: true });
   put('checkout/.node-version', process.versions.node);
   database(data, 'original');
@@ -258,7 +316,12 @@ esac`),
     return file;
   }
   cpSync(image('first'), join(root, 'state/next.dmg'));
-  const env = { HOME: home, PATH: join(root, 'bin') + ':/usr/bin:/bin' };
+  mkdirSync(join(root, 'tmp'));
+  const env = {
+    HOME: home,
+    PATH: join(root, 'bin') + ':/usr/bin:/bin',
+    TMPDIR: join(root, 'tmp'),
+  };
   // The spare account starts with nothing, and can't see this one's jobs.
   function spareAccount() {
     renameSync(home, join(root, 'home-of-owner'));

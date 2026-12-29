@@ -298,6 +298,11 @@ The installed app's data is kept in `Accomplice-installed-…`. Installing again
 ## For agents
 
 - `tools/verify/reingestion-installed.test.mjs` runs both scripts on a made-up Mac, on macOS only.
+  CI runs it in the Mac job (`native-mac`) when `tools/reingestion/` or the test changes, and in every
+  full run. That job can be on the Mac with the real app, so `confined` in the test support runs every
+  command in a macOS sandbox: only the made-up folder can change, only listed programs start, and there
+  is no network or Keychain. Only the program list protects launch jobs. If a script needs a new command,
+  add a stand-in for it. Add it to `programs` only if it can't reach launchd or the real app.
   Its stand-ins cover `launchctl`, `codesign`, `hdiutil`, `security`, the app and its Node. No agent
   runs the real thing.
 - To practice the steps without a real Mac's Accomplice, run

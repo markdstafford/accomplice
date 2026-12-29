@@ -1562,7 +1562,7 @@ job and foreground replay reconcile generated work from that suffix. The separat
   CLI account, exact model selection, options and terminal result. `claude-installation.ts`
   resolves the ordered installed launchers, retries one absence gap, and binds each operation
   to the same real executable and identity. The worker compares init's version to its own probe.
-  It checks the
+  It turns off extra built-in plugins, in one new session if their names are new, and checks the
   built-in Team guard and empty skill list before prompt handoff and again on init. Preflight shares one isolated
   launch descriptor with OS-derived `USER` across both installed child-launch methods
   (`execFile` and the SDK spawn callback). `claude-runtime.ts` forks and

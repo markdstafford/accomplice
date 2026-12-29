@@ -137,6 +137,24 @@ describe('what a stopped provider says', () => {
     );
   });
 
+  test('a sign-in that found Claude Code unsafe says what can help', () => {
+    expect(
+      signInResult(
+        connection({
+          signIn: {
+            attempt: 'one',
+            state: 'failed',
+            expiresAtMs: null,
+            account: null,
+            reason: 'isolation-unverified',
+          },
+        }),
+      ),
+    ).toBe(
+      "Accomplice can't confirm that Claude Code is safe to use. This can happen after Claude Code updates. Update Accomplice, then try signing in again.",
+    );
+  });
+
   test('only a Claude account names Claude Code', () => {
     const stopped = api({ reason: 'version-unsupported' });
     expect(providerStop(stopped, providerNames([stopped]), now)!.text).toBe(

@@ -81,6 +81,35 @@ const guard = z.strictObject({
   path: z.literal('builtin'),
   source: guardSource.optional(),
 });
+/** Built-ins of known versions. Later ones are found by `extraBuiltIns`. */
+const knownExtras = [
+  'cc-plugin-agents-md@builtin',
+  'cc-plugin-privacy@builtin',
+  'cc-plugin-plugin-authoring@builtin',
+  'cc-plugin-flag-gate@builtin',
+  'cc-plugin-flag@builtin',
+  'cc-plugin-verbs@builtin',
+];
+const builtIn = z
+  .strictObject({
+    name: z.string().regex(/^[\w-]+$/),
+    path: z.literal('builtin'),
+    source: z.string(),
+    version: z.string().optional(),
+  })
+  .refine(({ name, source }) => source === name + '@builtin');
+/**
+ * What to turn off in a new session, when every plugin that this one reports
+ * is a built-in and some are not the guard. This never accepts a session.
+ */
+function extraBuiltIns(status: unknown): string[] {
+  const listed = z
+    .object({ plugins: z.array(builtIn).max(64) })
+    .safeParse(status);
+  return (listed.data?.plugins ?? [])
+    .map(({ source }) => source)
+    .filter((source) => source !== guardSource.value);
+}
 const emptyList = z.array(z.unknown()).max(0);
 const pluginStatus = z.object({
   held: z.literal(false).optional(),
@@ -656,6 +685,11 @@ async function terminal(
   return ambiguous();
 }
 
+/**
+ * Claude Code updates itself, and a new version may add built-in plugins. When
+ * they are all that is extra, open one new session with them turned off. That
+ * session has to pass every check itself.
+ */
 export async function checkedClaudeSession(
   home: string,
   config: string,
@@ -665,12 +699,47 @@ export async function checkedClaudeSession(
   boundary: ClaudeBoundary = installedBoundary,
   homebrew?: string | null,
 ): Promise<ClaudeSession> {
+  const prepareBy = Date.now() + 10_000; // For both sessions together.
+  const open = (turnedOff: readonly string[]) =>
+    openSession(
+      home,
+      config,
+      tempParent,
+      signal,
+      expected,
+      boundary,
+      homebrew,
+      turnedOff,
+      prepareBy,
+    );
+  const first = await open(knownExtras);
+  if (first.kind !== 'extra-built-ins') return first;
+  const second = await open([...knownExtras, ...first.extras]);
+  return second.kind === 'extra-built-ins'
+    ? { kind: 'incompatible', reason: 'isolation-unverified' }
+    : second;
+}
+
+async function openSession(
+  home: string,
+  config: string,
+  tempParent: string,
+  signal: AbortSignal,
+  expected: ExpectedSession | undefined,
+  boundary: ClaudeBoundary,
+  homebrew: string | null | undefined,
+  turnedOff: readonly string[],
+  prepareBy: number,
+): Promise<ClaudeSession | { kind: 'extra-built-ins'; extras: string[] }> {
   const incompatible = (reason: PauseReason) =>
     ({ kind: 'incompatible', reason }) as const;
   const cwd = await mkdtemp(join(tempParent, 'accomplice-claude-'));
   const abort = new AbortController();
   const stop = AbortSignal.any([signal, abort.signal]);
-  const prepareTimeout = setTimeout(() => abort.abort(), 10_000);
+  const prepareTimeout = setTimeout(
+    () => abort.abort(),
+    Math.max(0, prepareBy - Date.now()),
+  );
   let session: Session | undefined;
   let accepted = false;
   const prompt = Promise.withResolvers<{
@@ -782,11 +851,9 @@ export async function checkedClaudeSession(
           syncClaudeAiPlugins: false,
           syncClaudeAiSkills: false,
           disableBundledSkills: true,
-          enabledPlugins: {
-            'cc-plugin-agents-md@builtin': false,
-            'cc-plugin-privacy@builtin': false,
-            'cc-plugin-plugin-authoring@builtin': false,
-          },
+          enabledPlugins: Object.fromEntries(
+            turnedOff.map((source) => [source, false]),
+          ),
           disableClaudeAiConnectors: true,
           disableAutoMode: 'disable',
           disableAllHooks: true,
@@ -833,6 +900,8 @@ export async function checkedClaudeSession(
     );
     if (z.object({ held: z.literal(true) }).safeParse(plugins).success)
       return unavailable;
+    const extras = extraBuiltIns(plugins);
+    if (extras.length) return { kind: 'extra-built-ins', extras };
     const listed = pluginStatus.safeParse(plugins);
     const guards = listed.data?.plugins.length ?? 0;
     if (

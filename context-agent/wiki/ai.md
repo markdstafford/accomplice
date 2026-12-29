@@ -277,8 +277,13 @@ One number for all connections, `daily_check_limit` on `ai_language_settings`. S
   `cc-plugin-sec-default@builtin` source, no other plugins, no reload errors or held
   result, and empty commands, skills and MCP lists before handing off. Other plans may
   show that guard or an empty list. Init repeats the name/path check, needs the same number
-  of plugins, and rejects a conflicting source. Keep options invocation-local. New built-ins
-  block, never extend the allowlist.
+  of plugins, and rejects a conflicting source. Keep options invocation-local. Built-ins
+  that known versions add are turned off by name in `knownExtras`. Others get one new session with
+  the reported names turned off, within the same 10 seconds, and it has to pass every check. Never
+  extend the allowlist. A built-in that can't be turned off blocks with `isolation-unverified`.
+  Each session that meets an unknown built-in costs one more start (about half a second), so add
+  new names to `knownExtras`. Checked with the real 2.1.328 and 2.1.358 without a prompt.
+- A failed sign-in logs `claude_sign_in_failed` with the attempt and a fixed reason code.
 - Sign-in detection (#122) adds only OS-derived `USER` to the shared allowlisted
   environment for every Claude command and the SDK-spawned process (`claudeLaunch`).
   Neither updater flag is passed. Checked version, auth status and SDK launches set

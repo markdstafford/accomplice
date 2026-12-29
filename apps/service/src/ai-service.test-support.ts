@@ -22,6 +22,7 @@ import { apiAdapter, claudeAdapter, type Adapters } from './ai-adapters.js';
 import type { ContractReply } from '@accomplice/contract';
 import type { ActionIdentity } from '@accomplice/store';
 import { AiHttp } from './ai-http.js';
+import type { ReportSignIn } from './ai-sign-ins.js';
 import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
 import { SendPermits } from './ai-send-permits.js';
 import { address, localSender } from './ai-setup.test-support.js';
@@ -243,7 +244,7 @@ export function aiService({
     (tx) => db.afterCommit(tx, () => http.scheduleChecks()),
   );
   const logged: JobEvent[] = [];
-  const reports: [string, string | undefined][] = [];
+  const reports: Parameters<ReportSignIn>[] = [];
   const writer = new AiWriter(
     db,
     secrets,
@@ -292,7 +293,7 @@ export function aiService({
       permits,
       fetch,
       undefined,
-      (code, login) => reports.push([code, login]),
+      (...report) => reports.push(report),
     );
   let http = openHttp();
   const ai = new AiJobs(

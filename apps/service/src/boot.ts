@@ -458,10 +458,14 @@ export async function boot(
                 permits,
                 injected.aiFetch,
                 permit,
-                (code, login) =>
+                (code, login, reason) =>
                   app?.log.warn(
-                    { code, ...(login && { login }) },
-                    'Claude sign-in cleanup',
+                    {
+                      code,
+                      ...(login && { login }),
+                      ...(reason && { reason }),
+                    },
+                    'Claude sign-in',
                   ),
               ));
           worker.attachBroker(broker(worker, adapters, permits), () =>

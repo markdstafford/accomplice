@@ -13,6 +13,10 @@ superseded_by: null
 - A content-free withdrawal ledger survives cache replacement; reconnect checks off-view refs before restoring progress or enabling actions.
 - The queue keeps its last known authorized titles for tooltips. Committed projection and preview
   reads refresh titles; a filter exit leaves them alone, and withdrawal removes them with their refs.
+- One dwell open per visit, as in the list. A visit starts when a different item becomes current; a new
+  stream generation doesn't start one. Keying the open on the generation looped: the open's own update
+  could force a resnapshot, which recorded another open. An open refused with `attention_scope_changed`
+  wasn't recorded, so triage tries it again.
 
 **Constraints:** Only confirmed unavailability removes a ref. No queue, title, or outcome persists. The preview and attention endpoints keep their permission and scope fences.
 

@@ -3983,6 +3983,67 @@ test('Catch up triage ignores quick passes and keeps a post-dwell row reachable'
   expect(options()[0]?.textContent).toContain('Read rollout digest');
 });
 
+test('triage records one open per visit, however many reloads happen', async () => {
+  const { native, fetch, viewFixture } = createSettingsFixture();
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  const toggle = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="Triage"]',
+  )!;
+  const triage = () =>
+    host.querySelector('section[aria-label="Triage item"]')?.textContent;
+  const reload = async () => {
+    await act(async () => viewFixture.holdView('todo'));
+    expect(triage()).toBeUndefined();
+    await act(async () => viewFixture.releaseAll());
+    await tick(100);
+    expect(triage()).toContain('1 of 3');
+    expect(triage()).toContain('Approve launch checklist');
+  };
+  await act(async () => toggle.click());
+  // A reload before the dwell ends doesn't use up the visit's open.
+  await reload();
+  expect(viewFixture.opens(0)).toBe(0);
+  await tick(1500);
+  expect(viewFixture.opens(0)).toBe(1);
+  for (let i = 0; i < 2; i++) {
+    await reload();
+    await tick(3000);
+    expect(viewFixture.opens(0)).toBe(1);
+  }
+  await press('j', toggle);
+  await tick(1500);
+  expect(viewFixture.opens(1)).toBe(1);
+  await press('k', toggle);
+  await tick(1500);
+  expect(viewFixture.opens(0)).toBe(2);
+  await reload();
+  await tick(3000);
+  expect(viewFixture.opens(0)).toBe(2);
+  expect(viewFixture.opens(1)).toBe(1);
+});
+
+test('triage tries again when the service refuses an open because the item changed', async () => {
+  const { native, fetch, viewFixture } = createSettingsFixture();
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('button[aria-label="Triage"]')!
+      .click(),
+  );
+  await tick(1000);
+  viewFixture.changeScope(0);
+  await tick(500);
+  expect(viewFixture.opens(0)).toBe(0);
+  await tick(1500);
+  expect(viewFixture.opens(0)).toBe(1);
+  await tick(3000);
+  expect(viewFixture.opens(0)).toBe(1);
+});
+
 test('pinning a view updates the sidebar without removing collection chips', async () => {
   const { native, fetch } = createSettingsFixture();
   root = createRoot(host);

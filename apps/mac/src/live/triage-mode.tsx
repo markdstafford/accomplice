@@ -101,6 +101,10 @@ export function TriageMode({
   const queue = withdrawFromQueue(stored, withdrawn);
   const ref = currentItem(queue);
   const key = ref && itemKey(ref);
+  // A visit lasts while the same item stays current. A reload doesn't end it, so the
+  // dwell records one open however often the view reloads.
+  const [visit, setVisit] = useState({ key, number: 0 });
+  if (visit.key !== key) setVisit({ key, number: visit.number + 1 });
   const interaction = useRef(0);
   const [verified, setVerified] = useState(entry.generation);
   const [failure, setFailure] = useState(false);
@@ -200,6 +204,8 @@ export function TriageMode({
     },
     interaction,
     selectionRevision: interaction,
+    dwellIntent: visit.number,
+    requireDwellIntent: true,
     previousOrder: { current: [] },
     visibleSlots: empty,
     onResult: ({ result, navigate }) => {

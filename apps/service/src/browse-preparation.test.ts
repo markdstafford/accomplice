@@ -12,8 +12,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import Sqlite from 'better-sqlite3';
 import { sql } from 'drizzle-orm';
 import { afterEach, expect, test } from 'vitest';
 import {
@@ -33,8 +34,10 @@ import {
   prepareBrowseRouting,
   prepareNumberedStorage,
   restoreBrowseRoutingBackup,
+  saveNumberedRecovery,
 } from './browse-preparation.js';
 import { acquireLocks } from './lock.js';
+import { runNumberedOffline } from './prepare-numbered-offline.js';
 import { canonicalDirectory, privateMaintenanceDirectory } from './settings.js';
 import { boot } from './boot.js';
 
@@ -727,7 +730,7 @@ test('a damaged current pair does not prune the aside or mutate the database', a
 });
 
 function numberedStorageFixture() {
-  const { home, account, path } = legacyStore(52, false);
+  const { home, account, path, hold } = legacyStore(52, false);
   const database = new ApplicationDatabase(path);
   try {
     database.transaction(certifyBrowseRouting);
@@ -745,7 +748,13 @@ function numberedStorageFixture() {
       check,
       beforeWrite,
     );
-  return { account, path, maintenance, run };
+  const id = 'abcdef01-1234-1234-1234-123456789abc';
+  const tx = join(maintenance, 'transactions', id);
+  const backup = join(tx, 'data/accomplice.sqlite');
+  mkdirSync(dirname(backup), { recursive: true, mode: 0o700 });
+  const offline = (args: Parameters<typeof runNumberedOffline>[1]) =>
+    runNumberedOffline(home, args, new AbortController().signal);
+  return { account, path, maintenance, run, id, tx, backup, hold, offline };
 }
 
 test('numbered startup retains the legacy floor when the checked snapshot fails', async () => {
@@ -763,6 +772,12 @@ test('numbered startup archives only a plain stale legacy refusal after successf
   persistPreparationBlocker(account);
   await run('1.0.0');
   expect(inspectInstalledRelease(path, '1.0.0').minimum).toBe('1.0.0');
+  const enrolled = new ApplicationDatabase(path, Date.now, { readonly: true });
+  try {
+    expect(enrolled.readCommitted(browseRoutingCertified)).toBe(true);
+  } finally {
+    enrolled.close();
+  }
   expect(existsSync(join(account, 'browse-preparation.json'))).toBe(false);
   expect(
     readdirSync(maintenance).some((entry) =>
@@ -783,4 +798,185 @@ test('numbered startup does not clear a refusal on interrupted enrollment', asyn
   expect(existsSync(join(account, 'browse-preparation.json'))).toBe(true);
   mkdirSync(join(account, 'browse-routing-preparation.partial'));
   await expect(run('1.0.0')).rejects.toThrow('migration_failed');
+});
+
+test.each([false, true])(
+  'offline numbered backup includes committed WAL and startup checks whether it can reuse it (source changed: %s)',
+  async (changed) => {
+    const f = numberedStorageFixture();
+    await f.run('1.0.0');
+    f.hold();
+    const startupCopies = () =>
+      readdirSync(f.maintenance).filter((name) =>
+        name.startsWith('startup-backup-'),
+      );
+    const before = startupCopies();
+    const fixtureRows = (path: string) => {
+      const store = new Sqlite(path, { readonly: true, fileMustExist: true });
+      try {
+        return store
+          .prepare('SELECT note FROM wal_fixture ORDER BY rowid')
+          .pluck()
+          .all();
+      } finally {
+        store.close();
+      }
+    };
+    // Keep an idle handle open after commit to prevent a last-close checkpoint.
+    const wal = new Sqlite(f.path, { fileMustExist: true });
+    try {
+      wal.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA wal_autocheckpoint = 0;
+        CREATE TABLE wal_fixture (note TEXT);
+        PRAGMA wal_checkpoint(TRUNCATE);
+        INSERT INTO wal_fixture VALUES ('committed in WAL');
+      `);
+      expect(statSync(f.path + '-wal').size).toBeGreaterThan(0);
+      await f.offline(['numbered-backup', f.backup, '2.0.0']);
+      expect(existsSync(f.backup + '-wal')).toBe(false);
+      expect(existsSync(f.backup + '-shm')).toBe(false);
+      expect(fixtureRows(f.backup)).toEqual(['committed in WAL']);
+      expect(inspectInstalledRelease(f.backup, '1.0.0').minimum).toBe('1.0.0');
+      writeFileSync(join(f.tx, 'verified.json'), '{}', { mode: 0o600 });
+      writeFileSync(
+        join(f.maintenance, 'pending.json'),
+        JSON.stringify({
+          command: 'update',
+          phase: 'start',
+          version: '2.0.0',
+          id: f.id,
+        }),
+        { mode: 0o600 },
+      );
+      if (changed)
+        wal.exec("INSERT INTO wal_fixture VALUES ('committed later')");
+      await f.run('2.0.0');
+      expect(inspectInstalledRelease(f.path, '2.0.0').minimum).toBe('2.0.0');
+      const added = startupCopies().filter((entry) => !before.includes(entry));
+      if (changed) {
+        expect(added).toHaveLength(1);
+        expect(
+          fixtureRows(join(f.maintenance, added[0]!, 'backup.sqlite')),
+        ).toEqual(['committed in WAL', 'committed later']);
+      } else expect(added).toEqual([]);
+      expect(fixtureRows(f.backup)).toEqual(['committed in WAL']);
+    } finally {
+      wal.close();
+    }
+  },
+);
+
+test('a failed numbered backup cannot publish startup evidence or change the floor', async () => {
+  const f = numberedStorageFixture();
+  await f.run('1.0.0');
+  f.hold();
+  const unlock = acquireLocks(f.account, f.account, f.maintenance);
+  try {
+    await expect(
+      saveNumberedRecovery(f.path, f.backup, '2.0.0', () => {
+        throw new Error('injected backup interruption');
+      }),
+    ).rejects.toThrow('injected backup interruption');
+  } finally {
+    unlock();
+  }
+  expect(existsSync(join(f.tx, 'startup-copy.json'))).toBe(false);
+  expect(inspectInstalledRelease(f.path, '1.0.0').minimum).toBe('1.0.0');
+});
+
+test('offline floor check and AI-off require a hold and a compatible enrolled pair', async () => {
+  const f = numberedStorageFixture();
+  await expect(f.offline(['numbered-floor', '2.0.0'])).rejects.toThrow(
+    'maintenance_hold_required',
+  );
+  f.hold();
+  await expect(f.offline(['numbered-floor', '2.0.0'])).rejects.toThrow(
+    'invalid_backup',
+  );
+  await f.run('1.0.0');
+  const live = new ApplicationDatabase(f.path);
+  try {
+    chooseModel(live);
+  } finally {
+    live.close();
+  }
+  await expect(f.offline(['numbered-floor', '2.0.0'])).resolves.toBeUndefined();
+  await expect(f.offline(['numbered-floor', '0.9.0'])).rejects.toThrow(
+    'downgrade_blocked',
+  );
+  await f.offline(['numbered-backup', f.backup, '2.0.0']);
+  const staged = join(
+    dirname(f.account),
+    'Accomplice-displaced-' + f.id,
+    'accomplice.sqlite',
+  );
+  mkdirSync(dirname(staged), { mode: 0o700 });
+  cpSync(f.backup, staged);
+  const aiEnabled = (path: string) => {
+    const db = new Sqlite(path, { readonly: true, fileMustExist: true });
+    try {
+      return db
+        .prepare('SELECT enabled FROM ai_language_settings WHERE id = 1')
+        .pluck()
+        .get();
+    } finally {
+      db.close();
+    }
+  };
+  await expect(f.offline(['numbered-ai-off', f.path, '2.0.0'])).rejects.toThrow(
+    'invalid_backup',
+  );
+  await expect(f.offline(['numbered-ai-off', staged, '0.9.0'])).rejects.toThrow(
+    'downgrade_blocked',
+  );
+  unlinkSync(join(f.account, 'background-service.json'));
+  await expect(f.offline(['numbered-ai-off', staged, '2.0.0'])).rejects.toThrow(
+    'maintenance_hold_required',
+  );
+  expect(aiEnabled(staged)).toBe(1);
+  f.hold();
+  await f.offline(['numbered-ai-off', staged, '2.0.0']);
+  expect(existsSync(staged + '-wal')).toBe(false);
+  expect(existsSync(staged + '-shm')).toBe(false);
+  expect(aiEnabled(staged)).toBe(0);
+  expect(inspectInstalledRelease(staged, '1.0.0').minimum).toBe('1.0.0');
+  expect(aiEnabled(f.backup)).toBe(1);
+  expect(aiEnabled(f.path)).toBe(1);
+  expect(inspectInstalledRelease(f.path, '1.0.0').minimum).toBe('1.0.0');
+});
+
+test('a failed floor commit leaves the previous floor and checked copy intact', async () => {
+  const f = numberedStorageFixture();
+  await f.run('1.0.0');
+  const live = new Sqlite(f.path);
+  try {
+    live.exec(`
+      CREATE TABLE floor_parent (id INTEGER PRIMARY KEY);
+      CREATE TABLE floor_child (
+        parent INTEGER REFERENCES floor_parent(id) DEFERRABLE INITIALLY DEFERRED
+      );
+      CREATE TRIGGER interrupt_floor AFTER UPDATE ON storage_release
+      BEGIN INSERT INTO floor_child VALUES (1); END
+    `);
+    // The update succeeds, but the deferred constraint fails at COMMIT.
+    await expect(f.run('2.0.0')).rejects.toThrow(
+      'FOREIGN KEY constraint failed',
+    );
+    expect(live.prepare('SELECT * FROM floor_child').all()).toEqual([]);
+    expect(inspectInstalledRelease(f.path, '1.0.0').minimum).toBe('1.0.0');
+    const checked = readdirSync(f.maintenance).flatMap((entry) => {
+      const path = join(f.maintenance, entry);
+      return entry.startsWith('startup-backup-') &&
+        existsSync(join(path, 'verified.json'))
+        ? [
+            inspectInstalledRelease(join(path, 'backup.sqlite'), '1.0.0')
+              .minimum,
+          ]
+        : [];
+    });
+    expect(checked).toContain('1.0.0');
+  } finally {
+    live.close();
+  }
 });

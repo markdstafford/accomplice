@@ -38,6 +38,22 @@ pub(super) fn cli(args: &[OsString]) -> Option<Result<(), NativeError>> {
         "maintenance-exchange" if args.len() == 3 => {
             exchange(Path::new(&args[1]), Path::new(&args[2]))
         }
+        "maintenance-data-identity" if args.len() == 2 => {
+            let report = || {
+                let (account, tx) = pinned_account()?;
+                let path = Path::new(&args[1]);
+                let data = account.data_dir();
+                if path != data
+                    && (tx.command == "update"
+                        || path != data.with_file_name(format!("Accomplice-displaced-{}", tx.id)))
+                {
+                    return Err(invalid());
+                }
+                println!("{}", directory_identity(path)?);
+                Ok(())
+            };
+            report()
+        }
         "maintenance-quit" if args.len() == 1 => quit(),
         "maintenance-window-closed" if args.len() == 1 => window_closed(),
         "maintenance-process-start" if args.len() == 2 => {
@@ -150,6 +166,57 @@ fn exchange(a: &Path, b: &Path) -> Result<(), NativeError> {
         return Err(invalid());
     }
     exchange_directories(a, b)
+}
+
+/// st_dev identifies a mount for same-volume checks now; APFS volume UUID
+/// and inode identify a directory across remounts and exchanges.
+fn directory_identity(path: &Path) -> Result<String, NativeError> {
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(path)
+        .map_err(|_| invalid())?;
+    let inode = directory.metadata().map_err(|_| invalid())?.ino();
+    let mut attrs = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: 0,
+        volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    #[repr(C)]
+    struct Volume {
+        length: u32,
+        uuid: [u8; 16],
+    }
+    let mut volume = Volume {
+        length: 0,
+        uuid: [0; 16],
+    };
+    let size = std::mem::size_of::<Volume>();
+    // SAFETY: ATTR_VOL_UUID returns a length and 16 UUID bytes into this buffer.
+    if unsafe {
+        libc::fgetattrlist(
+            directory.as_raw_fd(),
+            (&raw mut attrs).cast(),
+            (&raw mut volume).cast(),
+            size,
+            0,
+        )
+    } != 0
+        || volume.length as usize != size
+        || volume.uuid == [0; 16]
+    {
+        return Err(invalid());
+    }
+    let uuid: String = volume
+        .uuid
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(format!("{uuid}:{inode}"))
 }
 
 fn exchange_directories(a: &Path, b: &Path) -> Result<(), NativeError> {
@@ -566,7 +633,12 @@ mod tests {
         fs::write(b.join("second"), "live").unwrap();
         let first = a.metadata().unwrap().ino();
         let second = b.metadata().unwrap().ino();
+        let first_identity = directory_identity(&a).unwrap();
+        let second_identity = directory_identity(&b).unwrap();
+        assert_ne!(first_identity, second_identity);
         let result = exchange_directories(&a, &b);
+        assert_eq!(directory_identity(&a).unwrap(), second_identity);
+        assert_eq!(directory_identity(&b).unwrap(), first_identity);
         let observed = (a.metadata().unwrap().ino(), b.metadata().unwrap().ino());
         let second_file = fs::read_to_string(a.join("second"));
         let first_file = fs::read_to_string(b.join("first"));

@@ -218,9 +218,9 @@ fn main() {
         if !args
             .get(1)
             .is_some_and(|command| command == "probe-replacement")
-            && !args
-                .first()
-                .is_some_and(|command| command == "maintenance-process-start")
+            && !args.first().is_some_and(|command| {
+                command == "maintenance-process-start" || command == "maintenance-data-identity"
+            })
         {
             println!("Background service maintenance completed.");
         }

@@ -146,7 +146,7 @@ function productCopy(from, to) {
       force: false,
       filter(path) {
         const s = lstatSync(path);
-        if (s.isSocket()) return false;
+        if (s.isSocket() || s.isFIFO()) return false;
         if (!s.isDirectory() && !s.isFile())
           throw new Error('Unexpected product entry');
         return true;
@@ -212,7 +212,7 @@ function journal(file) {
     ) ||
     !(j.command === 'update' ? j.source === '-' : id.test(j.source)) ||
     ![j.liveData, j.stagedData].every(
-      (v) => v === '-' || /^\d+:\d+$/.test(v),
+      (v) => v === '-' || /^[a-f0-9]{32}:\d+$/.test(v),
     ) ||
     releaseVersion({ ACCOMPLICE_RELEASE_VERSION: j.version }) === '0.0.0'
   )
@@ -248,12 +248,6 @@ try {
     case 'read':
       console.log(journal(a[0])[a[1]]);
       break;
-    case 'fs-id': {
-      const s = lstatSync(a[0], { bigint: true });
-      if (!s.isDirectory()) throw new Error('Not a directory');
-      console.log(s.dev + ':' + s.ino);
-      break;
-    }
     case 'product-copy':
       productCopy(...a);
       break;

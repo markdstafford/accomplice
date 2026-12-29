@@ -9,6 +9,7 @@ import {
   readFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import process from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { releaseVersion } from '../mac/release-version.mjs';
@@ -32,6 +33,7 @@ export function syncPath(path) {
 export function syncTree(path) {
   const info = lstatSync(path);
   if (info.isSymbolicLink()) return; // Its parent contains the link, not its target.
+  if (info.isFIFO()) return; // A Claude sign-in pipe has no persisted contents.
   if (info.isDirectory())
     for (const name of readdirSync(path)) syncTree(join(path, name));
   syncPath(path);

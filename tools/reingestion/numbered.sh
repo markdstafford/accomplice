@@ -38,6 +38,7 @@ journal_phase() {
   nf phase "$PENDING" "$@"
   N_PHASE="$1"
 }
+folder_identity() { "$N_MAIN" maintenance-data-identity "$1"; }
 close_numbered() {
   mv "$PENDING" "$N_DIR/finished.json"
   files sync "$MAINTENANCE"
@@ -222,15 +223,15 @@ numbered_stage() {
   prove_numbered_quiescence
   if [[ "$N_ACTION" == update ]]; then
     echo "Saving a copy of your data…"
-    if ! (set -e; nf space "$APPS" "$MAINTENANCE" "$PROFILES" - "$DATA" update &&
+    if ! { N_LIVE="$(folder_identity "$DATA")" &&
+      nf space "$APPS" "$MAINTENANCE" "$PROFILES" - "$DATA" update &&
       nf product-copy "$DATA" "$N_DIR/data" &&
       offline numbered-backup "$N_DIR/data/accomplice.sqlite" "$N_VERSION" &&
-      nf seal "$N_DIR/data" "$N_DIR/verified.json" "$N_OLD" "$N_TARGET" "$(nf fs-id "$DATA")"); then
+      nf seal "$N_DIR/data" "$N_DIR/verified.json" "$N_OLD" "$N_TARGET" "$N_LIVE"; }; then
       echo "backup_failed: the update copy could not be verified." >&2
       abort_numbered
     fi
     "$N_MAIN" maintenance-quit || { echo "window_open: Accomplice did not quit." >&2; abort_numbered; }
-    N_LIVE="$(nf fs-id "$DATA")"
     journal_phase exchange "$N_LIVE" -
   else
     verify_saved "$N_SOURCE"
@@ -248,9 +249,9 @@ numbered_stage() {
     nf recovered "$N_DATA" "$N_SOURCE"
     files sync-tree "$N_DATA"
     files sync "$PROFILES"
-    journal_phase exchange "$(nf fs-id "$DATA")" "$(nf fs-id "$N_DATA")"
-    N_LIVE="$(jread liveData)"
-    N_STAGED="$(jread stagedData)"
+    N_LIVE="$(folder_identity "$DATA")" && N_STAGED="$(folder_identity "$N_DATA")" ||
+      die "Both data folder identities could not be verified. Run '$N_NEXT'."
+    journal_phase exchange "$N_LIVE" "$N_STAGED"
   fi
 }
 prove_numbered_quiescence() {
@@ -279,12 +280,12 @@ numbered_exchange() {
       die "window_open: Quit the window and run '$N_NEXT'."; }
 
   if [[ "$N_ACTION" == update ]]; then
-    [[ "$(nf fs-id "$DATA")" == "$N_LIVE" ]] ||
+    [[ "$(folder_identity "$DATA")" == "$N_LIVE" ]] ||
       die "The live data folder does not match the recorded recovery pair."
     nf verify "$N_DIR/data" "$N_DIR/verified.json" "$N_OLD" "$N_TARGET"
   else
     local live staged
-    live="$(nf fs-id "$DATA")"; staged="$(nf fs-id "$N_DATA")"
+    live="$(folder_identity "$DATA")"; staged="$(folder_identity "$N_DATA")"
     files legacy-hold "$N_DATA/background-service.json" ||
       die "The displaced or staged folder is missing its hold."
     if [[ "$live" == "$N_LIVE" && "$staged" == "$N_STAGED" && "$observed" == "$N_OLD" ]]; then
@@ -293,7 +294,7 @@ numbered_exchange() {
     elif [[ "$live" != "$N_STAGED" || "$staged" != "$N_LIVE" ]]; then
       die "The data folders do not match the journal. Nothing was started."
     fi
-    [[ "$(nf fs-id "$DATA")" == "$N_STAGED" && "$(nf fs-id "$N_DATA")" == "$N_LIVE" ]] ||
+    [[ "$(folder_identity "$DATA")" == "$N_STAGED" && "$(folder_identity "$N_DATA")" == "$N_LIVE" ]] ||
       die "The exchanged data identities could not be confirmed."
     files sync "$PROFILES"
   fi
@@ -338,11 +339,11 @@ numbered_continue() {
   if [[ "$N_PHASE" == exchange ]]; then numbered_exchange "$1"; fi
   verified_canonical "$N_TARGET"
   if [[ "$N_ACTION" == update ]]; then
-    [[ "$(nf fs-id "$DATA")" == "$N_LIVE" ]] ||
+    [[ "$(folder_identity "$DATA")" == "$N_LIVE" ]] ||
       die "The canonical data folder does not match the journal."
     verify_saved "$N_ID"
   else
-    [[ "$(nf fs-id "$DATA")" == "$N_STAGED" && "$(nf fs-id "$N_DATA")" == "$N_LIVE" ]] ||
+    [[ "$(folder_identity "$DATA")" == "$N_STAGED" && "$(folder_identity "$N_DATA")" == "$N_LIVE" ]] ||
       die "The active and displaced folders do not match the journal."
     verify_saved "$N_SOURCE"
   fi

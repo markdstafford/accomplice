@@ -238,6 +238,7 @@ export async function replacementStartAllowed(
   home: string,
   version: string,
   stopping: () => boolean,
+  startIdentityOfProcess = nativeStart,
 ): Promise<boolean> {
   let identity: string | undefined;
   try {
@@ -246,7 +247,7 @@ export async function replacementStartAllowed(
     return false;
   }
   if (!identity) return !archivedFailure(directory, version);
-  const start = nativeStart();
+  const start = startIdentityOfProcess();
   if (!start) return false;
   const deadline = performance.now() + 5_000;
   do {

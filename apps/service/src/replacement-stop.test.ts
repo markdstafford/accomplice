@@ -12,6 +12,9 @@ import { afterEach, expect, test } from 'vitest';
 import {
   captureReplacementStop,
   finishReplacementStop,
+  rememberStartupFailure,
+  replacementStartAllowed,
+  startIdentity,
 } from './replacement-stop.js';
 
 const roots: string[] = [];
@@ -109,3 +112,86 @@ test('failed writer drain or checkpoint never turns a stop request into proof', 
   ).toThrow('busy checkpoint');
   expect(existsSync(f.receipt)).toBe(false);
 });
+
+test('replacement startup requires an approval for this transaction, release and exact running instance', async () => {
+  const { home, directory, record, id, allowed } = startupFixture();
+  expect(startIdentity(directory, home)).toBeUndefined();
+  record('pending.json', { phase: 'drain', id });
+  expect(() => startIdentity(directory, home)).toThrow('Start not authorized');
+  await expect(allowed()).resolves.toBe(false);
+  record('pending.json', { phase: 'start', id });
+  expect(startIdentity(directory, home)).toBe(id);
+  await expect(allowed()).resolves.toBe(false);
+  const correct = {
+    transaction: id,
+    release: '1.0.0',
+    pid: process.pid,
+    started: '4200:40',
+  };
+  for (const mismatch of [
+    { transaction: 'other' },
+    { release: '2.0.0' },
+    { pid: process.pid + 1 },
+    { started: '4200:41' },
+  ]) {
+    record('start-approved.json', { ...correct, ...mismatch });
+    await expect(allowed()).resolves.toBe(false);
+  }
+  record('start-approved.json', correct);
+  await expect(allowed()).resolves.toBe(true);
+});
+
+test('first numbered startup uses the private legacy pointer as its approval identity', async () => {
+  const { home, directory, record, allowed } = startupFixture();
+  const keep = join(home, 'accomplice-installed');
+  mkdirSync(keep, { mode: 0o700 });
+  const pointer = join(keep, 'updating');
+  writeFileSync(pointer, join(home, 'outside') + '\n', { mode: 0o600 });
+  await expect(allowed()).resolves.toBe(false);
+  const transaction = 'update-date-suffix';
+  writeFileSync(pointer, join(keep, transaction) + '\n');
+  expect(startIdentity(directory, home)).toBe(transaction);
+  await expect(allowed()).resolves.toBe(false);
+  record('start-approved.json', {
+    transaction,
+    release: '1.0.0',
+    pid: process.pid,
+    started: '4200:40',
+  });
+  await expect(allowed()).resolves.toBe(true);
+});
+
+test('a retained startup failure is not permission to write after the transaction closes', async () => {
+  const { directory, id, allowed } = startupFixture();
+  await expect(allowed()).resolves.toBe(true);
+  writeFileSync(join(directory, 'latest-update'), id + '\n', { mode: 0o600 });
+  rememberStartupFailure(directory, id, '1.0.0', 'migration_failed');
+  await expect(allowed()).resolves.toBe(false);
+  await expect(allowed('2.0.0')).resolves.toBe(true);
+});
+
+function startupFixture() {
+  const home = mkdtempSync(join(tmpdir(), 'replacement-start-'));
+  roots.push(home);
+  const directory = join(home, 'maintenance');
+  mkdirSync(directory, { mode: 0o700 });
+  const record = (name: string, value: object) =>
+    writeFileSync(join(directory, name), JSON.stringify(value), {
+      mode: 0o600,
+    });
+  return {
+    home,
+    directory,
+    record,
+    id: 'abcdef01-1234-1234-1234-123456789abc',
+    // Evaluate one poll without advancing the clock or running the real native app.
+    allowed: (version = '1.0.0') =>
+      replacementStartAllowed(
+        directory,
+        home,
+        version,
+        () => true,
+        () => '4200:40',
+      ),
+  };
+}

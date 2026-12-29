@@ -298,9 +298,14 @@ by private workspace manifests. This is inferred package metadata, not a configu
   development ignores the intent but shares the account lock. `apps/mac/src/connection/controller.ts` handles the native lifecycle
   before HTTP, and `settings/background-service.tsx` provides the offline controls.
 - `connection/maintenance.rs` supplies the pinned Terminal coordinator's checked
-  directory exchange, normal window quit, stop receipt and instance-bound start approval.
+  directory exchange, volume UUID plus inode identity for replay, normal window quit,
+  stop receipt and instance-bound start approval.
 - `tools/reingestion/numbered.sh` replays the journal under the fixed Terminal lock;
   `numbered-files.mjs` handles durable records, recovery inventory and volume budgets.
+  Its product copy omits Claude sign-in pipes and sockets. The first update in
+  `installed.sh` keeps its legacy folder copy; `release-files.mjs` syncs its
+  contents without opening pipes. A copy failure before pointer publication
+  resumes the unchanged legacy app and confirms readiness.
   `apps/service/src/replacement-stop.ts` gates replacement startup and publishes a receipt
   only after boot's cleanup and writer checkpoint succeed.
 - `connection/installed_health.rs` qualifies numbered health against the registered
@@ -1544,15 +1549,19 @@ job and foreground replay reconcile generated work from that suffix. The separat
   and restore accept explicit prior migrations (`priorBrowseSchemas`); installed
   boot requires the expected migration and its certificate. Restore
   compares a verified scratch copy at the live migration index so newly recorded
-  lifecycle gates and Team evidence cannot be lost. The bundled `prepare-browse-routing.ts` entry point is
-  separate from service startup.
+  lifecycle gates and Team evidence cannot be lost. The bundled `prepare-browse-routing.ts`
+  entry point is separate from service startup. Its `prepare-numbered-offline.ts`
+  commands take both ownership locks, require the v1 hold and check the storage
+  floor before saving a snapshot or turning AI off in a staged restore.
   Native installed control checks the hold and stopped job before dispatch;
   `connection/intent.rs` reads the private status record without taking that
   control lock. The existing offline Background Service surface gives
   ordered commands. See [current verification limits](browse-routing.md).
 - `packages/store/src/storage-release.ts` owns the narrow installed writer transaction
-  for migration 0053 and later floor raises. `prepareNumberedStorage` reuses the
-  Browse restore check for a startup snapshot before authorizing the floor.
+  for migration 0053 and later floor raises. Enrollment carries the verified Browse
+  certificate to the new schema hash in the same commit: 0053 does not change Browse
+  inputs. `prepareNumberedStorage` reuses the Browse restore check for a startup
+  snapshot before authorizing the floor.
 - `apps/service/src/sources/browse-scale-{seed,process,probe}.test-support.mjs`
   builds offline templates and separate full replay oracles, then launches
   fresh authenticated HTTP probes. The two integration files keep the cold

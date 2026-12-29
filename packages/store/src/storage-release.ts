@@ -137,7 +137,12 @@ export function rejectInstalledFloor(filename: string): void {
 }
 
 /** Caller checked a backup while holding ownership; do not switch journal mode here. */
-export function authorizeInstalledRelease(filename: string, version: string) {
+export function authorizeInstalledRelease(
+  filename: string,
+  version: string,
+  /** A current Browse certificate already verified under ownership. */
+  browseCertificate?: string,
+) {
   if (compareReleaseVersions(version, '0.0.0') <= 0)
     throw new StorageReleaseError('storage_floor_invalid');
   const migrations = readMigrationFiles({ migrationsFolder });
@@ -179,6 +184,27 @@ export function authorizeInstalledRelease(filename: string, version: string) {
         if (i !== enrollmentIndex)
           for (const statement of migration.sql) db.exec(statement);
         record.run(migration.hash, migration.folderMillis);
+      }
+      // 0053 changes storage authority, not Browse inputs. Carry forward the
+      // proved certificate with the new hash in the same enrollment commit.
+      if (browseCertificate !== undefined) {
+        if (
+          index !== priorReleaseSchema ||
+          db
+            .prepare(
+              `
+            UPDATE browse_routing_coverage
+            SET certification = json_set(certification, '$[1]', ?)
+            WHERE certification = ? AND json_extract(certification, '$[1]') = ?
+          `,
+            )
+            .run(
+              migrations[enrollmentIndex]!.hash,
+              browseCertificate,
+              migrations[index]!.hash,
+            ).changes !== 1
+        )
+          throw new StorageReleaseError('migration_failed');
       }
     }).immediate();
   } finally {

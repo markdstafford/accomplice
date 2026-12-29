@@ -307,6 +307,7 @@ export async function prepareNumberedStorage(
   }
   privatePath(filename);
   const source = inspectInstalledRelease(filename, version);
+  let browseCertificate: string | undefined;
   if (source.index !== -1) {
     const database = openReadOnly(filename, true);
     try {
@@ -322,6 +323,8 @@ export async function prepareNumberedStorage(
         !coverage.pending;
       if (!qualified && !empty)
         throw new StorageReleaseError('migration_failed');
+      if (!source.minimum && qualified)
+        browseCertificate = coverage?.certification ?? undefined;
       if (
         !source.minimum ||
         (compareReleaseVersions(version, source.minimum) > 0 &&
@@ -385,7 +388,7 @@ export async function prepareNumberedStorage(
   }
   check();
   beforeWrite();
-  authorizeInstalledRelease(filename, version);
+  authorizeInstalledRelease(filename, version, browseCertificate);
   if (stale) {
     renameSync(
       join(account, blocker),

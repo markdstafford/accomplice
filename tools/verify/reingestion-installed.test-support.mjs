@@ -184,6 +184,20 @@ export function practice(folder) {
   put('state/dev', '101');
   put('state/n', '200');
   put('state/free', '30');
+  put(
+    'state/device.cjs',
+    `const fs = require('node:fs');
+const { syncBuiltinESMExports } = require('node:module');
+const stat = fs.lstatSync;
+const device = fs.readFileSync(${JSON.stringify(join(root, 'state/device'))}, 'utf8');
+fs.lstatSync = (path, options) => {
+  const result = stat(path, options);
+  if (typeof path === 'string' && path.startsWith(${JSON.stringify(profiles + '/')}))
+    result.dev = options?.bigint ? BigInt(device) : Number(device);
+  return result;
+};
+syncBuiltinESMExports();`,
+  );
 
   const bash = (body) => `#!/bin/bash
 S='${root}/state'; H='${home}'; APP='${app}'
@@ -342,7 +356,10 @@ cp "$C/version" "$D/ran-version"
       'Contents/Resources/service/bin/node',
       bash(`echo "$*" >>"$S/calls"
 case "$*" in
-  *"numbered-files.mjs "*|*"release-files.mjs check-release"*) exec '${root}/fixture-node' "$@" ;;
+  *"numbered-files.mjs "*)
+    if [[ -f "$S/device" ]]; then exec '${root}/fixture-node' --require "$S/device.cjs" "$@"; fi
+    exec '${root}/fixture-node' "$@" ;;
+  *"release-files.mjs check-release"*) exec '${root}/fixture-node' "$@" ;;
   *"prepare-browse-routing.js verify-ownership"*) [[ ! -s "$S/job" && ! -e "$S/writer-lock-busy" ]] ;;
   *"prepare-browse-routing.js numbered-backup"*)
     [[ ! -e "$S/fail-backup" ]] || exit 1
@@ -353,6 +370,10 @@ case "$*" in
   *"release-files.mjs ai-off"*) [[ "$(/usr/bin/sqlite3 -readonly "$3" 'SELECT enabled FROM ai_language_settings WHERE id = 1')" == 0 ]] ;;
   *"release-files.mjs legacy-hold"*) grep -q '"version":1,"intent":"maintenance-hold"' "$3" ;;
   *"release-files.mjs ownership-available"*) [[ ! -e "$S/writer-lock-busy" ]] ;;
+  *"release-files.mjs sync-tree"*)
+    if [[ "$3" == "$H"/accomplice-installed/update-*/data.partial && -e "$S/fail-legacy-copy-sync" ]]; then exit 1; fi
+    if [[ -x '${root}/fixture-node' ]]; then exec '${root}/fixture-node' "$@"; fi
+    [[ -e "$3" ]] ;;
   *"release-files.mjs sync"*) [[ -e "$3" ]] ;;
   *input-type*) [[ -s "$S/job" ]] ;;
   *" 29") exit 1 ;;
@@ -371,6 +392,10 @@ case "$1" in
     exec /bin/bash "$(dirname "$0")/../Resources/service/maintenance/tools/reingestion/installed.sh" __numbered "$3" ;;
   maintenance-quit) [[ ! -e "$S/window-refuses" ]] || exit 1; rm -f "$S/open"; exit ;;
   maintenance-window-closed) [[ ! -e "$S/open" ]]; exit ;;
+  maintenance-data-identity)
+    # The fake volume UUID and inode persist even when the mount's dev changes.
+    [[ -d "$2" && ! -L "$2" ]] || exit 1
+    echo "abcdef0123456789abcdef0123456789:$(/usr/bin/stat -f %i "$2")"; exit ;;
   maintenance-exchange)
     # No fault is injected between these fixture moves. Native uses RENAME_SWAP.
     K=app; [[ "$2" != "$D" ]] || K=data

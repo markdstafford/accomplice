@@ -100,21 +100,21 @@ wait_dev_ready() {
 # Appears all at once, so an interruption never leaves half a copy under the final name.
 # On an APFS disk the copy takes no extra room until one side changes.
 copy_folder() {
-  rm -rf "$2.partial"
-  cp -Rpc "$1" "$2.partial"
-  files sync-tree "$2.partial"
-  mv "$2.partial" "$2"
-  files sync "$(dirname "$2")"
+  rm -rf "$2.partial" &&
+    cp -Rpc "$1" "$2.partial" &&
+    files sync-tree "$2.partial" &&
+    mv "$2.partial" "$2" &&
+    files sync "$(dirname "$2")"
 }
 service() { "$MAIN" background-service "$1"; }
 files() { "$NODE" "$REPO/tools/reingestion/release-files.mjs" "$@"; }
 record() {
   local tmp
-  tmp="$(mktemp "$1.partial.XXXXXX")"
-  printf '%s\n' "$2" >"$tmp"
-  files sync "$tmp"
-  mv -f "$tmp" "$1"
-  files sync "$(dirname "$1")"
+  tmp="$(mktemp "$1.partial.XXXXXX")" &&
+    printf '%s\n' "$2" >"$tmp" &&
+    files sync "$tmp" &&
+    mv -f "$tmp" "$1" &&
+    files sync "$(dirname "$1")"
 }
 same_volume() {
   [[ "$(stat -f %d "$1")" == "$(stat -f %d "$2")" ]] ||
@@ -145,9 +145,9 @@ prove_legacy_stop() {
 }
 resume_legacy_without_update() {
   if service start-after-replacement && wait_ready && [[ "$(running_node)" == "$NODE" ]]; then
-    die "Accomplice is available again. Turn AI off (or confirm the setting after the failed read), then run '$ENTRY update' again."
+    die "Accomplice is available again. $1 Run '$ENTRY update' again."
   fi
-  die "The old app and data are unchanged, but the service did not resume. Restart the Mac, then run '$MAIN background-service start-after-replacement' and '$ENTRY check' before retrying."
+  die "$1 The old app and data are unchanged, but the service did not resume. Restart the Mac, then run '$MAIN background-service start-after-replacement' and '$ENTRY check' before retrying."
 }
 # macOS can keep the launch settings of the app that was there before.
 right_settings() {
@@ -470,6 +470,7 @@ update() {
   if journal_open; then replay_numbered update; fi
   local kept old_hash target_hash answer
   if [[ -f "$KEEP/updating" ]]; then
+    files sync "$KEEP"
     kept="$(cat "$KEEP/updating")"
     [[ ! -e "$kept/data-after-update" ]] || die "An undo is unfinished. Run '$ENTRY undo-update'."
     if numbered "$APP" && [[ "$(code_hash "$APP")" == "$(cat "$kept/target-hash")" ]]; then
@@ -504,14 +505,20 @@ update() {
     app_closed
     service stop-for-replacement || die "The service could not be stopped. Nothing was replaced. Run this again."
     prove_legacy_stop
-    files ai-off "$DATA/accomplice.sqlite" || resume_legacy_without_update
+    files ai-off "$DATA/accomplice.sqlite" ||
+      resume_legacy_without_update "Turn AI off (or confirm the setting after the failed read)."
     # A name of its own, so no update can ever reuse an earlier one's copy.
-    kept="$(mktemp -d "$KEEP/update-$(stamp)-XXXX")"
     echo "Copying all the data."
-    copy_folder "$DATA" "$kept/data"
-    record "$kept/old-hash" "$old_hash"
-    record "$kept/target-hash" "$target_hash"
-    record "$KEEP/updating" "$kept"
+    if ! { kept="$(mktemp -d "$KEEP/update-$(stamp)-XXXX")" &&
+      copy_folder "$DATA" "$kept/data" &&
+      record "$kept/old-hash" "$old_hash" &&
+      record "$kept/target-hash" "$target_hash" &&
+      record "$KEEP/updating" "$kept"; }; then
+      if [[ -e "$KEEP/updating" ]]; then
+        die "The update pointer could not be synced. Nothing was moved. Run '$ENTRY update' to verify the saved pair and continue."
+      fi
+      resume_legacy_without_update "The copy could not be saved. The old app and data are unchanged."
+    fi
   fi
   same_volume "$APPS" "$kept"
   if [[ ! -e "$kept/old-app" ]]; then

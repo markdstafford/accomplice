@@ -1,3 +1,11 @@
+import {
+  captureReplacementStop,
+  finishReplacementStop,
+  replacementStartAllowed,
+  startIdentity,
+  rememberStartupFailure,
+} from './replacement-stop.js';
+import Sqlite from 'better-sqlite3';
 import { CoveredHttp } from './covered-http.js';
 import {
   installedBrowseAllowed,
@@ -41,7 +49,13 @@ import { samplePublicationTelemetry } from './live/permit-telemetry.js';
 import { LiveProviders, type LiveProvider } from './live/providers.js';
 import { LiveTransport } from './live/transport.js';
 import type { JobFixture } from './job-fixture.js';
-import { closeSync, existsSync, realpathSync, writeSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  readdirSync,
+  realpathSync,
+  writeSync,
+} from 'node:fs';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -139,6 +153,11 @@ export async function boot(
   let releaseLocks: (() => void) | undefined;
   let logFd: number | undefined;
   let stopping = false;
+  let stopContext:
+    { account: string; maintenance: string; filename: string } | undefined;
+  let receipt: ReturnType<typeof captureReplacementStop>;
+  let storageWriteAttempted = false;
+  let authorizedTransaction: string | undefined;
   let exitCode = 0;
   let signalStop: () => void;
   let stage = 'settings';
@@ -191,7 +210,17 @@ export async function boot(
     stop();
   }
 
-  process.on('SIGTERM', stop);
+  function terminate(): void {
+    if (!stopping && stopContext && releaseLocks) {
+      receipt = captureReplacementStop(
+        stopContext.maintenance,
+        stopContext.account,
+        manifest.version,
+      );
+    }
+    stop();
+  }
+  process.on('SIGTERM', terminate);
   process.on('SIGINT', stop);
   try {
     const fixture = injected.installedFixture;
@@ -249,6 +278,18 @@ export async function boot(
       ? privateMaintenanceDirectory(home)
       : undefined;
 
+    if (
+      maintenance &&
+      !fixture &&
+      !(await replacementStartAllowed(
+        maintenance,
+        home,
+        manifest.version,
+        () => stopping,
+      ))
+    )
+      return 0;
+
     stage = 'logging';
     const logs = injected.installed
       ? privateDirectory(join(home, 'Library/Logs/Accomplice'))
@@ -263,6 +304,24 @@ export async function boot(
     );
 
     stage = 'background-intent';
+    if (maintenance && !fixture) {
+      // Check again under writer ownership. Terminal might have opened or
+      // retired a transaction between authorization and this lock.
+      try {
+        authorizedTransaction = startIdentity(maintenance, home);
+        if (
+          !(await replacementStartAllowed(
+            maintenance,
+            home,
+            manifest.version,
+            () => stopping,
+          ))
+        )
+          return 0;
+      } catch {
+        return 0;
+      }
+    }
     if (injected.installed && !backgroundWorkAllowed(accountDirectory)) {
       log('info', stage, 'background work disabled');
       return 0;
@@ -270,6 +329,8 @@ export async function boot(
 
     const filename = join(settings.dataDirectory, 'accomplice.sqlite');
     const existing = existsSync(filename);
+    if (maintenance)
+      stopContext = { account: accountDirectory, maintenance, filename };
     if (existing && !numbered) rejectInstalledFloor(filename);
     if (
       injected.installed &&
@@ -302,6 +363,9 @@ export async function boot(
         manifest.version,
         () => {
           if (stopping) throw new Error('interrupted');
+        },
+        () => {
+          storageWriteAttempted = true;
         },
       );
     // A fresh install has no existing credentials or product data. Authorize
@@ -485,6 +549,18 @@ export async function boot(
                 { code: 'secret_cleanup_failed' },
                 'secret cleanup will retry',
               ),
+            () => {
+              if (!maintenance) return false;
+              const transactions = join(maintenance, 'transactions');
+              // Conservative: retain key references while verified recovery
+              // copies exist; never let an unreadable manifest free slots.
+              return (
+                (existsSync(transactions) &&
+                  readdirSync(transactions).length > 0) ||
+                existsSync(join(home, 'accomplice-installed/last-update')) ||
+                existsSync(join(home, 'accomplice-installed/updating'))
+              );
+            },
           );
           managedSecrets.start();
           const permits = new SendPermits();
@@ -590,6 +666,7 @@ export async function boot(
             : 'service startup failed',
       );
       if (numbered && app && lifecycle && !stopping && !worker?.running) {
+        if (!worker) exitCode = 0;
         lifecycle.status = 'error';
         lifecycle.reason =
           error instanceof StorageReleaseError
@@ -597,6 +674,18 @@ export async function boot(
             : stage === 'migration'
               ? 'migration_failed'
               : 'startup_failed';
+        if (stopContext && authorizedTransaction) {
+          try {
+            rememberStartupFailure(
+              stopContext.maintenance,
+              authorizedTransaction,
+              manifest.version,
+              lifecycle.reason,
+            );
+          } catch {
+            log('fatal', 'startup', 'could not retain replacement failure');
+          }
+        }
         await stopRequested;
       }
     }
@@ -628,6 +717,37 @@ export async function boot(
           }
         },
       ],
+      [
+        'stop-receipt',
+        () => {
+          // Guarded startup may have committed a floor without opening the
+          // product worker. Checkpoint that connection's writes as well.
+          const filename = stopContext?.filename;
+          const checkpointStartup =
+            !worker && storageWriteAttempted && filename && existsSync(filename)
+              ? () => {
+                  const db = new Sqlite(filename, {
+                    timeout: 0,
+                    fileMustExist: true,
+                  });
+                  try {
+                    const [checkpoint] = db.pragma(
+                      'wal_checkpoint(TRUNCATE)',
+                    ) as { busy: number; log: number; checkpointed: number }[];
+                    if (
+                      !checkpoint ||
+                      checkpoint.busy !== 0 ||
+                      checkpoint.log !== checkpoint.checkpointed
+                    )
+                      throw new Error('Replacement checkpoint failed');
+                  } finally {
+                    db.close();
+                  }
+                }
+              : undefined;
+          finishReplacementStop(receipt, exitCode, !!worker, checkpointStartup);
+        },
+      ],
       ['lock', () => releaseLocks?.()],
     ] as const) {
       try {
@@ -641,7 +761,7 @@ export async function boot(
     const fd = logFd;
     logFd = undefined;
     if (fd !== undefined) closeSync(fd);
-    process.off('SIGTERM', stop);
+    process.off('SIGTERM', terminate);
     process.off('SIGINT', stop);
   }
   return exitCode;

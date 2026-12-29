@@ -713,6 +713,7 @@ export function App({
                 cache={queries}
                 accessEpoch={accessEpoch}
                 timeline={timeline}
+                recoveredUpdate={state.recoveredUpdate}
                 reportBusy={(busy) => {
                   settingsGate.current = busy ? 'pending' : undefined;
                 }}

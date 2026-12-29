@@ -119,6 +119,14 @@ impl Account {
         decode(&contents)
     }
 
+    pub(super) fn data_dir(&self) -> &std::path::Path {
+        &self.directory
+    }
+
+    pub(super) fn maintenance_dir(&self) -> PathBuf {
+        self.directory.with_file_name("Accomplice-maintenance")
+    }
+
     pub fn update_pending(&self) -> Result<bool, NativeError> {
         let home = super::settings::account_home(self.uid)?;
         let markers = [

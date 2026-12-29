@@ -1,0 +1,354 @@
+# Sourced by installed.sh only; Terminal owns all mutation.
+PENDING="$MAINTENANCE/pending.json"
+TRANSACTIONS="$MAINTENANCE/transactions"
+LATEST="$MAINTENANCE/latest-update"
+FAILED_RECOVERY="$MAINTENANCE/failed-recovery"
+
+nf() { "$NODE" "$REPO/tools/reingestion/numbered-files.mjs" "$@"; }
+jread() { nf read "$PENDING" "$1"; }
+journal_open() { [[ -e "$PENDING" || -L "$PENDING" ]]; }
+offline() {
+  "$NODE" --no-global-search-paths "$APP/Contents/Resources/service/app/dist/prepare-browse-routing.js" "$@"
+}
+command_for() {
+  if [[ "$1" == restore-update ]]; then
+    printf '%s restore-update %s <original-fixed-image>' "$ENTRY" "$2"
+  else printf '%s %s' "$ENTRY" "$1"; fi
+}
+load_numbered() {
+  [[ ! -L "$APP" ]] && codesign --verify --deep --strict "$APP" ||
+    die "The canonical runtime is unavailable or unverified. Leave both pairs in place."
+  N_ACTION="$(jread command)" && N_ID="$(jread id)" && N_PHASE="$(jread phase)" &&
+    N_OLD="$(jread oldHash)" && N_TARGET="$(jread targetHash)" &&
+    N_PIN="$(jread pinHash)" && N_VERSION="$(jread version)" &&
+    N_SOURCE="$(jread source)" && N_LIVE="$(jread liveData)" && N_STAGED="$(jread stagedData)" ||
+    die "The pending transaction cannot be read. Leave the app and data in place."
+  N_DIR="$TRANSACTIONS/$N_ID"
+  N_STAGE="$APPS/.accomplice-$N_ID/bundle"
+  N_DATA="$PROFILES/Accomplice-displaced-$N_ID"
+  N_MAIN="$N_DIR/maintenance/Contents/MacOS/accomplice-mac"
+  N_NEXT="$(command_for "$N_ACTION" "$N_SOURCE")"
+}
+pinned() {
+  [[ ! -L "$N_DIR" && ! -L "$N_DIR/maintenance" && -f "$N_MAIN" && ! -L "$N_MAIN" ]] &&
+    verify_bundle "$N_DIR/maintenance" "$N_PIN" ||
+    die "The pinned maintenance bundle could not be verified. Leave the app and data in place."
+}
+journal_phase() {
+  nf phase "$PENDING" "$@"
+  N_PHASE="$1"
+}
+close_numbered() {
+  mv "$PENDING" "$N_DIR/finished.json"
+  files sync "$MAINTENANCE"
+  files sync "$N_DIR"
+}
+verified_canonical() {
+  [[ ! -L "$APP" ]] && verify_bundle "$APP" "$1" ||
+    die "The canonical app does not match this transaction. Nothing was started."
+}
+archived_numbered_failure() {
+  local source finished target reason
+  source="$(cat "$LATEST")"
+  nf valid-id "$source" || die "The last recovery ID could not be read."
+  if [[ -f "$FAILED_RECOVERY" ]]; then
+    finished="$(cat "$FAILED_RECOVERY")"
+    nf valid-id "$finished" || die "The failed recovery ID could not be read."
+    target="$(nf read "$TRANSACTIONS/$finished/finished.json" targetHash)"
+  else
+    finished="$source"
+    target="$(nf manifest "$TRANSACTIONS/$source/verified.json" targetHash)"
+  fi
+  if [[ "$(code_hash "$APP")" == "$target" && -f "$TRANSACTIONS/$finished/outcome" ]]; then
+    reason="$(cat "$TRANSACTIONS/$finished/outcome")"
+    case "$reason" in
+      migration_failed | backup_failed | downgrade_blocked | storage_floor_invalid | startup_failed)
+        die "Startup reported $reason. Run '$ENTRY undo-update' or '$ENTRY restore-update $source /absolute/path/to/fixed.dmg'." ;;
+    esac
+  fi
+}
+numbered_check() {
+  load_numbered
+  pinned
+  if [[ "$N_PHASE" != start ]]; then
+    die "The $N_ACTION handoff is unfinished. Run '$N_NEXT'. Check does not exchange files or start a job."
+  fi
+  verified_canonical "$N_TARGET"
+  finish_numbered_start "$N_DIR" check "$N_ACTION"
+}
+replay_numbered() {
+  local action="$1"
+  load_numbered
+  [[ "$action" == "$N_ACTION" && ( "$action" != restore-update || "${2:-}" == "$N_SOURCE" ) ]] ||
+    die "A numbered operation is unfinished. Run '$N_NEXT', not '$action'."
+  pinned
+  exec "$N_MAIN" maintenance-replay "$ENTRY" replay
+}
+verify_saved() {
+  local id="$1" source
+  nf valid-id "$id" || die "Use the numbered recovery ID printed by update."
+  source="$TRANSACTIONS/$id"
+  [[ ! -L "$source" ]] &&
+    verify_bundle "$APPS/.accomplice-$id/bundle" "$(nf manifest "$source/verified.json" oldHash)" &&
+    nf verify "$source/data" "$source/verified.json" ||
+    die "The saved bundle or data for recovery $id could not be verified."
+}
+numbered_begin() {
+  local action="$1" id=- old target pin input archive="" saved answer
+  shift
+  old="$(code_hash "$APP")"
+  verified_canonical "$old"
+  verify_release "$APP"
+  mkdir -p "$TRANSACTIONS"
+  if [[ "$action" == update ]]; then
+    if [[ -f "$LATEST" ]]; then
+      local previous="$TRANSACTIONS/$(cat "$LATEST")"
+      if [[ -f "$previous/outcome" && "$old" == "$(nf manifest "$previous/verified.json" targetHash)" ]]; then
+        case "$(cat "$previous/outcome")" in
+          migration_failed | backup_failed | downgrade_blocked | storage_floor_invalid | startup_failed)
+            die "The installed build recorded a startup failure. Run '$ENTRY undo-update' or restore that recovery ID with a fixed build." ;;
+        esac
+      fi
+    fi
+    unpack "${1:-}"
+    input="$NEW"
+  else
+    if [[ "$action" == undo-update ]]; then
+      [[ -f "$LATEST" ]] || die "There is no eligible numbered update to undo."
+      id="$(cat "$LATEST")"
+    else id="${1:-}"; fi
+    verify_saved "$id"
+    archive="$TRANSACTIONS/$id"
+    saved="$APPS/.accomplice-$id/bundle"
+    if [[ "$old" != "$(nf manifest "$archive/verified.json" targetHash)" ]]; then
+      local failed=
+      [[ -f "$FAILED_RECOVERY" ]] && failed="$(cat "$FAILED_RECOVERY")"
+      nf valid-id "$failed" &&
+        [[ "$(nf read "$TRANSACTIONS/$failed/finished.json" source)" == "$id" &&
+           "$(nf read "$TRANSACTIONS/$failed/finished.json" targetHash)" == "$old" ]] ||
+        die "Recovery $id does not match the app in Applications."
+    fi
+    if [[ "$action" == restore-update ]]; then
+      unpack "${2:-}"
+      input="$NEW"
+    else input="$saved"; fi
+  fi
+  numbered "$input" || die "This operation needs a numbered build."
+  target="$(code_hash "$input")"
+  verify_bundle "$input" "$target" && cmp -s "$input/$HELPER" "$APP/$HELPER" ||
+    die "The candidate must preserve the installed signed Keychain helper."
+  if [[ "$action" == undo-update && "$old" == "$target" ]]; then
+    die "This app already matches the saved bundle but failed to start. Use restore-update $id with a fixed newer build."
+  fi
+  if [[ "$action" != undo-update ]]; then
+    nf greater "$(bundle_version "$input")" "$(bundle_version "$APP")" ||
+      die "Use a build strictly newer than the installed release."
+  fi
+  local transaction stage kept pinned_source="$input"
+  transaction="$(nf id)"
+  stage="$APPS/.accomplice-$transaction"
+  kept="$TRANSACTIONS/$transaction"
+  if [[ "$action" == undo-update ]]; then pinned_source="$archive/maintenance"; fi
+  pin="$(code_hash "$pinned_source")"
+  if [[ "$action" != update ]]; then
+    echo "Recovery ID: $id"
+    echo "Saved app: $saved"
+    echo "Saved data: $archive/data"
+    echo "Displaced app: $stage/bundle"
+    echo "Displaced data: $PROFILES/Accomplice-displaced-$transaction"
+    read -rp "Put back the saved data with Accomplice $(bundle_version "$input")? [y/N] " answer
+    [[ "$answer" == y || "$answer" == Y ]] || die "Recovery cancelled."
+  fi
+  local space_data="$DATA"
+  [[ -z "$archive" ]] || space_data="$archive/data"
+  nf space "$APPS" "$MAINTENANCE" "$PROFILES" "$input" "$space_data" "$action" "$pinned_source" ||
+    die "Not enough space. The installed pair is unchanged."
+  mkdir -m 700 "$stage" "$kept"
+  ditto "$input" "$stage/bundle"
+  ditto "$pinned_source" "$kept/maintenance"
+  verify_bundle "$stage/bundle" "$target" && verify_bundle "$kept/maintenance" "$pin" &&
+    cmp -s "$stage/bundle/$HELPER" "$APP/$HELPER" ||
+    die "Staged bundle verification failed. The installed pair is unchanged."
+  files sync-tree "$stage"
+  files sync "$APPS"
+  files sync-tree "$kept"
+  files sync "$TRANSACTIONS"
+  files sync "$MAINTENANCE"
+  files sync "$PROFILES"
+  nf pending "$PENDING" "$action" "$transaction" drain "$old" "$target" "$pin" \
+    "$(bundle_version "$input")" "$id" - -
+  load_numbered
+  pinned
+  exec "$N_MAIN" maintenance-replay "$ENTRY" fresh
+}
+abort_numbered() {
+  verified_canonical "$N_OLD"
+  journal_phase abort
+  local observed
+  observed="$(service probe-replacement)" || observed=uncertain
+  if [[ "$observed" == stopped ]]; then
+    service request-start-after-replacement ||
+      die "The unchanged pair has not resumed. Restart your Mac and run '$N_NEXT'."
+  elif [[ "$observed" == migration_failed || "$observed" == backup_failed ||
+          "$observed" == downgrade_blocked || "$observed" == storage_floor_invalid ||
+          "$observed" == startup_failed ]]; then
+    close_numbered
+    die "Nothing was exchanged. The old job reported $observed. Use the previously checked recovery copy."
+  elif [[ "$observed" == ready ]] && ! files legacy-hold "$DATA/background-service.json"; then
+    :
+  elif [[ "$observed" == starting || "$observed" == updating ]] &&
+       ! files legacy-hold "$DATA/background-service.json"; then
+    die "The old service is getting ready. Run '$N_NEXT' once it is ready."
+  else
+    die "No pair was replaced. The old service may still be stopping or could not be confirmed. Run '$N_NEXT' after it stops; restart if needed."
+  fi
+  finish_numbered_start "$N_DIR" abort
+  die "The old app and data are unchanged and ready. Run '$ENTRY $N_ACTION' again to begin a new attempt."
+}
+numbered_stage() {
+  verified_canonical "$N_OLD"
+  if [[ "$N_ACTION" != update ]]; then
+    "$N_MAIN" maintenance-quit || die "window_open: Quit Accomplice, then run '$N_NEXT'."
+  fi
+  if [[ ! -f "$N_DIR/stopped" ]]; then
+    local stop=stop-for-replacement
+    [[ "$N_ACTION" == update ]] || stop=stop-for-restore
+    if ! service "$stop"; then
+      echo "stop_timeout: a clean stop was not proved; no pair was replaced." >&2
+      abort_numbered
+    fi
+    record "$N_DIR/stopped" proved
+  fi
+  prove_numbered_quiescence
+  if [[ "$N_ACTION" == update ]]; then
+    echo "Saving a copy of your data…"
+    if ! (set -e; nf space "$APPS" "$MAINTENANCE" "$PROFILES" - "$DATA" update &&
+      nf product-copy "$DATA" "$N_DIR/data" &&
+      offline numbered-backup "$N_DIR/data/accomplice.sqlite" "$N_VERSION" &&
+      nf seal "$N_DIR/data" "$N_DIR/verified.json" "$N_OLD" "$N_TARGET" "$(nf fs-id "$DATA")"); then
+      echo "backup_failed: the update copy could not be verified." >&2
+      abort_numbered
+    fi
+    "$N_MAIN" maintenance-quit || { echo "window_open: Accomplice did not quit." >&2; abort_numbered; }
+    N_LIVE="$(nf fs-id "$DATA")"
+    journal_phase exchange "$N_LIVE" -
+  else
+    verify_saved "$N_SOURCE"
+    if [[ "$N_ACTION" == restore-update ]]; then
+      offline numbered-floor "$N_VERSION" ||
+        { echo "downgrade_blocked: The fixed build cannot meet the live floor." >&2; abort_numbered; }
+    fi
+    nf space "$APPS" "$MAINTENANCE" "$PROFILES" - "$TRANSACTIONS/$N_SOURCE/data" "$N_ACTION"
+    # During drain a partial staging folder has never been exchanged.
+    rm -rf "$N_DATA"
+    copy_folder "$TRANSACTIONS/$N_SOURCE/data" "$N_DATA"
+    nf verify "$N_DATA" "$TRANSACTIONS/$N_SOURCE/verified.json"
+    offline numbered-ai-off "$N_DATA/accomplice.sqlite" "$N_VERSION"
+    nf hold "$N_DATA"
+    nf recovered "$N_DATA" "$N_SOURCE"
+    files sync-tree "$N_DATA"
+    files sync "$PROFILES"
+    journal_phase exchange "$(nf fs-id "$DATA")" "$(nf fs-id "$N_DATA")"
+    N_LIVE="$(jread liveData)"
+    N_STAGED="$(jread stagedData)"
+  fi
+}
+prove_numbered_quiescence() {
+  files legacy-hold "$DATA/background-service.json" &&
+    [[ "$(service probe-replacement)" == stopped ]] &&
+    offline verify-ownership ||
+    die "The hold or quiescence could not be verified. Run '$N_NEXT'."
+}
+numbered_exchange() {
+  local observed other
+  observed="$(code_hash "$APP")"
+  if [[ "$N_ACTION" == update && "$observed" == "$N_OLD" && "$1" != fresh ]]; then
+    abort_numbered
+  fi
+  if [[ "$observed" == "$N_OLD" ]]; then other="$N_TARGET"
+  elif [[ "$observed" == "$N_TARGET" ]]; then other="$N_OLD"
+  else die "The app does not match either recorded bundle. No exchange was made."; fi
+  verified_canonical "$observed"
+  verify_bundle "$N_STAGE" "$other" || die "The staged bundle does not match the journal."
+  prove_numbered_quiescence
+  "$N_MAIN" maintenance-window-closed ||
+    { if [[ "$N_ACTION" == update && "$observed" == "$N_OLD" ]]; then
+        echo "window_open: Accomplice reopened before the exchange." >&2
+        abort_numbered
+      fi
+      die "window_open: Quit the window and run '$N_NEXT'."; }
+
+  if [[ "$N_ACTION" == update ]]; then
+    [[ "$(nf fs-id "$DATA")" == "$N_LIVE" ]] ||
+      die "The live data folder does not match the recorded recovery pair."
+    nf verify "$N_DIR/data" "$N_DIR/verified.json" "$N_OLD" "$N_TARGET"
+  else
+    local live staged
+    live="$(nf fs-id "$DATA")"; staged="$(nf fs-id "$N_DATA")"
+    files legacy-hold "$N_DATA/background-service.json" ||
+      die "The displaced or staged folder is missing its hold."
+    if [[ "$live" == "$N_LIVE" && "$staged" == "$N_STAGED" && "$observed" == "$N_OLD" ]]; then
+      "$N_MAIN" maintenance-exchange "$DATA" "$N_DATA" ||
+        die "exchange_failed: Run '$N_NEXT'."
+    elif [[ "$live" != "$N_STAGED" || "$staged" != "$N_LIVE" ]]; then
+      die "The data folders do not match the journal. Nothing was started."
+    fi
+    [[ "$(nf fs-id "$DATA")" == "$N_STAGED" && "$(nf fs-id "$N_DATA")" == "$N_LIVE" ]] ||
+      die "The exchanged data identities could not be confirmed."
+    files sync "$PROFILES"
+  fi
+  if [[ "$observed" == "$N_OLD" ]]; then
+    "$N_MAIN" maintenance-window-closed || die "window_open: Quit the window and run '$N_NEXT'."
+    "$N_MAIN" maintenance-exchange "$APP" "$N_STAGE" ||
+      die "exchange_failed: Run '$N_NEXT'."
+  fi
+  verified_canonical "$N_TARGET"
+  verify_bundle "$N_STAGE" "$N_OLD" || die "The displaced app identity could not be confirmed."
+  files sync "$APPS"
+  files sync "$(dirname "$N_STAGE")"
+  if [[ "$N_ACTION" == update ]]; then
+    record "$LATEST" "$N_ID"
+    if [[ -f "$KEEP/last-update" ]]; then
+      mv "$KEEP/last-update" "$N_DIR/legacy-archived"
+      files sync "$KEEP"
+      files sync "$N_DIR"
+    fi
+    echo "Recovery ID: $N_ID"
+  elif [[ -f "$LATEST" ]]; then
+    mv "$LATEST" "$N_DIR/previous-update"
+    files sync "$MAINTENANCE"
+    files sync "$N_DIR"
+  fi
+  if [[ -f "$FAILED_RECOVERY" ]]; then
+    mv "$FAILED_RECOVERY" "$N_DIR/previous-failed-recovery"
+    files sync "$N_DIR"
+    files sync "$MAINTENANCE"
+  fi
+  journal_phase start
+}
+numbered_continue() {
+  load_numbered
+  pinned
+  case "$N_PHASE" in
+    abort) abort_numbered ;;
+    drain)
+      if [[ "$1" != fresh && "$N_ACTION" == update ]]; then abort_numbered; fi
+      numbered_stage ;;
+  esac
+  if [[ "$N_PHASE" == exchange ]]; then numbered_exchange "$1"; fi
+  verified_canonical "$N_TARGET"
+  if [[ "$N_ACTION" == update ]]; then
+    [[ "$(nf fs-id "$DATA")" == "$N_LIVE" ]] ||
+      die "The canonical data folder does not match the journal."
+    verify_saved "$N_ID"
+  else
+    [[ "$(nf fs-id "$DATA")" == "$N_STAGED" && "$(nf fs-id "$N_DATA")" == "$N_LIVE" ]] ||
+      die "The active and displaced folders do not match the journal."
+    verify_saved "$N_SOURCE"
+  fi
+  if [[ ! -f "$N_DIR/window-requested" ]]; then
+    if open "$APP"; then record "$N_DIR/window-requested" yes
+    else echo "Open Accomplice from Applications."; fi
+  fi
+  finish_numbered_start "$N_DIR" "$N_ACTION" "$N_ACTION"
+}

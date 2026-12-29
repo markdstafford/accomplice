@@ -297,6 +297,12 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `apps/service/src/background-intent.ts` checks the same record at installed boot only;
   development ignores the intent but shares the account lock. `apps/mac/src/connection/controller.ts` handles the native lifecycle
   before HTTP, and `settings/background-service.tsx` provides the offline controls.
+- `connection/maintenance.rs` supplies the pinned Terminal coordinator's checked
+  directory exchange, normal window quit, stop receipt and instance-bound start approval.
+- `tools/reingestion/numbered.sh` replays the journal under the fixed Terminal lock;
+  `numbered-files.mjs` handles durable records, recovery inventory and volume budgets.
+  `apps/service/src/replacement-stop.ts` gates replacement startup and publishes a receipt
+  only after boot's cleanup and writer checkpoint succeed.
 - `connection/installed_health.rs` qualifies numbered health against the registered
   process birth time, executable mapping and loopback listener before and after the
   authenticated request. The WebView uses this probe, not fallback SDK health, when

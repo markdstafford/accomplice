@@ -5,6 +5,7 @@ export interface ConnectionInfo {
   secret: string | null;
   installedRelease?: string;
   replacementPending?: boolean;
+  recoveredUpdate?: boolean;
 }
 
 export type PowerEvent = 'will-sleep' | 'did-wake';
@@ -38,6 +39,10 @@ export interface NativeClient {
   copyStartCommand?(): Promise<void>;
   connectionInfo(): Promise<ConnectionInfo>;
   startService(): Promise<void>;
+  replacementDisplay?(): Promise<{
+    savingVersion?: string | null;
+    backupVerified: boolean;
+  }>;
   installedHealth?(): Promise<HealthResponse | null>;
   showInApplications?(): Promise<void>;
   openSource?(url: string): Promise<void>;
@@ -97,6 +102,9 @@ export const nativeClient: NativeClient = {
   },
   async startService() {
     return tauri().core.invoke('start_service');
+  },
+  async replacementDisplay() {
+    return tauri().core.invoke('replacement_display');
   },
   async installedHealth() {
     return tauri().core.invoke('installed_health');

@@ -18,18 +18,24 @@ import { sql } from 'drizzle-orm';
 import { afterEach, expect, test } from 'vitest';
 import {
   browseCoverage,
+  certifyBrowseRouting,
   browseRoutingCertified,
 } from '@accomplice/conversations';
-import { ApplicationDatabase, readViewReadFence } from '@accomplice/store';
+import {
+  ApplicationDatabase,
+  inspectInstalledRelease,
+  readViewReadFence,
+} from '@accomplice/store';
 import { chooseModel } from './ai-setup.test-support.js';
 import {
   installedBrowseAllowed,
   persistPreparationBlocker,
   prepareBrowseRouting,
+  prepareNumberedStorage,
   restoreBrowseRoutingBackup,
 } from './browse-preparation.js';
 import { acquireLocks } from './lock.js';
-import { canonicalDirectory } from './settings.js';
+import { canonicalDirectory, privateMaintenanceDirectory } from './settings.js';
 import { boot } from './boot.js';
 
 const migrationsFolder = fileURLToPath(
@@ -41,7 +47,7 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true });
 });
 
-function legacyStore(migration = 34) {
+function legacyStore(migration = 34, withHistory = true) {
   const home = mkdtempSync(join(tmpdir(), 'browse-preparation-'));
   roots.push(home);
   const account = canonicalDirectory(home);
@@ -56,11 +62,12 @@ function legacyStore(migration = 34) {
   const db = new ApplicationDatabase(path);
   db.migrate(migrations);
   chmodSync(path, 0o600);
-  db.transaction((tx) => {
-    tx.db.run(
-      sql`INSERT INTO lifecycle_rows (address, topology) VALUES ('row', 1)`,
-    );
-    tx.db.run(sql`
+  if (withHistory)
+    db.transaction((tx) => {
+      tx.db.run(
+        sql`INSERT INTO lifecycle_rows (address, topology) VALUES ('row', 1)`,
+      );
+      tx.db.run(sql`
     INSERT INTO conversation_history (id, time, log_position, kind, reason, affected, support, delta)
     VALUES ('access', 0, 1, 'visibility', 'place-access', '[]', '[]',
       ${JSON.stringify({
@@ -71,7 +78,7 @@ function legacyStore(migration = 34) {
         })),
       })})
   `);
-  });
+    });
   const authority = db.readCommitted(readViewReadFence);
   db.close();
   const hold = () =>
@@ -717,4 +724,63 @@ test('a damaged current pair does not prune the aside or mutate the database', a
   expect(existsSync(record)).toBe(true);
   expect(readFileSync(join(previous, 'verified.json'), 'utf8')).toBe(old);
   expect(protectedState(path)).toEqual(before);
+});
+
+function numberedStorageFixture() {
+  const { home, account, path } = legacyStore(52, false);
+  const database = new ApplicationDatabase(path);
+  try {
+    database.transaction(certifyBrowseRouting);
+  } finally {
+    database.close();
+  }
+  const maintenance = privateMaintenanceDirectory(home);
+  const run = (version: string, check = () => {}, beforeWrite = () => {}) =>
+    prepareNumberedStorage(
+      account,
+      account,
+      maintenance,
+      path,
+      version,
+      check,
+      beforeWrite,
+    );
+  return { account, path, maintenance, run };
+}
+
+test('numbered startup retains the legacy floor when the checked snapshot fails', async () => {
+  const { path, run } = numberedStorageFixture();
+  await expect(
+    run('1.0.0', () => {
+      throw new Error('injected backup failure');
+    }),
+  ).rejects.toThrow('backup_failed');
+  expect(inspectInstalledRelease(path, '1.0.0').minimum).toBeUndefined();
+});
+
+test('numbered startup archives only a plain stale legacy refusal after successful enrollment', async () => {
+  const { account, maintenance, path, run } = numberedStorageFixture();
+  persistPreparationBlocker(account);
+  await run('1.0.0');
+  expect(inspectInstalledRelease(path, '1.0.0').minimum).toBe('1.0.0');
+  expect(existsSync(join(account, 'browse-preparation.json'))).toBe(false);
+  expect(
+    readdirSync(maintenance).some((entry) =>
+      entry.startsWith('legacy-refusal-'),
+    ),
+  ).toBe(true);
+});
+
+test('numbered startup does not clear a refusal on interrupted enrollment', async () => {
+  const { account, path, run } = numberedStorageFixture();
+  persistPreparationBlocker(account);
+  await expect(
+    run('1.0.0', undefined, () => {
+      throw new Error('injected enrollment fault');
+    }),
+  ).rejects.toThrow('injected enrollment fault');
+  expect(inspectInstalledRelease(path, '1.0.0').minimum).toBeUndefined();
+  expect(existsSync(join(account, 'browse-preparation.json'))).toBe(true);
+  mkdirSync(join(account, 'browse-routing-preparation.partial'));
+  await expect(run('1.0.0')).rejects.toThrow('migration_failed');
 });

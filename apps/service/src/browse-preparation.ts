@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { sql } from 'drizzle-orm';
 import Sqlite from 'better-sqlite3';
@@ -196,6 +196,97 @@ async function staleNumberedRefusal(
   return true;
 }
 
+/** Called with both ownership locks, a maintenance hold and no live writer. */
+export async function saveNumberedRecovery(
+  filename: string,
+  destination: string,
+  version: string,
+  check: () => void,
+) {
+  const source = inspectInstalledRelease(filename, version);
+  if (!source.minimum) throw new Error('invalid_backup');
+  const database = openReadOnly(filename, true);
+  try {
+    if (!database.readCommitted(browseRoutingCertified))
+      throw new Error('invalid_certificate');
+    const committed = database.readCommitted(boundary);
+    await database.backup(destination, () => {
+      check();
+      return 128;
+    });
+    chmodSync(destination, 0o600);
+    await checkBackup(
+      destination,
+      dirname(destination),
+      committed,
+      check,
+      async (copy) => {
+        if (!same(source, inspectInstalledRelease(copy, version)))
+          throw new Error('invalid_backup');
+      },
+    );
+    syncPath(destination);
+    atomicRecord(
+      dirname(dirname(destination)),
+      'startup-copy.json',
+      JSON.stringify({
+        version,
+        source,
+        committed,
+        original: await sqliteFilesDigest(filename),
+        snapshot: await checksum(destination),
+      }),
+    );
+  } finally {
+    database.close();
+  }
+}
+
+async function sqliteFilesDigest(filename: string) {
+  return Promise.all(
+    [filename, filename + '-wal'].map(async (path) =>
+      exists(path) && lstatSync(path).size !== 0 ? await checksum(path) : null,
+    ),
+  );
+}
+
+async function matchesNumberedRecovery(
+  maintenance: string,
+  filename: string,
+  version: string,
+  source: ReturnType<typeof inspectInstalledRelease>,
+  committed: Boundary,
+) {
+  try {
+    const pending = join(maintenance, 'pending.json');
+    privatePath(pending);
+    const tx = JSON.parse(readFileSync(pending, 'utf8'));
+    if (
+      tx.command !== 'update' ||
+      tx.phase !== 'start' ||
+      tx.version !== version ||
+      typeof tx.id !== 'string' ||
+      !/^[a-f0-9-]{36}$/.test(tx.id)
+    )
+      return false;
+    const root = join(maintenance, 'transactions', tx.id);
+    const manifest = join(root, 'verified.json');
+    const backup = join(root, 'data/accomplice.sqlite');
+    const record = join(root, 'startup-copy.json');
+    for (const path of [manifest, backup, record]) privatePath(path);
+    const evidence = JSON.parse(readFileSync(record, 'utf8'));
+    return (
+      evidence.version === version &&
+      same(source, evidence.source) &&
+      same(committed, evidence.committed) &&
+      same(evidence.original, await sqliteFilesDigest(filename)) &&
+      evidence.snapshot === (await checksum(backup))
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Startup already holds fixed and v1 ownership; no product connection is open. */
 export async function prepareNumberedStorage(
   account: string,
@@ -204,11 +295,13 @@ export async function prepareNumberedStorage(
   filename: string,
   version: string,
   check: () => void,
+  beforeWrite: () => void = () => {},
 ) {
   const stale = await staleNumberedRefusal(account, data);
   if (!exists(filename)) {
     if (stale) throw new StorageReleaseError('migration_failed');
     check();
+    beforeWrite();
     authorizeInstalledRelease(filename, version);
     return;
   }
@@ -231,7 +324,14 @@ export async function prepareNumberedStorage(
         throw new StorageReleaseError('migration_failed');
       if (
         !source.minimum ||
-        compareReleaseVersions(version, source.minimum) > 0
+        (compareReleaseVersions(version, source.minimum) > 0 &&
+          !(await matchesNumberedRecovery(
+            maintenance,
+            filename,
+            version,
+            source,
+            database.readCommitted(boundary),
+          )))
       ) {
         try {
           const needed =
@@ -284,6 +384,7 @@ export async function prepareNumberedStorage(
     }
   }
   check();
+  beforeWrite();
   authorizeInstalledRelease(filename, version);
   if (stale) {
     renameSync(
@@ -615,7 +716,7 @@ export async function prepareBrowseRouting(
       // Estimate normalized payload plus indexes/WAL from actual bounded
       // ledger pages. No content is printed, and the estimate is not a quota.
       let encoded = 0;
-      for (let after = 0; after < snapshot.through; ) {
+      for (let after = 0; after < snapshot.through;) {
         check();
         const page = database.readCommitted((db) =>
           db.all<{ sequence: number; bytes: number }>(sql`

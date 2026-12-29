@@ -3,6 +3,7 @@ fn main() {
         "connection_info",
         "start_service",
         "installed_health",
+        "replacement_display",
         "show_in_applications",
         "background_status",
         "remove_background_service",

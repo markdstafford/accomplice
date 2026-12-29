@@ -6,6 +6,7 @@
     "allow-connection-info",
     "allow-start-service",
     "allow-installed-health",
+    "allow-replacement-display",
     "allow-show-in-applications",
     "allow-background-status",
     "allow-remove-background-service",

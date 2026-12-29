@@ -305,6 +305,16 @@ Accomplice may not help if managed settings deny the check or no compatibility f
 - Numbered control and writer ownership use the private maintenance sibling.
   The pending marker is a stop sign for GUI starts; the GUI does not perform
   replay or release a maintenance hold.
-- The numbered filesystem exchange, transaction journal, matched restore and
-  stop receipt protocol are not implemented here. Do not use a numbered build
-  to qualify #259 or start release distribution until those are in place.
+- Terminal serializes mutations with a kernel lock on the fixed
+  Accomplice-maintenance inode. Its numbered journal records the canonical
+  and staged identities before calling the verified pinned bundle for
+  same-volume exchange. The displaced bundle remains in a private
+  Applications-volume directory without an app suffix.
+- The v1 hold still stops legacy services. A numbered writable job also
+  needs a synced nonce-bound stop receipt, a proved exit and both ownership
+  locks free before it is safe to copy. Restore keeps the entire displaced
+  folder intact and completes both swaps under the hold. Native start approval
+  names the specific launched PID and start time; RunAtLoad is not a grant.
+- See [numbered updates and recovery](installed-setup.md#numbered-updates-and-recovery)
+  for the commands and interruption outcomes. Real launch rebinding,
+  approval continuity and Keychain continuity remain owner acceptance checks.

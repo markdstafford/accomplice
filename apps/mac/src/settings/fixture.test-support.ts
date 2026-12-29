@@ -133,6 +133,7 @@ export function createSettingsFixture(
     connectionInfo: async () => ({
       baseUrl: 'http://127.0.0.1:43127',
       secret: 'A'.repeat(43),
+      ...(query.has('recovered') && { recoveredUpdate: true }),
     }),
     startService: async () => {},
     openSlackSetup: async () => {},

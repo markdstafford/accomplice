@@ -36,9 +36,11 @@ export interface ConnectionState {
   guidance?: string;
   background?: BackgroundStatus | 'invalid';
   failure?: 'view';
+  recoveredUpdate?: boolean;
   replacement?:
-    | { state: 'getting-ready'; version: string }
-    | { state: 'wrong-copy' | 'migration-failed' };
+    | { state: 'getting-ready' | 'saving-copy'; version: string }
+    | { state: 'wrong-copy' }
+    | { state: 'migration-failed'; backupVerified?: boolean };
 }
 
 interface Attempt {
@@ -56,10 +58,7 @@ interface Attempt {
 type ConnectionDiagnostic =
   | {
       code:
-        | 'start-requested'
-        | 'agent-absent'
-        | 'reconnect'
-        | 'deadline-exceeded';
+        'start-requested' | 'agent-absent' | 'reconnect' | 'deadline-exceeded';
     }
   | { code: 'ready'; elapsedMs: number }
   | { code: 'resnapshot'; reason: SnapshotRequiredReason };
@@ -128,6 +127,7 @@ export class ConnectionController {
   #starting = false;
   #installedRelease: string | undefined;
   #replacementPending = false;
+  #recoveredUpdate = false;
 
   constructor(
     private readonly native: NativeClient,
@@ -234,7 +234,7 @@ export class ConnectionController {
       () => this.native.backgroundStatus!(),
     )
       .then(
-        (status) => {
+        async (status) => {
           if (generation !== this.#generation || this.#asleep) return false;
           const changed = this.#background !== status;
           this.#background = status;
@@ -243,6 +243,31 @@ export class ConnectionController {
               this.#cancel();
               this.view.pause();
               this.#publish(status);
+            }
+            if (
+              status === 'maintenance-hold' &&
+              this.native.replacementDisplay
+            ) {
+              const display = await bounded(
+                new AbortController().signal,
+                callMs,
+                () => this.native.replacementDisplay!(),
+              ).catch(() => undefined);
+              if (
+                generation === this.#generation &&
+                this.state.get().phase === status
+              ) {
+                const state = this.state.get();
+                if (display?.savingVersion)
+                  this.state.set({
+                    ...state,
+                    replacement: {
+                      state: 'saving-copy',
+                      version: display.savingVersion,
+                    },
+                  });
+                else if (state.replacement) this.#publish(status);
+              }
             }
             return false;
           }
@@ -309,6 +334,7 @@ export class ConnectionController {
       ...(this.#background ? { background: this.#background } : {}),
       ...(guidance ? { guidance } : {}),
       ...(failure ? { failure } : {}),
+      ...(this.#recoveredUpdate ? { recoveredUpdate: true } : {}),
     });
   }
 
@@ -427,6 +453,7 @@ export class ConnectionController {
     this.#origin = origin;
     this.#installedRelease = info.installedRelease;
     this.#replacementPending = info.replacementPending === true;
+    this.#recoveredUpdate = info.recoveredUpdate === true;
     if (this.#secret === info.secret) return;
     this.#attention?.dispose();
     this.view.clear();
@@ -570,14 +597,28 @@ export class ConnectionController {
             return;
           }
           if (this.#installedRelease && health.status === 'error') {
+            const migration = health.reason === 'migration_failed';
+            const display = migration
+              ? await bounded(
+                  signal,
+                  callMs,
+                  () =>
+                    this.native.replacementDisplay?.() ??
+                    Promise.resolve(undefined),
+                ).catch(() => undefined)
+              : undefined;
+            if (!this.#current(attempt)) return;
             this.#end(
               'unavailable',
               'Run tools/reingestion/installed.sh check for recovery instructions.',
             );
-            if (health.reason === 'migration_failed')
+            if (migration)
               this.state.set({
                 ...this.state.get(),
-                replacement: { state: 'migration-failed' },
+                replacement: {
+                  state: 'migration-failed',
+                  ...(display?.backupVerified && { backupVerified: true }),
+                },
               });
             return;
           }

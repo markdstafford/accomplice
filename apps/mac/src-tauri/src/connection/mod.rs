@@ -4,8 +4,11 @@ mod installed_bearer;
 mod installed_health;
 mod intent;
 mod keychain;
+mod maintenance;
 
-pub use installed::cli as maintenance_cli;
+pub fn maintenance_cli(args: &[std::ffi::OsString]) -> Option<Result<(), NativeError>> {
+    maintenance::cli(args).or_else(|| installed::cli(args))
+}
 pub use installed::release_version;
 mod settings;
 mod supervisor;
@@ -86,6 +89,8 @@ pub struct ConnectionInfo {
     installed_release: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     replacement_pending: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovered_update: Option<bool>,
 }
 
 #[tauri::command]
@@ -98,16 +103,18 @@ pub async fn connection_info<R: tauri::Runtime>(
     let installed = connection.installed;
     spawn_blocking(move || {
         let mut replacement_pending = None;
+        let mut recovered_update = None;
         if installed {
             let account = intent::Account::current()?;
             if account.read()? != intent::Intent::Enabled {
                 return Err(NativeError::BackgroundServiceOff);
             }
-            if account.preparation_required()? {
+            if release_version() == "0.0.0" && account.preparation_required()? {
                 return Err(NativeError::PreparationRequired);
             }
             if release_version() != "0.0.0" {
                 replacement_pending = Some(account.update_pending()?);
+                recovered_update = Some(account.data_dir().join("recovered-update.json").is_file());
             }
         }
         Ok(ConnectionInfo {
@@ -115,7 +122,80 @@ pub async fn connection_info<R: tauri::Runtime>(
             secret: keychain::local_access_secret()?,
             installed_release: replacement_pending.map(|_| release_version()),
             replacement_pending,
+            recovered_update,
         })
+    })
+    .await
+    .map_err(|_| NativeError::Internal)?
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplacementDisplay {
+    saving_version: Option<String>,
+    backup_verified: bool,
+}
+
+#[tauri::command]
+pub async fn replacement_display<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    connection: State<'_, Connection>,
+) -> Result<ReplacementDisplay, NativeError> {
+    main_window(&window)?;
+    if !connection.installed {
+        return Ok(ReplacementDisplay::default());
+    }
+    spawn_blocking(|| {
+        let account = intent::Account::current()?;
+        let pending = maintenance::transaction(&account)?;
+        let mut display = ReplacementDisplay::default();
+        if let Some(tx) = pending {
+            let verified = account
+                .maintenance_dir()
+                .join("transactions")
+                .join(&tx.id)
+                .join("verified.json");
+            display.backup_verified = tx.phase == "start" && verified.is_file();
+            if tx.phase == "drain"
+                && tx.command == "update"
+                && account.read()? == intent::Intent::MaintenanceHold
+                && maintenance::terminal_active(&account)
+            {
+                display.saving_version = Some(tx.version);
+            }
+        } else {
+            // After a typed failure Terminal retires the pending journal but
+            // preserves the checked recovery record for this canonical target.
+            let fixed = account.maintenance_dir();
+            if let Ok(id) = std::fs::read_to_string(fixed.join("latest-update")) {
+                let id = id.trim();
+                if id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+                    let saved = fixed.join("transactions").join(id);
+                    if let Ok(Some(tx)) = maintenance::read::<maintenance::Transaction>(
+                        &saved.join("finished.json"),
+                        account.uid,
+                    ) {
+                        display.backup_verified = tx.phase == "start"
+                            && tx.version == release_version()
+                            && saved.join("verified.json").is_file();
+                    }
+                }
+            }
+            if !display.backup_verified {
+                let home = settings::account_home(account.uid)?;
+                if let Ok(path) =
+                    std::fs::read_to_string(home.join("accomplice-installed/updating"))
+                {
+                    let path = std::path::Path::new(path.trim());
+                    display.backup_verified = path.parent()
+                        == Some(&home.join("accomplice-installed"))
+                        && path.join("data").is_dir()
+                        && path.join("old-app").is_dir()
+                        && path.join("start-requested").is_file();
+                }
+            }
+        }
+        Ok(display)
     })
     .await
     .map_err(|_| NativeError::Internal)?

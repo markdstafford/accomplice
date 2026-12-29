@@ -278,6 +278,45 @@ only in the newer data, which is kept.
 Each update keeps its copy in `~/accomplice-installed/update-…`. It takes little room at first and
 more as the data changes. Delete old ones by hand, but never the newest.
 
+## Numbered updates and recovery
+
+Run the same update command from Terminal when Applications already has a numbered
+build. Use a signed image with the same Keychain helper and a strictly newer version.
+The app can stay open while the image is checked. It will save a recovery copy,
+ask the window to quit, and reopen the new app from Applications.
+
+    tools/reingestion/installed.sh update /absolute/path/to/Accomplice.dmg
+    tools/reingestion/installed.sh check
+
+Keep the recovery ID printed in Terminal. The saved app and data are retained as a
+pair. To put the preceding numbered pair back, use:
+
+    tools/reingestion/installed.sh undo-update
+
+To open that saved data with a fixed build instead, use the printed ID:
+
+    tools/reingestion/installed.sh restore-update RECOVERY_ID /absolute/path/to/Fixed-Accomplice.dmg
+
+The fixed build must be newer than the failed build and meet the live data floor.
+Both recovery commands name the saved and displaced locations before asking you to
+confirm. The displaced data stays intact; it is not merged. AI is off in the restored
+data. Settings › AI explains the risk of another charge before enabling it. Use the
+first-update undo instructions above for a copy saved before the first numbered build.
+
+| What happened | What to run |
+| --- | --- |
+| Interrupted during checking or staging | Run the original update. The installed copy has not changed. |
+| Interrupted during drain, backup or quit | Run the original update to resume the old app. Once it is ready, run the update again to make a new attempt. |
+| Interrupted at app exchange | Run the original update. It checks which copy is in Applications and either resumes the old pair or continues with the new pair. |
+| Interrupted after exchange or during startup | Start with `check`. If it says the job is stopped, rerun the original update. If the job is still preparing data, wait and run `check` again. |
+| Older copy proved | Quit Accomplice, restart your Mac, open Accomplice from Applications, then run `check`. Rerun the recorded command if instructed. |
+| Checked migration failure | Use `undo-update` or `restore-update` with the recorded recovery ID and a fixed image. Do not repeatedly start the failed writer. |
+| Interrupted during either recovery | Quit the window and rerun the same recovery command, with the same ID for fixed restore. Do not move the saved or displaced folders. |
+
+Opening a window or logging back in does not finish an interrupted handoff. `check`
+never exchanges files or requests a start. `go-back` and `prepare` cannot bypass
+an unfinished transaction.
+
 ## Go back
 
 This returns to exactly what you had before installing, including the development service. Quit

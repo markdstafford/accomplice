@@ -1,5 +1,6 @@
+import process from 'node:process';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -14,6 +15,7 @@ import {
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, URL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
 import {
@@ -34,12 +36,14 @@ function setUp(t) {
   const mac = practice(root);
   const run = (file, args) =>
     new Promise((resolve) => {
-      execFile(
+      const child = execFile(
         ...confined(root, file, args),
         { env: mac.env, cwd: root },
         (error, stdout, stderr) =>
           resolve({ ok: !error, text: stdout + stderr }),
       );
+      child.stdin.on('error', () => {});
+      child.stdin.end('y\n');
     });
   const pass = async (...args) => {
     const result = await run('/bin/bash', [mac.script, ...args]);
@@ -440,6 +444,266 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     assert.match(calls, /--args=--installed-app .*Accomplice\.app as A{40}/);
   });
 
+  const numberedImage = (mac, version) =>
+    mac.image('release-' + version, 'helper one', 'one', version);
+  const statePath = (mac, name) => join(mac.root, 'state', name);
+  const remove = (mac, name) => rmSync(statePath(mac, name), { force: true });
+  const starts = (mac) =>
+    readFileSync(statePath(mac, 'calls'), 'utf8')
+      .split('\n')
+      .filter((call) => call === 'dispatched').length;
+  const recovery = (mac) =>
+    readFileSync(
+      join(mac.profiles, 'Accomplice-maintenance/latest-update'),
+      'utf8',
+    ).trim();
+  const addA = async (mac) => {
+    await mac.install();
+    await mac.pass('update', numberedImage(mac, '1.0.0'));
+  };
+  const assertAI = (path, expected) => {
+    const db = new DatabaseSync(join(path, 'accomplice.sqlite'), {
+      readOnly: true,
+    });
+    try {
+      assert.equal(
+        db.prepare('SELECT enabled FROM ai_language_settings WHERE id=1').get()
+          .enabled,
+        expected,
+      );
+    } finally {
+      db.close();
+    }
+  };
+
+  test('numbered A to B exchanges a checked pair; undo returns A without reactivating legacy undo', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    database(mac.data, 'made with A');
+    await mac.refuse(
+      /strictly newer/,
+      'update',
+      numberedImage(mac, '1.0.0+other'),
+    );
+    await mac.pass('update', numberedImage(mac, '1.1.0'));
+    database(mac.data, 'made with B');
+    assert.match(
+      await mac.pass('undo-update'),
+      /Saved data:.*\\nDisplaced app:.*\\nDisplaced data:/,
+    );
+    assert.equal(mac.version(), 'release-1.0.0');
+    assert.deepEqual(notes(mac.data), ['imported', 'made with A']);
+    assertAI(mac.data, 0);
+    const [displaced] = mac.kept('Accomplice-displaced-');
+    assert.deepEqual(notes(join(mac.profiles, displaced)), [
+      'imported',
+      'made with A',
+      'made with B',
+    ]);
+    await mac.refuse(/no update to undo/i, 'undo-update');
+  });
+
+  test('a backup abort preserves the first update pointer', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    mac.put('state/fail-backup');
+    await mac.refuse(
+      /backup_failed.*\\n.*old app and data are unchanged/s,
+      'update',
+      numberedImage(mac, '1.1.0'),
+    );
+    assert.equal(mac.version(), 'release-1.0.0');
+    assert.equal(mac.running(), true);
+    await mac.pass('undo-update');
+    assert.equal(mac.version(), 'first');
+  });
+
+  for (const from of ['legacy', 'numbered']) {
+    for (const cut of [
+      'fail-request-start-after-replacement',
+      'fail-after-release',
+      'exit-after-request',
+    ]) {
+      test(
+        from + ' start replay after ' + cut + ' issues exactly one request',
+        async (t) => {
+          const mac = setUp(t);
+          if (from === 'legacy') await mac.install();
+          else await addA(mac);
+          mac.put('state/clock');
+          mac.put('state/' + cut);
+          await mac.refuse(
+            /start request|Startup could not be confirmed/,
+            'update',
+            numberedImage(mac, '2.0.0'),
+          );
+          const before = starts(mac);
+          await mac.refuse(/stopped.*update/, 'check');
+          await mac.refuse(/unfinished/, 'go-back');
+          await mac.open();
+          assert.equal(starts(mac), before);
+          remove(mac, cut);
+          await mac.pass('update');
+          assert.equal(starts(mac) - before, 1);
+          await mac.pass('check');
+          assert.equal(starts(mac) - before, 1);
+        },
+      );
+    }
+  }
+
+  for (const source of ['legacy', 'numbered']) {
+    test(
+      source + ' slow startup is not retried and check completes on ready',
+      async (t) => {
+        const mac = setUp(t);
+        if (source === 'legacy') await mac.install();
+        else await addA(mac);
+        mac.put('state/clock');
+        mac.put('state/health', 'updating');
+        await mac.refuse(
+          /still getting your data ready/,
+          'update',
+          numberedImage(mac, '2.0.0'),
+        );
+        const before = starts(mac);
+        await mac.refuse(/still getting your data ready/, 'update');
+        await mac.refuse(/still getting your data ready/, 'check');
+        assert.equal(starts(mac), before);
+        remove(mac, 'health');
+        await mac.pass('check');
+      },
+    );
+  }
+
+  test('exchange replay distinguishes the old canonical app from an already swapped target', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    const image = numberedImage(mac, '1.1.0');
+    mac.put('state/fail-exchange-app');
+    await mac.refuse(/exchange_failed/, 'update', image);
+    assert.equal(mac.version(), 'release-1.0.0');
+    await mac.refuse(/handoff is unfinished/, 'check');
+    await mac.refuse(/old app and data are unchanged/, 'update');
+    remove(mac, 'fail-exchange-app');
+    mac.put('state/interrupt-exchange-app');
+    await mac.refuse(/exchange_failed/, 'update', image);
+    assert.equal(mac.version(), 'release-1.1.0');
+    await mac.refuse(/unfinished/, 'undo-update');
+    await mac.pass('update');
+    await mac.pass('undo-update');
+    assert.equal(mac.version(), 'release-1.0.0');
+  });
+
+  test('fixed restore replays a data-only exchange and leaves the displaced folder intact', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    database(mac.data, 'before B');
+    const db = new DatabaseSync(join(mac.data, 'accomplice.sqlite'));
+    db.exec('UPDATE ai_language_settings SET enabled=1 WHERE id=1');
+    db.close();
+    mac.put('state/health', 'migration_failed');
+    await mac.refuse(
+      /migration_failed.*restore-update/s,
+      'update',
+      numberedImage(mac, '1.1.0'),
+    );
+    const id = recovery(mac);
+    database(mac.data, 'displaced');
+    await mac.refuse(
+      /strictly newer/,
+      'restore-update',
+      id,
+      numberedImage(mac, '1.0.1'),
+    );
+    mac.put('state/interrupt-exchange-data');
+    const fixed = numberedImage(mac, '1.2.0');
+    await mac.refuse(/exchange_failed/, 'restore-update', id, fixed);
+    assert.equal(mac.version(), 'release-1.1.0');
+    await mac.refuse(/restore-update/, 'check');
+    assertAI(mac.data, 0);
+    assert.equal(mac.running(), false);
+    const [displaced] = mac.kept('Accomplice-displaced-');
+    assert.deepEqual(notes(join(mac.profiles, displaced)), [
+      'imported',
+      'before B',
+      'displaced',
+    ]);
+    assertAI(join(mac.profiles, displaced), 1);
+    remove(mac, 'health');
+    remove(mac, 'interrupt-exchange-data');
+    await mac.pass('restore-update', id);
+    assert.equal(mac.version(), 'release-1.2.0');
+    assert.deepEqual(notes(mac.data), ['imported', 'before B']);
+    assertAI(mac.data, 0);
+    assert.equal(
+      JSON.parse(readFileSync(join(mac.data, 'recovered-update.json')))
+        .recoveryId,
+      id,
+    );
+  });
+
+  test('numbered undo also resumes when data was swapped but the app was not', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    await mac.pass('update', numberedImage(mac, '2.0.0'));
+    database(mac.data, 'newer only');
+    mac.put('state/fail-exchange-app');
+    await mac.refuse(/exchange_failed/, 'undo-update');
+    assert.equal(mac.version(), 'release-2.0.0');
+    const count = starts(mac);
+    await mac.open();
+    await mac.refuse(/undo-update/, 'check');
+    assert.equal(starts(mac), count);
+    remove(mac, 'fail-exchange-app');
+    await mac.pass('undo-update');
+    assert.equal(mac.version(), 'release-1.0.0');
+    assert.deepEqual(notes(mac.data), ['imported']);
+  });
+
+  test('an interrupted drain, missing stop receipt and refusing window do not publish a replacement', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    const image = numberedImage(mac, '2.0.0');
+    const count = starts(mac);
+    mac.put('state/fail-replay-before-drain');
+    await mac.refuse(/cut-before-drain/, 'update', image);
+    await mac.open();
+    assert.equal(starts(mac), count);
+    await mac.refuse(/handoff is unfinished/, 'check');
+    remove(mac, 'fail-replay-before-drain');
+    await mac.refuse(/old app and data are unchanged/, 'update');
+    mac.put('state/stop-no-receipt');
+    await mac.refuse(/stop_timeout/, 'update', image);
+    remove(mac, 'stop-no-receipt');
+    mac.put('state/window-refuses');
+    await mac.refuse(/window_open/, 'update', image);
+    assert.equal(mac.version(), 'release-1.0.0');
+    assert.equal(mac.running(), true);
+    assert.equal(
+      existsSync(join(mac.profiles, 'Accomplice-maintenance/latest-update')),
+      false,
+    );
+  });
+
+  test('a running unverified job is never restarted by update or check', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    mac.put('state/clock');
+    mac.put('state/health', 'uncertain');
+    await mac.refuse(
+      /Startup could not be confirmed/,
+      'update',
+      numberedImage(mac, '2.0.0'),
+    );
+    const count = starts(mac);
+    await mac.refuse(/Startup could not be confirmed/, 'update');
+    await mac.refuse(/Startup could not be confirmed/, 'check');
+    assert.equal(starts(mac), count);
+    remove(mac, 'health');
+    await mac.pass('check');
+  });
+
   test('the spare-account check runs across a new login, and cleans up', async (t) => {
     const mac = setUp(t);
     const spare = (command, answers = '') =>
@@ -450,6 +714,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
           (error, stdout, stderr) =>
             resolve({ ok: !error, text: stdout + stderr }),
         );
+        child.stdin.on('error', () => {});
         child.stdin.on('error', () => {});
         child.stdin.end(answers);
       });
@@ -484,4 +749,61 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     assert.equal(end.text.match(/PASS/g).length, 7);
     assert.equal(mac.version(), 'december');
   });
+});
+
+test('numbered file records reject equal releases and verify the published product inventory', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'numbered-records-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const helper = fileURLToPath(
+    new URL('../reingestion/numbered-files.mjs', import.meta.url),
+  );
+  const run = (...args) =>
+    spawnSync(process.execPath, [helper, ...args], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+  assert.equal(run('greater', '2.0.0-rc.10', '2.0.0-rc.2').status, 0);
+  assert.equal(run('greater', '2.0.0+new', '2.0.0+old').status, 1);
+  const id = run('id').stdout.trim();
+  assert.equal(
+    run(
+      'pending',
+      'pending.json',
+      'update',
+      id,
+      'drain',
+      'abcdef',
+      'defabc',
+      'defabc',
+      '2.0.0',
+      '-',
+      '-',
+      '-',
+    ).status,
+    0,
+  );
+  assert.equal(run('phase', 'pending.json', 'exchange', '1:2', '-').status, 0);
+  assert.equal(run('read', 'pending.json', 'liveData').stdout.trim(), '1:2');
+  database(join(dir, 'live'), 'fixture');
+  writeFileSync(join(dir, 'live', 'accomplice.sqlite-wal'), 'must not travel');
+  writeFileSync(
+    join(dir, 'live', 'background-service.json'),
+    'must not travel',
+  );
+  writeFileSync(join(dir, 'live', 'settings.json'), '{}');
+  assert.equal(run('product-copy', 'live', 'saved').status, 0);
+  assert.deepEqual(readdirSync(join(dir, 'saved')), ['settings.json']);
+  assert.equal(
+    run('seal', 'saved', 'verified.json', 'abcdef', 'defabc', '1:2').status,
+    0,
+  );
+  assert.equal(
+    run('verify', 'saved', 'verified.json', 'abcdef', 'defabc').status,
+    0,
+  );
+  writeFileSync(join(dir, 'saved', 'settings.json'), '{"changed":true}');
+  assert.equal(
+    run('verify', 'saved', 'verified.json', 'abcdef', 'defabc').status,
+    1,
+  );
 });

@@ -109,12 +109,18 @@ export function contentState(
   view: ViewPresentation,
   empty?: EmptyContext,
 ) {
-  if (state.replacement?.state === 'getting-ready')
+  if (
+    state.replacement?.state === 'getting-ready' ||
+    state.replacement?.state === 'saving-copy'
+  )
     return {
       kind: 'replacement',
       status: 'loading',
       title: `Updating to Accomplice ${state.replacement.version}`,
-      detail: 'Getting your data ready…',
+      detail:
+        state.replacement.state === 'saving-copy'
+          ? 'Saving a copy of your data…'
+          : 'Getting your data ready…',
     } as const;
   if (state.replacement?.state === 'wrong-copy')
     return {
@@ -122,14 +128,16 @@ export function contentState(
       status: 'wrong-copy',
       title: 'An older copy of Accomplice opened',
       detail:
-        'Quit Accomplice, restart your Mac, then open it from Applications.',
+        'The update is installed and your data is safe. Quit Accomplice, restart your Mac, then open it from Applications.',
     } as const;
   if (state.replacement?.state === 'migration-failed')
     return {
       kind: 'replacement',
       status: 'migration-failed',
       title: 'Accomplice couldn’t update your data',
-      detail: 'Check the saved copy before going back to the previous version.',
+      detail: state.replacement.backupVerified
+        ? 'The copy saved before the update is safe. You can go back to the previous version and keep working.'
+        : 'Check the saved copy before going back to the previous version.',
     } as const;
   if (state.phase === 'approval-required')
     return {

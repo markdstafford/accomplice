@@ -26,9 +26,9 @@ pub(super) fn require_canonical() -> Result<(), NativeError> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct ProcessIdentity {
-    pid: i32,
-    started: (u64, u64),
+pub(super) struct ProcessIdentity {
+    pub pid: i32,
+    pub started: (u64, u64),
     device: u64,
     inode: u64,
 }
@@ -71,27 +71,12 @@ fn process_path(pid: i32) -> Result<PathBuf, NativeError> {
     Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&path[..end])))
 }
 
-fn identity(uid: libc::uid_t, deadline: Instant) -> Result<ProcessIdentity, NativeError> {
+pub(super) fn writer_identity(
+    uid: libc::uid_t,
+    deadline: Instant,
+) -> Result<ProcessIdentity, NativeError> {
     let pid = agent_pid(uid, deadline)?.ok_or(NativeError::SupervisorUnavailable)?;
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-    // SAFETY: the kernel fills exactly a proc_bsdinfo when it returns this size.
-    let written = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size,
-        )
-    };
-    if written != size {
-        return Err(NativeError::SupervisorUnavailable);
-    }
-    let info = unsafe { info.assume_init() };
-    if info.pbi_uid != uid || info.pbi_pid != pid as u32 {
-        return Err(NativeError::SupervisorUnavailable);
-    }
+    let started = super::maintenance::process_start(pid, uid)?;
     let path = process_path(pid)?;
     if path != Path::new(NODE) {
         return if path.ends_with("Contents/Resources/service/bin/node") {
@@ -120,6 +105,17 @@ fn identity(uid: libc::uid_t, deadline: Instant) -> Result<ProcessIdentity, Nati
     if file != Some((metadata.dev(), metadata.ino())) {
         return Err(NativeError::WrongCopy);
     }
+    Ok(ProcessIdentity {
+        pid,
+        started,
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    })
+}
+
+fn identity(uid: libc::uid_t, deadline: Instant) -> Result<ProcessIdentity, NativeError> {
+    let writer = writer_identity(uid, deadline)?;
+    let pid = writer.pid;
     let sockets = lsof(
         &[
             "-nP",
@@ -137,12 +133,7 @@ fn identity(uid: libc::uid_t, deadline: Instant) -> Result<ProcessIdentity, Nati
     {
         return Err(NativeError::SupervisorUnavailable);
     }
-    Ok(ProcessIdentity {
-        pid,
-        started: (info.pbi_start_tvsec, info.pbi_start_tvusec),
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    })
+    Ok(writer)
 }
 
 #[derive(Debug, Deserialize, Serialize)]

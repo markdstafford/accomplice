@@ -1,3 +1,5 @@
+import console from 'node:console';
+import process from 'node:process';
 // Stand-ins for installed.sh, so a test or a rehearsal never reaches this account's
 // Applications folder, launch jobs, Keychain, port or data.
 //   node tools/verify/reingestion-installed.test-support.mjs <new empty folder>
@@ -5,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  constants,
   cpSync,
   mkdirSync,
   readFileSync,
@@ -17,7 +20,7 @@ import {
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const dev = 'com.accomplice.service.dev';
@@ -39,7 +42,18 @@ const programs = [
 ].map((name) => '/bin/' + name);
 for (const name of [
   ...['awk', 'basename', 'bsdtar', 'cmp', 'cut', 'dirname', 'ditto', 'env'],
-  ...['find', 'grep', 'head', 'id', 'mktemp', 'sed', 'seq', 'sort', 'sqlite3'],
+  ...[
+    'find',
+    'grep',
+    'head',
+    'id',
+    'mktemp',
+    'perl',
+    'sed',
+    'seq',
+    'sort',
+    'sqlite3',
+  ],
   ...[
     'stat',
     'sw_vers',
@@ -124,6 +138,13 @@ export function practice(folder) {
   // Each script names a real folder once. Without that line the copy would use the real one.
   const copy = (name, folders) => {
     let text = readFileSync(join(repo, 'tools/reingestion', name), 'utf8');
+    if (name === 'installed.sh') {
+      text = text.replace(
+        'PORT=43127',
+        'PORT=43127\n' +
+          'sleep() { if [[ -e "$HOME/../state/clock" ]]; then SECONDS=$((SECONDS + 5)); else command sleep "$@"; fi; }',
+      );
+    }
     for (const [variable, real] of folders) {
       const line = `\n${variable}=${real}\n`;
       if (!text.includes(line)) throw new Error(`${name} has no ${variable}`);
@@ -132,6 +153,15 @@ export function practice(folder) {
     return put('checkout/tools/reingestion/' + name, text, 0o700);
   };
   const script = copy('installed.sh', [['APPS', '/Applications']]);
+  for (const name of ['numbered.sh', 'numbered-files.mjs', 'release-files.mjs'])
+    put(
+      'checkout/tools/reingestion/' + name,
+      readFileSync(join(repo, 'tools/reingestion', name)),
+    );
+  put(
+    'checkout/tools/mac/release-version.mjs',
+    readFileSync(join(repo, 'tools/mac/release-version.mjs')),
+  );
   const spare = copy('spare-account.sh', [
     ['APPS', '/Applications'],
     ['SHARED', '/Users/Shared'],
@@ -157,10 +187,10 @@ export function practice(folder) {
 
   const bash = (body) => `#!/bin/bash
 S='${root}/state'; H='${home}'; APP='${app}'
-D="$H/Library/Application Support/Accomplice"; L="$H/Library/Logs/Accomplice"
+D="$H/Library/Application Support/Accomplice"; L="$H/Library/Logs/Accomplice"; M="$D-maintenance"
 next() { N=$(( $(cat "$S/n") + 1 )); echo $N >"$S/n"; }
 # Where an app is now, by its folder's inode, even if it was moved.
-place() { local C; for C in "$APP" "$H"/accomplice-installed/*/*; do
+place() { local C; for C in "$APP" "$H"/accomplice-installed/*/* "$APP"/../.accomplice-*/bundle; do
   if [[ -d "$C" && "$(/usr/bin/stat -f %i "$C")" == "$1" ]]; then echo "$C"; return; fi; done; }
 ${body}`;
   const stub = (name, body) => put('bin/' + name, bash(body), 0o700);
@@ -211,7 +241,7 @@ printf 'p%s\\nftxt\\nn/usr/lib/dyld\\nftxt\\nn%s/Contents/Resources/service/bin/
 [[ -d "$APP" ]] || exit 0
 rm -f "$S/follows"
 if [[ ! -e "$S/job" ]]; then restart-mac >/dev/null
-elif [[ ! -s "$S/job" ]] && ! grep -q hold "$D/background-service.json" 2>/dev/null; then "$S/serve"; fi`,
+elif [[ ! -s "$S/job" && ! -e "$M/pending.json" && ! -e "$H/accomplice-installed/updating" ]] && ! grep -q hold "$D/background-service.json" 2>/dev/null; then "$S/serve"; fi`,
   );
   stub('df', 'echo header; echo "disk 1 1 $(cat "$S/free")"');
   stub('sleep', 'true');
@@ -259,7 +289,7 @@ cp "$C/version" "$D/ran-version"
     0o700,
   );
 
-  function makeApp(folder, version, helper, schema = 'one') {
+  function makeApp(folder, version, helper, schema = 'one', release = '0.0.0') {
     const inside = (path, text, mode) => {
       const file = join(folder, path);
       mkdirSync(dirname(file), { recursive: true });
@@ -270,15 +300,41 @@ cp "$C/version" "$D/ran-version"
     inside(
       'Contents/Info.plist',
       plist(
-        '<key>CFBundleVersion</key><string>0</string><key>CFBundleShortVersionString</key><string>0.0.0</string>',
+        '<key>CFBundleVersion</key><string>0</string>' +
+          '<key>CFBundleIdentifier</key><string>com.accomplice.mac</string>' +
+          '<key>CFBundleExecutable</key><string>accomplice-mac</string>' +
+          '<key>CFBundleShortVersionString</key><string>' +
+          release +
+          '</string>',
       ),
     );
     inside(
       jobPlist,
       plist(
-        '<key>ProgramArguments</key><array><string>node</string><string>a</string><string>b</string>' +
+        '<key>Label</key><string>com.accomplice.service.installed</string>' +
+          '<key>BundleProgram</key><string>Contents/Resources/service/bin/node</string>' +
+          '<key>ProgramArguments</key><array><string>node</string><string>a</string><string>b</string>' +
           `<string>${helper ? 'new' : 'old'} settings</string></array>`,
       ),
+    );
+    if (release !== '0.0.0') {
+      for (const name of [
+        'reingestion/installed.sh',
+        'reingestion/numbered.sh',
+        'reingestion/numbered-files.mjs',
+        'reingestion/release-files.mjs',
+        'mac/release-version.mjs',
+      ]) {
+        inside(
+          'Contents/Resources/service/maintenance/tools/' + name,
+          readFileSync(join(root, 'checkout/tools', name)),
+          0o600,
+        );
+      }
+    }
+    inside(
+      'Contents/Resources/service/app/package.json',
+      JSON.stringify({ version: release }),
     );
     if (helper)
       inside('Contents/Resources/service/bin/keychain-helper', helper);
@@ -286,6 +342,14 @@ cp "$C/version" "$D/ran-version"
       'Contents/Resources/service/bin/node',
       bash(`echo "$*" >>"$S/calls"
 case "$*" in
+  *"numbered-files.mjs "*|*"release-files.mjs check-release"*) exec '${root}/fixture-node' "$@" ;;
+  *"prepare-browse-routing.js verify-ownership"*) [[ ! -s "$S/job" && ! -e "$S/writer-lock-busy" ]] ;;
+  *"prepare-browse-routing.js numbered-backup"*)
+    [[ ! -e "$S/fail-backup" ]] || exit 1
+    /usr/bin/sqlite3 "$D/accomplice.sqlite" ".backup '$4'" ;;
+  *"prepare-browse-routing.js numbered-ai-off"*)
+    /usr/bin/sqlite3 "$4" "UPDATE ai_language_settings SET enabled=0 WHERE id=1" ;;
+  *"prepare-browse-routing.js numbered-floor"*) [[ ! -e "$S/fail-floor" ]] ;;
   *"release-files.mjs ai-off"*) [[ "$(/usr/bin/sqlite3 -readonly "$3" 'SELECT enabled FROM ai_language_settings WHERE id = 1')" == 0 ]] ;;
   *"release-files.mjs legacy-hold"*) grep -q '"version":1,"intent":"maintenance-hold"' "$3" ;;
   *"release-files.mjs ownership-available"*) [[ ! -e "$S/writer-lock-busy" ]] ;;
@@ -299,12 +363,39 @@ esac`),
     inside(
       'Contents/MacOS/accomplice-mac',
       bash(`I="$D/background-service.json"
+if [[ "$1" == --release-version ]]; then echo '${release}'; exit; fi
+case "$1" in
+  maintenance-replay)
+    [[ ! -e "$S/fail-replay-before-drain" ]] || { echo cut-before-drain; exit 1; }
+    export ACCOMPLICE_TERMINAL_ENTRY="$2"
+    exec /bin/bash "$(dirname "$0")/../Resources/service/maintenance/tools/reingestion/installed.sh" __numbered "$3" ;;
+  maintenance-quit) [[ ! -e "$S/window-refuses" ]] || exit 1; rm -f "$S/open"; exit ;;
+  maintenance-window-closed) [[ ! -e "$S/open" ]]; exit ;;
+  maintenance-exchange)
+    # No fault is injected between these fixture moves. Native uses RENAME_SWAP.
+    K=app; [[ "$2" != "$D" ]] || K=data
+    [[ ! -e "$S/fail-exchange-$K" ]] || exit 1
+    mv "$2" "$2.fake-swap"; mv "$3" "$2"; mv "$2.fake-swap" "$3"
+    [[ ! -e "$S/interrupt-exchange-$K" ]] || exit 1
+    exit ;;
+esac
 echo "$2" >>"$S/calls"
 [[ ! -e "$S/fail-$2" ]] || { echo "$2 did not complete" >&2; exit 1; }
 case "$2" in
-  stop-for-replacement) echo '{"version":1,"intent":"maintenance-hold"}' >"$I"; : >"$S/job" ;;
+  stop-for-replacement|stop-for-restore) [[ ! -e "$S/stop-no-receipt" ]] || exit 1; echo '{"version":1,"intent":"maintenance-hold"}' >"$I"; : >"$S/job" ;;
   prepare-browse-routing) grep -q hold "$I" || exit 1
     cp "$APP/schema" "$D/schema"; rm -f "$D/browse-preparation.json" ;;
+  probe-replacement)
+    if [[ ! -s "$S/job" ]]; then echo stopped
+    elif [[ -e "$S/health" ]]; then cat "$S/health"
+    elif [[ "$(place "$(cat "$S/ran")")" != "$APP" ]]; then echo wrong_copy
+    else echo ready; fi ;;
+  request-start-after-replacement)
+    [[ ! -s "$S/job" ]] || exit 1
+    echo '{"version":1,"intent":"enabled"}' >"$I"
+    [[ ! -e "$S/fail-after-release" ]] || exit 1
+    echo dispatched >>"$S/calls"
+    if [[ -e "$S/exit-after-request" ]]; then : >"$S/job"; else "$S/serve"; fi ;;
   start-after-replacement) grep -q hold "$I" || exit 1
     [[ ! -e "$D/browse-preparation.json" ]] || exit 1
     echo '{"intent":"enabled"}' >"$I"; "$S/serve"
@@ -318,9 +409,20 @@ esac`),
   put('state/settings', 'old settings\n');
 
   // An image is an archive, which the made-up hdiutil unpacks.
-  function image(version, helper = 'helper one', schema) {
+  function image(version, helper = 'helper one', schema, release = '0.0.0') {
+    if (release !== '0.0.0') {
+      try {
+        cpSync(process.execPath, join(root, 'fixture-node'), {
+          force: false,
+          errorOnExist: true,
+          mode: constants.COPYFILE_FICLONE,
+        });
+      } catch (error) {
+        if (error.code !== 'ERR_FS_CP_EEXIST') throw error;
+      }
+    }
     const contents = join(root, 'images', version);
-    makeApp(join(contents, 'Accomplice.app'), version, helper, schema);
+    makeApp(join(contents, 'Accomplice.app'), version, helper, schema, release);
     const file = join(root, version + '.dmg');
     execFileSync('/usr/bin/tar', ['c', '-f', file, '-C', contents, '.']);
     return file;

@@ -31,6 +31,7 @@ export class ManagedSecrets {
     private readonly legacy: SecretStore,
     private readonly slots: SecretStore,
     private readonly warn: () => void,
+    private readonly retainForRecovery: () => boolean = () => false,
   ) {}
 
   #serial<T>(work: () => Promise<T>): Promise<T> {
@@ -222,6 +223,9 @@ export class ManagedSecrets {
           this.#cursor[kind] = key ?? '';
           if (key === null) return false;
           if (kind === 'slot' && this.#stagedAi.has(key)) return true;
+          // Under the same gate as every Keychain deletion: a recovery can
+          // refer to slots no longer present in the live SQLite generation.
+          if (this.retainForRecovery()) return true;
           const store = kind === 'slot' ? this.slots : this.legacy;
           try {
             await this.#keychain(() => store.delete(key));

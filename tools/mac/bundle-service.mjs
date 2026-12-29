@@ -1,3 +1,5 @@
+import console from 'node:console';
+import process from 'node:process';
 import { createHash } from 'node:crypto';
 import {
   cpSync,
@@ -9,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import { helperGeneration } from './keychain-helper.mjs';
 import { releaseVersion } from './release-version.mjs';
 import { audit, capture, minimumMacOS, run } from './native-payload.mjs';
@@ -248,6 +250,19 @@ function stage() {
   }
   try {
     visit(join(root, 'apps/service/package.json'), true);
+    // The coordinator must replay using the same signed implementation
+    // after exchange, even if the owner changes the checkout in between.
+    for (const file of [
+      'tools/reingestion/installed.sh',
+      'tools/reingestion/numbered.sh',
+      'tools/reingestion/numbered-files.mjs',
+      'tools/reingestion/release-files.mjs',
+      'tools/mac/release-version.mjs',
+    ]) {
+      const destination = join(output, 'maintenance', file);
+      mkdirSync(dirname(destination), { recursive: true });
+      cpSync(join(root, file), destination);
+    }
     const node = join(output, 'bin/node');
     // Verify the actual staged SDK resolution without opening any session.
     // This detects missing peer files or an unsuitable package export.

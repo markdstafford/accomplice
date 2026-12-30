@@ -1,0 +1,178 @@
+name: Release Accomplice for Mac
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing protected stable version tag
+        required: true
+        type: string
+      ci_run:
+        description: Successful full CI run ID for this tag's commit on main
+        required: true
+        type: string
+      immutable_releases_enabled:
+        description: I verified that immutable releases are enabled in repository settings
+        required: true
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency:
+  group: accomplice-mac-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+  IMMUTABLE_RELEASES_ENABLED: ${{ inputs.immutable_releases_enabled }}
+  NX_DAEMON: 'false'
+
+jobs:
+  qualify:
+    name: Qualify
+    if: github.repository == 'markdstafford/accomplice' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      commit: ${{ steps.qualify.outputs.commit }}
+      evidence: ${{ steps.qualify.outputs.evidence }}
+      published: ${{ steps.qualify.outputs.published }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Build the read-only verifier
+        run: cd apps/mac/src-tauri && cargo build --locked -p accomplice-release-feed
+      - name: Qualify exact tag and full CI attempt
+        id: qualify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.ci_run }}
+        run: node tools/mac/release-pipeline.mjs qualify "$RELEASE_TAG" "$CI_RUN"
+
+  rehearse:
+    name: Hosted preflight
+    needs: qualify
+    if: needs.qualify.outputs.published == 'false' && needs.qualify.outputs.evidence == format('{0}:{1}:{2}:{3}', github.run_id, github.run_attempt, inputs.tag, needs.qualify.outputs.commit)
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      evidence: ${{ steps.rehearse.outputs.evidence }}
+    env:
+      QUALIFIED: ${{ needs.qualify.outputs.evidence }}
+      COMMIT: ${{ needs.qualify.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.qualify.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Prepare locked tools
+        run: |
+          test "$(uname -m)" = arm64
+          pnpm install --frozen-lockfile
+          cd apps/mac/src-tauri
+          cargo build --locked -p accomplice-release-feed
+          cargo install --locked tauri-cli --version "$(node ../../../tools/build-mac-bundle.mjs --cli-version)"
+      - name: Rehearse with disposable credentials and assets
+        id: rehearse
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: /bin/bash tools/mac/release-hosted.sh rehearse "$RELEASE_TAG" "$COMMIT" none
+
+  sign:
+    name: Build and sign
+    needs: [qualify, rehearse]
+    if: needs.qualify.outputs.evidence == format('{0}:{1}:{2}:{3}', github.run_id, github.run_attempt, inputs.tag, needs.qualify.outputs.commit) && needs.rehearse.outputs.evidence == needs.qualify.outputs.evidence
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: mac-release
+    permissions:
+      contents: read
+    outputs:
+      evidence: ${{ steps.sign.outputs.evidence }}
+    env:
+      QUALIFIED: ${{ needs.qualify.outputs.evidence }}
+      REHEARSED: ${{ needs.rehearse.outputs.evidence }}
+      COMMIT: ${{ needs.qualify.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.qualify.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Prepare locked tools
+        run: |
+          test "$(uname -m)" = arm64
+          pnpm install --frozen-lockfile
+          cd apps/mac/src-tauri
+          cargo build --locked -p accomplice-release-feed
+          cargo install --locked tauri-cli --version "$(node ../../../tools/build-mac-bundle.mjs --cli-version)"
+      - name: Sign with protected credentials
+        id: sign
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          MAC_SIGNING_P12: ${{ secrets.MAC_SIGNING_P12 }}
+          MAC_SIGNING_PASSWORD: ${{ secrets.MAC_SIGNING_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: /bin/bash tools/mac/release-hosted.sh build "$RELEASE_TAG" "$COMMIT" "$RUNNER_TEMP/signed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mac-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/signed/Accomplice.dmg
+            ${{ runner.temp }}/signed/update.json
+            ${{ runner.temp }}/signed/notes.md
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    name: Publish
+    needs: [qualify, rehearse, sign]
+    if: needs.qualify.outputs.evidence == format('{0}:{1}:{2}:{3}', github.run_id, github.run_attempt, inputs.tag, needs.qualify.outputs.commit) && needs.rehearse.outputs.evidence == needs.qualify.outputs.evidence && needs.sign.outputs.evidence == needs.qualify.outputs.evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    env:
+      QUALIFIED: ${{ needs.qualify.outputs.evidence }}
+      REHEARSED: ${{ needs.rehearse.outputs.evidence }}
+      SIGNED: ${{ needs.sign.outputs.evidence }}
+      COMMIT: ${{ needs.qualify.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.qualify.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: mac-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed
+      - name: Build independent verifier
+        run: cd apps/mac/src-tauri && cargo build --locked -p accomplice-release-feed
+      - name: Verify draft readback and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/mac/release-pipeline.mjs publish "$RELEASE_TAG" "$COMMIT" "$RUNNER_TEMP/signed"

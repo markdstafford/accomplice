@@ -8,11 +8,13 @@ import {
 } from 'playwright-core';
 import { build } from 'vite';
 import { afterAll, beforeAll, expect, test } from 'vitest';
+import type { createSettingsFixture } from './fixture.test-support.js';
 import type { createLiveViewsFixture } from './live-views.test-support.js';
 
 declare global {
   interface Window {
     viewFixture: ReturnType<typeof createLiveViewsFixture>;
+    updateFixture: ReturnType<typeof createSettingsFixture>['updateFixture'];
   }
 }
 
@@ -108,6 +110,324 @@ async function keyboardClick(target: Locator) {
   await target.focus();
   await target.press('Enter');
 }
+
+async function afterOverlayFrames(page: Page) {
+  await page.evaluate(async () => {
+    for (let i = 0; i < 3; i++) {
+      await new Promise<number>(requestAnimationFrame);
+    }
+  });
+}
+
+test.each([
+  ['light', 'compact'],
+  ['dark', 'regular'],
+])(
+  'in-app offer keeps notes and consent separate at minimum width (%s, %s)',
+  async (scheme, density) => {
+    const page = await browser.newPage({
+      viewport: { width: 360, height: 640 },
+      reducedMotion: 'reduce',
+    });
+    try {
+      await open(page, scheme, density, 'inter', { update: '1' });
+      const trigger = page.getByRole('button', { name: 'Update', exact: true });
+      await trigger.waitFor();
+      const triage = page.getByRole('button', { name: 'Triage', exact: true });
+      expect((await trigger.boundingBox())!.x).toBeLessThan(
+        (await triage.boundingBox())!.x,
+      );
+      expect(
+        await page
+          .getByRole('dialog', { name: 'Accomplice 1.0.2 is available' })
+          .count(),
+      ).toBe(0);
+      await keyboardClick(trigger);
+      const panel = page.getByRole('dialog', {
+        name: 'Accomplice 1.0.2 is available',
+      });
+      const notes = panel.getByRole('region', { name: 'Release notes' });
+      await notes.waitFor();
+      expect(await notes.getByRole('link').count()).toBe(0);
+      expect(
+        await notes
+          .getByText('<a href="https://example.invalid">Just text</a>')
+          .count(),
+      ).toBe(1);
+      expect(await notes.getByText('Accomplice 1.0.1').count()).toBe(1);
+      expect(
+        await notes
+          .getByText('Some earlier release notes aren’t included here.')
+          .count(),
+      ).toBe(1);
+      expect(
+        await notes.evaluate(
+          (element) => element.scrollHeight > element.clientHeight,
+        ),
+      ).toBe(true);
+      const restart = panel.getByRole('button', { name: 'Restart to update' });
+      const before = await restart.boundingBox();
+      await notes.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      expect(await restart.boundingBox()).toEqual(before);
+      await keyboardClick(panel.getByRole('button', { name: 'Not now' }));
+      await panel.waitFor({ state: 'hidden' });
+      // Radix restores focus in a task after the panel unmounts.
+      await trigger.and(page.locator(':focus')).waitFor({ state: 'attached' });
+      await page.keyboard.press('Enter');
+      await keyboardClick(restart);
+      const failed = page.getByRole('dialog', {
+        name: 'Accomplice wasn’t updated',
+      });
+      await failed.waitFor();
+      expect(await failed.getByText(/Free up 4 GB/).count()).toBe(1);
+      expect(
+        await failed
+          .getByText('Nothing was changed. You’re still using 1.0.0.')
+          .count(),
+      ).toBe(1);
+      await keyboardClick(failed.getByRole('button', { name: 'Not now' }));
+      await failed.waitFor({ state: 'hidden' });
+      await page
+        .getByRole('button', { name: 'Update failed', exact: true })
+        .waitFor();
+      await triage.waitFor();
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+test('in-app toolbar omits missing offers and links a single release to the fixed changelog action', async () => {
+  const page = await browser.newPage();
+  try {
+    await open(page, 'light', 'regular', 'inter');
+    const trigger = page.getByRole('button', { name: 'Update', exact: true });
+    await page.waitForFunction(() => window.updateFixture.checks() > 0);
+    expect(await trigger.count()).toBe(0);
+    await open(page, 'light', 'regular', 'inter', { update: 'single' });
+    await keyboardClick(trigger);
+    const panel = page.getByRole('dialog', {
+      name: 'Accomplice 1.0.2 is available',
+    });
+    const notes = panel.getByRole('region', { name: 'Release notes' });
+    await notes.getByText('2000-01-03').waitFor();
+    expect(
+      await notes.getByText('Accomplice 1.0.2', { exact: true }).count(),
+    ).toBe(0);
+    const changelog = panel.getByRole('button', { name: 'Full changelog' });
+    expect(await changelog.locator('svg.lucide-external-link').count()).toBe(1);
+    await keyboardClick(changelog);
+    expect(
+      await page.evaluate(() => window.updateFixture.changelogCalls()),
+    ).toEqual([[]]);
+    expect(await page.evaluate(() => window.updateFixture.attempts())).toBe(0);
+  } finally {
+    await page.close();
+  }
+});
+
+test.each([
+  ['menu', 'Not now'],
+  ['dialog', 'Escape'],
+] as const)(
+  'in-app failure waits for a %s, preserves the list, and stays closed after %s and reload',
+  async (overlay, dismiss) => {
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 720 },
+      reducedMotion: 'reduce',
+    });
+    try {
+      await page.clock.install();
+      await open(page, 'light', 'compact', 'inter', {
+        update: 'single',
+        longAll: '1',
+      });
+      await button(page, 'All conversations').click();
+      const list = page.getByRole('listbox', { name: 'Conversations' });
+      const selected = list.getByRole('option').filter({
+        has: page.getByText('Extra review 12', { exact: true }),
+      });
+      await selected.evaluate((node) =>
+        node.scrollIntoView({ block: 'center', behavior: 'instant' }),
+      );
+      await selected.click();
+      const preview = page.getByText('Preview for Extra review 12', {
+        exact: true,
+      });
+      await preview.waitFor();
+      const mounted = await list.elementHandle();
+      const offset = await list.evaluate((node) => node.scrollTop);
+      expect(offset).toBeGreaterThan(0);
+
+      if (overlay === 'menu') await button(page, 'More').click();
+      else
+        await page.evaluate(() =>
+          (
+            window as unknown as { openNativeShortcuts(): void }
+          ).openNativeShortcuts(),
+        );
+      const other =
+        overlay === 'menu'
+          ? page.getByRole('menu', { name: 'More', exact: true })
+          : page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+      const panel = page.getByRole('dialog', {
+        name: 'Accomplice wasn’t updated',
+      });
+      const failed = page.getByRole('button', {
+        name: 'Update failed',
+        exact: true,
+        includeHidden: true,
+      });
+      await other.waitFor();
+      await page.evaluate(() => window.updateFixture.failure());
+      await page.clock.fastForward(30_000);
+      await failed.waitFor();
+      await afterOverlayFrames(page);
+      expect(await panel.count()).toBe(0);
+      await page.keyboard.press('Escape');
+      await other.waitFor({ state: 'hidden' });
+      await panel.waitFor();
+      expect(await list.evaluate((node, old) => node === old, mounted)).toBe(
+        true,
+      );
+      expect(await list.evaluate((node) => node.scrollTop)).toBe(offset);
+      expect(await selected.getAttribute('aria-selected')).toBe('true');
+      expect(await preview.count()).toBe(1);
+      const checks = await page.evaluate(() => window.updateFixture.checks());
+      const notNow = panel.getByRole('button', { name: 'Not now' });
+      await notNow.press(dismiss === 'Escape' ? 'Escape' : 'Enter');
+      // Let the observer and Radix's focus return run before checking dismissal.
+      await afterOverlayFrames(page);
+      expect(await panel.count()).toBe(0);
+      expect(
+        await failed.evaluate((node) => node === document.activeElement),
+      ).toBe(true);
+      expect(await page.evaluate(() => window.updateFixture.checks())).toBe(
+        checks,
+      );
+
+      await page.evaluate(() => {
+        const url = new URL(location.href);
+        url.searchParams.set('update', 'failed');
+        history.replaceState(null, '', url);
+      });
+      await page.reload();
+      await failed.waitFor();
+      await afterOverlayFrames(page);
+      expect(await panel.count()).toBe(0);
+      await keyboardClick(failed);
+      await panel.waitFor();
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+test('in-app failure clears on retry, success and replacement by a newer offer', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.clock.install();
+    await open(page, 'light', 'regular', 'inter', { update: 'failed' });
+    const failed = page.getByRole('button', {
+      name: 'Update failed',
+      exact: true,
+    });
+    const trigger = page.getByRole('button', { name: 'Update', exact: true });
+    const failure = page.getByRole('dialog', {
+      name: 'Accomplice wasn’t updated',
+    });
+    await failure.waitFor();
+    await keyboardClick(failure.getByRole('button', { name: 'Try again' }));
+    await page
+      .getByRole('status')
+      .filter({ hasText: 'Preparing update…' })
+      .waitFor();
+    expect(await failed.count()).toBe(0);
+    const preparing = page.getByRole('button', { name: 'Preparing update…' });
+    expect(await preparing.getAttribute('aria-busy')).toBe('true');
+    await page.evaluate(() => window.updateFixture.finishRetry());
+    await preparing.waitFor({ state: 'hidden' });
+    expect(await failed.count()).toBe(0);
+
+    await page.evaluate(() => window.updateFixture.failure(2));
+    await page.clock.fastForward(30_000);
+    await failure.waitFor();
+    await page.evaluate(() => window.updateFixture.newer());
+    await page.clock.fastForward(30_000);
+    await trigger.waitFor();
+    expect(await failed.count()).toBe(0);
+    const offer = page.getByRole('dialog', {
+      name: 'Accomplice 1.0.3 is available',
+    });
+    await offer.getByText('A newer improvement.').waitFor();
+    expect(await page.evaluate(() => window.updateFixture.attempts())).toBe(1);
+  } finally {
+    await page.close();
+  }
+});
+
+test.each(['saving', 'refusal'] as const)(
+  'in-app progress survives native handoff until %s',
+  async (outcome) => {
+    const page = await browser.newPage({ reducedMotion: 'reduce' });
+    try {
+      await page.clock.install();
+      await open(page, 'light', 'compact', 'inter', { update: 'handoff' });
+      await keyboardClick(
+        page.getByRole('button', { name: 'Update', exact: true }),
+      );
+      await keyboardClick(
+        page.getByRole('button', { name: 'Restart to update' }),
+      );
+      const panel = page.getByRole('dialog', {
+        name: 'Accomplice update',
+        exact: true,
+      });
+      await panel
+        .getByRole('status')
+        .filter({ hasText: 'Preparing update…' })
+        .waitFor();
+      const progress = page.getByRole('button', { name: 'Preparing update…' });
+      expect(await progress.getAttribute('aria-busy')).toBe('true');
+      await keyboardClick(progress);
+      expect(await page.evaluate(() => window.updateFixture.attempts())).toBe(
+        1,
+      );
+
+      const saving = page.getByText('Saving a copy of your data…', {
+        exact: true,
+      });
+      if (outcome === 'saving') {
+        await page.evaluate(() => {
+          const url = new URL(location.href);
+          url.searchParams.set('update', 'preparing');
+          history.replaceState(null, '', url);
+        });
+        await page.reload();
+        await progress.waitFor();
+        expect(await progress.getAttribute('aria-busy')).toBe('true');
+        await page.evaluate(() => window.updateFixture.saving());
+        await page.clock.fastForward(2_000);
+        await saving.waitFor();
+      } else {
+        await page.evaluate(() => window.updateFixture.failure());
+        await page.clock.fastForward(1_500);
+        const failure = page.getByRole('dialog', {
+          name: 'Accomplice wasn’t updated',
+        });
+        await failure
+          .getByText('Nothing was changed. You’re still using 1.0.0.')
+          .waitFor();
+        expect(await saving.count()).toBe(0);
+      }
+      await progress.waitFor({ state: 'hidden' });
+    } finally {
+      await page.close();
+    }
+  },
+);
 
 test.each([1280, 900, 680, 360])(
   'first run and Profile are keyboard accessible without horizontal scroll at %s px',

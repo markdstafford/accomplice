@@ -34,15 +34,42 @@ const options = {
   skip: process.platform !== 'darwin' && 'uses macOS file tools',
 };
 
+test('installed.sh loads both update and undo before dispatch', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'installed-load-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = fileURLToPath(
+    new URL('../reingestion/installed.sh', import.meta.url),
+  );
+  const script = join(root, 'tools', 'reingestion', 'installed.sh');
+  mkdirSync(join(root, 'tools', 'reingestion'), { recursive: true });
+  const env = { HOME: root, PATH: '/usr/bin:/bin' };
+  const syntax = spawnSync('/bin/bash', ['-n', source], { env });
+  assert.equal(syntax.status, 0, String(syntax.stderr));
+  // Load the definitions in a fake home, but do not source helpers or dispatch.
+  const text = readFileSync(source, 'utf8');
+  const dispatch = text.indexOf('\nsource ');
+  assert.ok(dispatch > 0);
+  writeFileSync(
+    script,
+    text
+      .slice(0, dispatch)
+      .replace('\nAPPS=/Applications\n', '\nAPPS="$HOME/Applications"\n') +
+      '\ndeclare -F update undo_update\n',
+  );
+  const loaded = spawnSync('/bin/bash', [script], { cwd: root, env });
+  assert.equal(loaded.status, 0, String(loaded.stderr));
+  assert.equal(String(loaded.stdout), 'update\nundo_update\n');
+});
+
 function setUp(t) {
   const root = mkdtempSync(join(tmpdir(), 'installed-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const mac = practice(root);
-  const run = (file, args) =>
+  const run = (file, args, extra = {}) =>
     new Promise((resolve) => {
       const child = execFile(
         ...confined(root, file, args),
-        { env: mac.env, cwd: root },
+        { env: { ...mac.env, ...extra }, cwd: root },
         (error, stdout, stderr) =>
           resolve({ ok: !error, text: stdout + stderr }),
       );
@@ -78,6 +105,7 @@ function setUp(t) {
   const ran = () => readFileSync(join(mac.data, 'ran-version'), 'utf8');
   return {
     ...mac,
+    run,
     pass,
     refuse,
     restart,
@@ -664,6 +692,153 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     await mac.refuse(/unfinished/, 'undo-update');
     await mac.pass('update');
     await mac.pass('undo-update');
+    assert.equal(mac.version(), 'release-1.0.0');
+  });
+
+  const addInApp = async (mac) => {
+    await addA(mac);
+    const old = '1'.repeat(40);
+    const target = '2'.repeat(40);
+    mac.put('state/hash-release-1.0.0', old);
+    mac.put('state/hash-release-1.1.0', target);
+    const maintenance = join(mac.profiles, 'Accomplice-maintenance');
+    const dir = join(maintenance, 'in-app-update');
+    mkdirSync(dir, { mode: 0o700 });
+    const lease = join(dir, 'lease');
+    writeFileSync(lease, '', { mode: 0o600 });
+    const image = join(dir, 'Accomplice.dmg');
+    const source = numberedImage(mac, '1.1.0');
+    const run = (expected, end, command) => {
+      return mac.run(
+        '/bin/bash',
+        [
+          '-c',
+          'exec 8<>"$1"; shift; exec /bin/bash "$@"',
+          'leased-update',
+          lease,
+          mac.script,
+          command,
+          ...(command === 'update' ? [image] : []),
+        ],
+        {
+          ACCOMPLICE_UPDATE_ATTEMPT:
+            '00000000-0000-4000-8000-00000000000' + end,
+          ACCOMPLICE_UPDATE_VERSION: '1.1.0',
+          ACCOMPLICE_UPDATE_OLD: old,
+          ACCOMPLICE_UPDATE_TARGET: expected,
+        },
+      );
+    };
+    return {
+      launch: (expected = target, end = '1') => {
+        cpSync(source, image);
+        return run(expected, end, 'update');
+      },
+      check: () => run(target, '1', 'check'),
+      target,
+      maintenance,
+      pending: join(maintenance, 'pending.json'),
+      resultPath: join(dir, 'result.json'),
+      result: () => JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')),
+    };
+  };
+
+  test('in-app update binds both identities and aborts a refused exchange without Terminal', async (t) => {
+    const mac = setUp(t);
+    const { launch, target, pending, result } = await addInApp(mac);
+    const before = readFileSync(statePath(mac, 'calls'), 'utf8');
+    const mismatch = await launch('3'.repeat(40));
+    assert.equal(mismatch.ok, false);
+    assert.match(mismatch.text, /candidate app changed/);
+    assert.doesNotMatch(
+      readFileSync(statePath(mac, 'calls'), 'utf8').slice(before.length),
+      /stop-for-replacement/,
+    );
+    assert.equal(existsSync(pending), false);
+    assert.equal(result().reason, 'refused');
+    mac.put('state/fail-exchange-app');
+    mac.put('state/open');
+    const refused = await launch(target);
+    assert.equal(refused.ok, false, refused.text);
+    assert.match(refused.text, /old app and data are unchanged/);
+    assert.deepEqual(result(), {
+      attemptId: '00000000-0000-4000-8000-000000000001',
+      version: '1.1.0',
+      reason: 'exchange',
+      unchangedAndUsable: true,
+      requiredFreeBytes: null,
+    });
+    assert.equal(mac.version(), 'release-1.0.0');
+    assert.equal(mac.running(), true);
+    assert.match(refused.text, /made-up Accomplice window opens/);
+    assert.equal(existsSync(pending), false);
+    remove(mac, 'fail-exchange-app');
+    mac.put('state/clock');
+    mac.put('state/health', 'updating');
+    const slow = await launch(target, '2');
+    assert.equal(slow.ok, false);
+    assert.match(slow.text, /still getting your data ready/);
+    const beforeCheck = starts(mac);
+    const overlapping = await launch(target, '3');
+    assert.equal(overlapping.ok, false);
+    assert.match(overlapping.text, /earlier update or recovery is unresolved/);
+    assert.equal(JSON.parse(readFileSync(pending, 'utf8')).phase, 'start');
+    remove(mac, 'health');
+    await mac.pass('check');
+    assert.equal(starts(mac), beforeCheck);
+    assert.equal(mac.version(), 'release-1.1.0');
+    assert.equal(existsSync(pending), false);
+  });
+
+  for (const [fault, message] of [
+    ['fail-saved-copy-after-quit', /fixture saved copy no longer verifies/],
+    ['fail-quiescence', /hold or quiescence could not be verified/],
+  ]) {
+    test('in-app abort reopens the old app after ' + fault, async (t) => {
+      const mac = setUp(t);
+      const { launch, pending, result } = await addInApp(mac);
+      mac.put('state/open');
+      mac.put('state/' + fault);
+      const before = starts(mac);
+      const refused = await launch();
+      assert.equal(refused.ok, false, refused.text);
+      assert.match(refused.text, message);
+      assert.match(refused.text, /made-up Accomplice window opens/);
+      assert.equal(mac.version(), 'release-1.0.0');
+      assert.equal(mac.running(), true);
+      assert.equal(starts(mac), before + 1);
+      assert.equal(result().unchangedAndUsable, true);
+      assert.equal(existsSync(pending), false);
+    });
+  }
+
+  test('in-app abort reopens while the old service is slow and a later check only records readiness', async (t) => {
+    const mac = setUp(t);
+    const { launch, check, pending, resultPath, result } = await addInApp(mac);
+    mac.put('state/open');
+    mac.put('state/fail-exchange-app');
+    mac.put('state/clock');
+    mac.put('state/health', 'starting');
+    const before = starts(mac);
+    const slow = await launch();
+    assert.equal(slow.ok, false, slow.text);
+    assert.match(slow.text, /still getting your data ready/);
+    assert.match(slow.text, /made-up Accomplice window opens/);
+    assert.equal(mac.version(), 'release-1.0.0');
+    assert.equal(starts(mac), before + 1);
+    assert.equal(JSON.parse(readFileSync(pending, 'utf8')).phase, 'abort');
+    assert.equal(existsSync(resultPath), false);
+
+    const waiting = await check();
+    assert.equal(waiting.ok, false, waiting.text);
+    assert.equal(existsSync(resultPath), false);
+    remove(mac, 'health');
+    await mac.refuse(/handoff is unfinished/, 'check');
+    const ready = await check();
+    assert.equal(ready.ok, true, ready.text);
+    assert.equal(result().unchangedAndUsable, true);
+    assert.equal(existsSync(pending), false);
+    assert.equal(starts(mac), before + 1);
     assert.equal(mac.version(), 'release-1.0.0');
   });
 

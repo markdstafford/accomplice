@@ -176,16 +176,53 @@ export function planHelper(
   return { kind: 'reset' };
 }
 
+export function pinnedHelper(file, trust, signing, generation) {
+  if (
+    signing.name.toLowerCase() !== trust.signingLeaf ||
+    generation !== trust.helperGeneration ||
+    !/^[a-f0-9]{40}$/.test(trust.signingLeaf) ||
+    !/^[a-f0-9]{64}$/.test(trust.helperSha256) ||
+    !lstatSync(file).isFile() ||
+    command('/usr/bin/lipo', ['-archs', file]).stdout.trim() !== 'arm64'
+  )
+    throw new Error('The signed helper did not match the reviewed trust pins.');
+  const { generation: actual, codeHash } = metadata(file);
+  if (
+    actual !== generation ||
+    !codeHash ||
+    helperDigest(file) !== trust.helperSha256
+  )
+    throw new Error('The signed helper bytes or generation changed.');
+  codesign([
+    '--verify',
+    '--strict',
+    '-R',
+    '=identifier "' +
+      helperIdentifier(generation) +
+      '" and certificate leaf = H"' +
+      trust.signingLeaf +
+      '"',
+    file,
+  ]);
+  return { kind: 'reuse', file, codeHash, sha256: trust.helperSha256 };
+}
+
+export const helperDigest = (file) =>
+  createHash('sha256').update(readFileSync(file)).digest('hex');
+
 export function copyReusedHelper(plan, stagedFile) {
   if (plan.kind !== 'reuse') return false;
   cpSync(plan.file, stagedFile);
+  if (plan.sha256 && helperDigest(stagedFile) !== plan.sha256)
+    throw new Error('The staged signed helper bytes changed.');
   return true;
 }
 
 export function verifyReusedHelper(plan, app, inspect = metadata) {
   if (
     plan.kind === 'reuse' &&
-    inspect(helperCode(app)).codeHash !== plan.codeHash
+    (inspect(helperCode(app)).codeHash !== plan.codeHash ||
+      (plan.sha256 && helperDigest(helperCode(app)) !== plan.sha256))
   )
     throw new Error('Signed helper changed while packaging the image.');
 }

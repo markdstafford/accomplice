@@ -45,6 +45,50 @@
   view has an independent lifetime and backoff (`live/use-live-view.ts`, SDK `stream.ts`).
   The shell announces catch-up without treating delayed content as a service failure.
 
+## Published Mac updates (#72)
+
+- `tools/mac/release-pipeline.mjs` qualifies a protected tag against exact-attempt full
+  main CI, verifies published history and drafts, and orchestrates signing and draft
+  promotion. The owner confirms immutable releases at dispatch; Publish checks the
+  promoted release with the normal releases API. `release-notes.mjs` owns stable
+  version order, changelog parsing, and the bounded history; `release-hosted.sh`
+  owns disposable hosted Keychain setup.
+- `tools/mac/release-trust.json` is the reviewed public pin set. The standalone signed
+  helper is only the first-release seed; `helper-continuity.mjs` checks the exact signed
+  bytes before reuse and from the mounted result. Later releases use the immediately
+  preceding verified published DMG. The workflow has no merge, tag-push, or PR trigger.
+- `apps/mac/src-tauri/release-feed` authenticates the exact envelope bytes before decoding
+  the manifest. Its CLI is the offline verifier; `connection/update.rs` is the installed
+  single-flight client and is the only IPC owner of asset downloads and staging.
+  `connection/update/flow_tests.rs` supplies a fake host and disposable signed feed
+  to the same poll and staging logic. Production still uses only the compiled pins,
+  fixed GitHub URLs, and canonical bundle. The poll retires unexplained receipts
+  only for a ready pair with no outstanding journal or operation, and makes a
+  fresh check due. Failed feed checks retry sooner than successful ones.
+- `tools/reingestion/{installed,numbered}.sh` binds in-app attempts before opening its
+  existing journal and records fixed outcomes. The private `in-app-update` lease survives
+  the window exit; the journal, not a GUI presentation record, owns replacement.
+  Native explicitly unlocks an untransferred lease so a concurrent fork cannot
+  delay its release until exec. In-app drain/exchange failures share one guarded
+  abort path, which reopens the verified old app even if service readiness is
+  still unknown. A later bound `check` can record readiness without starting
+  the service or exchanging either pair.
+  The installed-script suite checks definition loading even on Linux, without running
+  any command from the installer.
+- `apps/mac/src/shell/release-update.tsx` presents native results in the shell toolbar.
+  Native reports preparation from consent through the coordinator's lease, so
+  the busy control survives a reload and yields to the full-window saving state.
+  Its overlay observer waits for other overlays to close, then disconnects as soon as
+  it auto-opens the failure for that attempt ID.
+  In the offer fixture, a hidden panel does not mean focus has returned: Radix's
+  FocusScope restores it in a later task. Wait for the focused Update button before
+  pressing Enter to reopen, without explicitly focusing it.
+  The Settings browser fixture checks that Not now and Escape leave it closed, with focus
+  returned to Update failed before the next poll.
+  `PopoverBody` and `PopoverFooter` add shared scrolling-body and wrapping-footer
+  slots. `tools/verify/mac-qualification.mjs` rejects a green manual native job that
+  did not execute the required suites. See [published releases](installed-mac.md#published-releases).
+
 ## Workspace verification
 
 - During #115, `tools/verify/mac-shadow.mjs` reports a PR-only prediction from both
@@ -1114,7 +1158,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   and avatar contrast pairings can precede the text pair.
   `src/lab/lab.browser.test.ts` checks an
   independent inventory, live keyboard states, open overlays, axe, and clipped toast placement
-  across both theme columns. It scopes the Settings and first-run disclosures by their independent
+  across both theme columns. `required-specimens.test-support.ts` lists expected specimen IDs
+  (including `scrolling-popover`) independently of the rendered gallery.
+  The browser test scopes the Settings and first-run disclosures by their independent
   specimen IDs and drives the first-run navigation, validation, and Retry controls in both
   densities. The row-motion fixture tests overlap using browser hit testing,
   with later-final foreground processed first. `src/lab/font-bundle.test.ts` inspects built

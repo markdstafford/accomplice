@@ -37,6 +37,8 @@ import {
   type Notice,
   type RowMotionPlayback,
 } from '@accomplice/ui';
+import type { NativeClient } from '../connection/native.js';
+import { ReleaseUpdate, useReleaseUpdate } from './release-update.js';
 import type { ConnectionState } from '../connection/controller.js';
 import { ViewSettings } from '../live/view-settings.js';
 import { ScratchList } from '../live/scratch-list.js';
@@ -104,6 +106,7 @@ function ProblemList({
 }
 
 export function MacShell({
+  native,
   connection,
   attention,
   view,
@@ -138,6 +141,7 @@ export function MacShell({
   access,
   triageActive,
 }: {
+  native?: NativeClient;
   connection: ConnectionState;
   attention?: AttentionActions | undefined;
   view: ViewPresentation;
@@ -356,6 +360,7 @@ export function MacShell({
   };
   const [warningMode, setWarningMode] = useState<HoverPopoverMode>('closed');
   const warningOpen = warningMode === 'pinned';
+  const updates = useReleaseUpdate(native);
   const shellAvailable = !settingsActive && !(showWarning && warningOpen);
   useLayoutEffect(() => {
     if (!shellAvailable) setLater(undefined);
@@ -733,6 +738,10 @@ export function MacShell({
                   </HoverPopover>
                 </ShellIndicator>
               )}
+              <ReleaseUpdate
+                controller={updates}
+                visible={!settingsActive && !triage && connection.healthy}
+              />
               {(preset || triage) && !(triage && triageDone) && (
                 <IconButton
                   label={

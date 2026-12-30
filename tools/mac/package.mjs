@@ -29,6 +29,7 @@ import {
   copyReusedHelper,
   packagingOptions,
   planHelper,
+  pinnedHelper,
   verifyReusedHelper,
 } from './helper-continuity.mjs';
 export { nodeInApp };
@@ -177,10 +178,12 @@ export function signCode(signing, file, id, entitlements) {
   }
 }
 
-function packageMac() {
+export function packageMac(release) {
   const version = releaseVersion();
   const signing = signingIdentity();
-  const options = packagingOptions(process.argv.slice(2), signing.name !== '-');
+  const options = release
+    ? undefined
+    : packagingOptions(process.argv.slice(2), signing.name !== '-');
   const generation = helperGeneration();
   mkdirSync(output, { recursive: true });
   const temp = realpathSync(mkdtempSync(join(output, '.accomplice-package-')));
@@ -189,7 +192,9 @@ function packageMac() {
   const image = join(temp, imageFilename(signing));
   try {
     mkdirSync(source);
-    const continuity = planHelper(options, signing, generation, temp);
+    const continuity = release
+      ? pinnedHelper(release.helper, release.trust, signing, generation)
+      : planHelper(options, signing, generation, temp);
     console.log(
       'Installed Keychain helper continuity: ' + continuity.kind + '.',
     );

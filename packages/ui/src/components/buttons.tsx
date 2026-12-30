@@ -35,6 +35,7 @@ type ButtonProps = ActionProps &
     | 'aria-describedby'
     | 'aria-keyshortcuts'
   > & {
+    tone?: 'accent' | 'danger';
     children: ReactNode;
     ref?: Ref<HTMLButtonElement>;
   };
@@ -57,6 +58,7 @@ export function Button({
   busy = false,
   disabled = false,
   type = 'button',
+  tone,
   onClick,
   ...props
 }: ButtonProps) {
@@ -65,6 +67,7 @@ export function Button({
       {...props}
       className="ac-ui-button ac-ui-action-button"
       data-variant={variant}
+      data-tone={variant === 'ghost' ? tone : undefined}
       disabled={disabled}
       aria-disabled={busy || undefined}
       aria-busy={busy || undefined}

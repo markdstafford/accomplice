@@ -288,6 +288,10 @@ jobs:
         timeout-minutes: 25
         run: node tools/verify/ci.mjs run packaging
 
+      - name: Confirm full Mac qualification ran
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        run: node tools/verify/mac-qualification.mjs
+
       - name: Keep timing records
         uses: actions/upload-artifact@v4
         if: always() && runner.environment == 'github-hosted'

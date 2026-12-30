@@ -4,6 +4,8 @@ fn main() {
         "start_service",
         "installed_health",
         "replacement_display",
+        "release_update",
+        "open_release_changelog",
         "show_in_applications",
         "background_status",
         "remove_background_service",

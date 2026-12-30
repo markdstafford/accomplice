@@ -119,11 +119,11 @@ export function selection(root, comparison, rt) {
     return {
       service: nativeFull || tests().has(service),
       rust,
-      // Its tests need macOS file tools, so the Linux static-unit group skips them.
+      // Script transaction tests need macOS file tools; the load check is portable.
       installed:
         nativeFull ||
         changes().some((path) =>
-          /^tools\/(?:reingestion\/|verify\/reingestion-installed\.)/.test(
+          /^(?:tools\/(?:reingestion\/|verify\/reingestion-installed\.|mac\/release[-.]|mac\/helper-continuity)|apps\/mac\/src-tauri\/(?:release-feed\/|src\/connection\/update(?:\.rs$|\/))|\.github\/workflows\/release-mac\.yml$)/.test(
             path,
           ),
         ),
@@ -372,6 +372,7 @@ async function nativeMac({ rt, select, plan, setup }) {
         !setup &&
         rt.node('Installed-app script, on a made-up Mac', [
           '--test',
+          '--test-reporter=tap',
           'tools/verify/reingestion-installed.test.mjs',
         ]),
       () =>

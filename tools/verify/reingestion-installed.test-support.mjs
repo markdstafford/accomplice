@@ -241,7 +241,10 @@ esac`,
     `for F; do :; done
 if [[ "$1" == --verify ]]; then [[ ! -e "$F/broken" ]]
 elif [[ "$1" == --force ]]; then echo changed >"$F/version"
-elif [[ -d "$F" ]]; then echo "Authority=Made up" >&2; echo "CDHash=$(cat "$F/version")" >&2
+elif [[ -d "$F" ]]; then
+  echo "Authority=Made up" >&2
+  if [[ -f "$S/hash-$(cat "$F/version")" ]]; then echo "CDHash=$(cat "$S/hash-$(cat "$F/version")")" >&2
+  else echo "CDHash=$(cat "$F/version")" >&2; fi
 else echo "CDHash=$(cat "$F")" >&2; fi`,
   );
   // Which copy the job's process came from, wherever that copy is now.
@@ -361,10 +364,15 @@ cp "$C/version" "$D/ran-version"
       bash(`echo "$*" >>"$S/calls"
 case "$*" in
   *"numbered-files.mjs "*)
+    if [[ "$2" == verify && -e "$S/fail-saved-copy-after-quit" && ! -e "$S/open" ]]; then
+      echo "The fixture saved copy no longer verifies." >&2
+      exit 1
+    fi
     if [[ -f "$S/device" ]]; then exec '${root}/fixture-node' --require "$S/device.cjs" "$@"; fi
     exec '${root}/fixture-node' "$@" ;;
   *"release-files.mjs check-release"*) exec '${root}/fixture-node' "$@" ;;
-  *"prepare-browse-routing.js verify-ownership"*) [[ ! -s "$S/job" && ! -e "$S/writer-lock-busy" ]] ;;
+  *"prepare-browse-routing.js verify-ownership"*)
+    [[ ! -s "$S/job" && ! -e "$S/writer-lock-busy" && ! -e "$S/fail-quiescence" ]] ;;
   *"prepare-browse-routing.js numbered-backup"*)
     [[ ! -e "$S/fail-backup" ]] || exit 1
     /usr/bin/sqlite3 "$D/accomplice.sqlite" ".backup '$4'" ;;

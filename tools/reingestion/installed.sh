@@ -45,7 +45,7 @@ PORT=43127
 MOUNT=
 FOUND=
 
-die() { trap - EXIT; unmount; echo "STOPPED: $*" >&2; exit 1; }
+die() { trap - EXIT; unmount; echo "STOPPED: $*" >&2; in_app_failure; exit 1; }
 unmount() {
   [[ -n "$MOUNT" ]] || return 0
   hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
@@ -53,7 +53,7 @@ unmount() {
   MOUNT=
 }
 trap 'unmount; trap - EXIT; echo "Interrupted. Run the same command again." >&2; exit 130' INT
-trap '[[ $? == 0 ]] || { unmount; echo "STOPPED: a command failed; see above. It is safe to run this again." >&2; }' EXIT
+trap '[[ $? == 0 ]] || { unmount; echo "STOPPED: a command failed; see above. It is safe to run this again." >&2; in_app_failure; }' EXIT
 
 stamp() { date +%Y%m%d-%H%M%S; }
 # These read to the end: stopping early can fail the command that is still writing.
@@ -321,6 +321,7 @@ install_app() {
 check() {
   need_first
   if journal_open; then numbered_check; return; fi
+  if in_app; then return; fi
   if [[ ! -e "$APP" && -f "$KEEP/updating" ]]; then
     die "Applications is empty. Keep Accomplice closed. Verify the saved pair at $(cat "$KEEP/updating"), follow the written two-move recovery in installed-setup.md, then run '$ENTRY undo-update'."
   fi
@@ -379,15 +380,21 @@ check_update_pair() {
 
 finish_numbered_start() {
   local kept="$1" action="$2" transaction="${3:-}" outcome elapsed started=$SECONDS proved=false next recovery
+  local aborting=false checking=false
+  case "$action" in
+    abort) aborting=true ;;
+    abort-check) aborting=true; checking=true ;;
+    check) checking=true ;;
+  esac
   next="$ENTRY update"
   [[ -z "$transaction" ]] || next="$N_NEXT"
-  [[ "$action" != abort ]] || next="$N_NEXT"
+  ! "$aborting" || next="$N_NEXT"
   recovery="$ENTRY undo-update"
   if [[ "$transaction" == update ]]; then
     recovery="$recovery', or '$ENTRY restore-update $N_ID /absolute/path/to/fixed.dmg"
   elif [[ -n "$transaction" ]]; then recovery="$ENTRY restore-update $N_SOURCE /absolute/path/to/fixed.dmg"; fi
   outcome="$(service probe-replacement)" || outcome=uncertain
-  if [[ "$action" != check && "$action" != abort && "$outcome" == stopped && -n "$kept" ]]; then
+  if ! "$checking" && ! "$aborting" && [[ "$outcome" == stopped && -n "$kept" ]]; then
     local retained=
     [[ ! -f "$kept/outcome" ]] || retained="$(cat "$kept/outcome")"
     case "$retained" in
@@ -408,10 +415,14 @@ finish_numbered_start() {
     case "$outcome" in
       ready)
         if [[ -n "$kept" ]]; then
+          if "$aborting" && in_app && [[ "$N_LIVE" != - && "$(folder_identity "$DATA")" != "$N_LIVE" ]]; then
+            die "The old service is ready, but the live data identity could not be confirmed. Run '$N_NEXT'."
+          fi
           record "$kept/outcome" ready
-          if [[ "$action" == abort ]]; then close_numbered
+          if "$aborting"; then close_numbered
           elif [[ -n "$transaction" ]]; then
             close_numbered
+            if [[ "$action" == update ]]; then in_app_result ready false; fi
             if [[ "$transaction" == update ]]; then
               echo "PASS: updated. Recovery ID: $N_ID. Verified data: $kept/data"
             else echo "PASS: recovered. Displaced data: $N_DATA"; fi
@@ -446,14 +457,14 @@ finish_numbered_start() {
               die "Startup failed. Run '$recovery'." ;;
           esac
         fi
-        if [[ "$action" == check ]]; then
+        if "$checking"; then
           [[ -z "$kept" ]] || die "The pending job is stopped. Run '$next' to request one start."
           die "The installed job is stopped. Open Accomplice from Applications."
         fi ;;
       incompatible) die "The background service did not return compatible health. Run '$ENTRY check'." ;;
     esac
     elapsed=$((SECONDS - started))
-    if [[ "$action" == check ]] || (( elapsed >= 120 )) || { ! "$proved" && (( elapsed >= 30 )); }; then
+    if "$checking" || (( elapsed >= 120 )) || { ! "$proved" && (( elapsed >= 30 )); }; then
       [[ -z "$kept" ]] || record "$kept/outcome" startup_attention
       if "$proved"; then
         die "Accomplice is still getting your data ready. Run 'tools/reingestion/installed.sh check' to see when it’s ready."
@@ -465,7 +476,62 @@ finish_numbered_start() {
   done
 }
 
+# These variables are incidental for Terminal. Native holds a private inherited
+# lease across the pinned exec and sets all binding values together.
+in_app() { [[ -n "${ACCOMPLICE_UPDATE_ATTEMPT:-}" ]]; }
+in_app_init() {
+  in_app || return 0
+  [[ "$1" == update || "$1" == __numbered || "$1" == check ]] &&
+    [[ "${ACCOMPLICE_UPDATE_ATTEMPT}" =~ ^[a-f0-9-]{36}$ &&
+       "${ACCOMPLICE_UPDATE_OLD:-}" =~ ^[a-f0-9]{40}$ &&
+       "${ACCOMPLICE_UPDATE_TARGET:-}" =~ ^[a-f0-9]{40}$ &&
+       "${ACCOMPLICE_UPDATE_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+    /usr/bin/perl -e '
+      open(my $fd, "<&=8") or exit 1;
+      my @file = lstat($ARGV[0]); my @fd = stat($fd);
+      exit(!(@file && @fd && $file[0] == $fd[0] && $file[1] == $fd[1]));
+    ' "$MAINTENANCE/in-app-update/lease" || exit 1
+}
+in_app_result() {
+  in_app || return 0
+  nf in-app-result "$MAINTENANCE/in-app-update/result.json" "$ACCOMPLICE_UPDATE_ATTEMPT" \
+    "$ACCOMPLICE_UPDATE_VERSION" "$1" "$2" "${3:-}" || return 1
+  if [[ -f "$MAINTENANCE/in-app-update/coordinator.log" ]]; then
+    printf 'version=%s phase=result code=%s\n' "$ACCOMPLICE_UPDATE_VERSION" "$1" \
+      >>"$MAINTENANCE/in-app-update/coordinator.log" || true
+  fi
+}
+in_app_failure() {
+  in_app && [[ "${IN_APP_ABORTING:-}" != yes ]] || return 0
+  if journal_open; then
+    # Only the leased, locked update/replay can abort. Use the phase on disk,
+    # including failures that exited through errexit after publishing it.
+    [[ "${IN_APP_CAN_ABORT:-}" == yes ]] || return 0
+    case "$(jread phase)" in
+      drain | exchange)
+        IN_APP_ABORTING=yes
+        load_numbered
+        if in_app_matches; then abort_numbered; fi ;;
+    esac
+  elif [[ "${IN_APP_BOUND:-}" == yes ]] &&
+    [[ "$(code_hash "$APP")" == "$ACCOMPLICE_UPDATE_OLD" ]] &&
+    [[ "$(service probe-replacement)" == ready ]]; then
+    in_app_result "${IN_APP_REASON:-refused}" true "${IN_APP_BYTES:-}" || true
+  fi
+}
+
 update() {
+  if in_app; then
+    [[ "$#" == 1 && "$1" == "$MAINTENANCE/in-app-update/Accomplice.dmg" ]] ||
+      die "Invalid update image."
+    ! journal_open && [[ ! -e "$KEEP/updating" ]] && numbered "$APP" ||
+      die "An earlier update or recovery is unresolved."
+    [[ "$(code_hash "$APP")" == "$ACCOMPLICE_UPDATE_OLD" ]] ||
+      die "The installed app changed."
+    verify_bundle "$APP" "$ACCOMPLICE_UPDATE_OLD" || die "The installed signature changed."
+    IN_APP_BOUND=yes
+    IN_APP_CAN_ABORT=yes
+  fi
   need_first
   if journal_open; then replay_numbered update; fi
   local kept old_hash target_hash answer
@@ -690,6 +756,7 @@ terminal_lock() {
 }
 
 source "$REPO/tools/reingestion/numbered.sh"
+in_app_init "${1:-}"
 
 case "${1:-}" in
   install | check | prepare | depth | update | undo-update | restore-update | go-back | __numbered)

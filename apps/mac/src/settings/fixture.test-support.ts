@@ -14,7 +14,7 @@ import {
   type ConfigRecordResponse,
   type Source,
 } from '@accomplice/contract';
-import type { NativeClient } from '../connection/native.js';
+import type { NativeClient, ReleaseState } from '../connection/native.js';
 import { aiScenarios, createAiFixture } from './ai.test-support.js';
 
 export const sampleSlackReconciliation = {
@@ -129,6 +129,55 @@ export function createSettingsFixture(
   let configReads = 0;
   let sourceReads = 0;
   let topicReads = 0;
+  const unchangedFailure = (attempt = 1): ReleaseState => ({
+    state: 'failed',
+    id: 'invented-offer',
+    attemptId: 'invented-failure-' + attempt,
+    installedVersion: '1.0.0',
+    reason: 'space',
+    requiredFreeBytes: 4 * 1024 ** 3,
+  });
+  const updateMode = query.get('update');
+  let savingUpdate = false;
+  let update: ReleaseState =
+    updateMode === 'preparing'
+      ? { state: 'preparing' }
+      : updateMode === 'failed'
+        ? unchangedFailure()
+        : query.has('update')
+          ? {
+              state: 'available',
+              id: 'invented-offer',
+              version: '1.0.2',
+              missingHistory: true,
+              notes: [
+                {
+                  version: '1.0.2',
+                  date: '2000-01-03',
+                  bullets: [
+                    '<a href="https://example.invalid">Just text</a>',
+                    ...Array.from(
+                      { length: 25 },
+                      (_, i) => 'An invented improvement ' + i,
+                    ),
+                  ],
+                },
+                ...(query.get('update') === 'single'
+                  ? []
+                  : [
+                      {
+                        version: '1.0.1',
+                        date: '2000-01-02',
+                        bullets: ['An earlier improvement.'],
+                      },
+                    ]),
+              ],
+            }
+          : { state: 'none' };
+  let updateAttempts = 0;
+  let updateChecks = 0;
+  const changelogCalls: unknown[][] = [];
+  let finishRetry: (() => void) | undefined;
   const native: NativeClient = {
     connectionInfo: async () => ({
       baseUrl: 'http://127.0.0.1:43127',
@@ -136,6 +185,30 @@ export function createSettingsFixture(
       ...(query.has('recovered') && { recoveredUpdate: true }),
     }),
     startService: async () => {},
+    ...((updateMode === 'handoff' || updateMode === 'preparing') && {
+      backgroundStatus: async () =>
+        savingUpdate ? 'maintenance-hold' : 'enabled',
+      replacementDisplay: async () => ({
+        savingVersion: savingUpdate ? '1.0.2' : null,
+        backupVerified: false,
+      }),
+    }),
+    releaseUpdate: async (id) => {
+      if (id === 'invented-offer') {
+        updateAttempts++;
+        if (update.state === 'failed') {
+          await new Promise<void>((resolve) => {
+            finishRetry = resolve;
+          });
+          update = { state: 'none' };
+        } else if (updateMode === 'handoff') update = { state: 'preparing' };
+        else update = unchangedFailure();
+      } else if (id === undefined) updateChecks++;
+      return update;
+    },
+    openReleaseChangelog: async (...args: unknown[]) => {
+      changelogCalls.push(args);
+    },
     openSlackSetup: async () => {},
     openSource: async () => {},
     listen: async (name, callback) => {
@@ -276,6 +349,33 @@ export function createSettingsFixture(
     undoNativeChoice: () => menus.get('undo-choice')?.(),
     topicReads: () => topicReads,
     viewFixture,
+    updateFixture: {
+      checks: () => updateChecks,
+      attempts: () => updateAttempts,
+      changelogCalls: () => changelogCalls,
+      failure: (attempt?: number) => {
+        update = unchangedFailure(attempt);
+      },
+      saving: () => {
+        savingUpdate = true;
+      },
+      newer: () => {
+        update = {
+          state: 'available',
+          id: 'invented-newer-offer',
+          version: '1.0.3',
+          missingHistory: false,
+          notes: [
+            {
+              version: '1.0.3',
+              date: '2000-01-04',
+              bullets: ['A newer improvement.'],
+            },
+          ],
+        };
+      },
+      finishRetry: () => finishRetry?.(),
+    },
     fixtureReads: () => ({ config: configReads, sources: sourceReads }),
   };
 }

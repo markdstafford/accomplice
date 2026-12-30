@@ -19,8 +19,12 @@ import {
   NavItem,
   Panel,
   HoverPopover,
+  Icon,
   Popover,
+  PopoverBody,
+  PopoverFooter,
   PopoverSection,
+  shellIcons,
   type HoverPopoverMode,
   RadioGroup,
   Row,
@@ -454,6 +458,85 @@ function OverlayDemos() {
         label="Hover popover · point to look, click to keep it"
       >
         <HoverPopoverExample />
+      </Specimen>
+      <Specimen
+        id="scrolling-popover"
+        label="Popover · scrolling notes and fixed controls"
+      >
+        {(['available', 'preparing', 'failed'] as const).map((state) => (
+          <Popover
+            key={state}
+            layout="scrolling"
+            title={
+              state === 'failed'
+                ? 'Accomplice wasn’t updated'
+                : 'Accomplice 2.0.2 is available'
+            }
+            trigger={
+              <Button
+                variant="ghost"
+                tone={state === 'failed' ? 'danger' : 'accent'}
+              >
+                <Icon
+                  icon={
+                    state === 'failed'
+                      ? shellIcons.serviceDown
+                      : shellIcons.download
+                  }
+                />
+                {state === 'available'
+                  ? 'Update'
+                  : state === 'failed'
+                    ? 'Update failed'
+                    : 'Preparing update'}
+              </Button>
+            }
+          >
+            {state === 'failed' ? (
+              <p>
+                Accomplice couldn’t verify a copy of your data. Nothing was
+                changed.
+              </p>
+            ) : (
+              <>
+                {state === 'preparing' && (
+                  <p role="status">Preparing update…</p>
+                )}
+                <PopoverBody label="Release notes">
+                  {Array.from({ length: 10 }, (_, i) => (
+                    <PopoverSection
+                      key={i}
+                      title={'Accomplice 2.0.' + (12 - i)}
+                    >
+                      <time dateTime="2000-01-01">2000-01-01</time>
+                      <ul>
+                        <li>Review fictional changes before restarting.</li>
+                      </ul>
+                    </PopoverSection>
+                  ))}
+                </PopoverBody>
+                <p>
+                  Accomplice will close and reopen. It saves a copy of your data
+                  first.
+                </p>
+              </>
+            )}
+            <PopoverFooter
+              leading={
+                state !== 'failed' && (
+                  <Button variant="ghost">
+                    Full changelog <Icon icon={shellIcons.externalLink} />
+                  </Button>
+                )
+              }
+            >
+              <Button variant="ghost">Not now</Button>
+              <Button variant="primary" busy={state === 'preparing'}>
+                {state === 'failed' ? 'Try again' : 'Restart to update'}
+              </Button>
+            </PopoverFooter>
+          </Popover>
+        ))}
       </Specimen>
       <Specimen id="tooltip" label="Tooltip · hover or use Tab">
         <Tooltip

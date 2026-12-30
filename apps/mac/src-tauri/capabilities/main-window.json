@@ -7,6 +7,8 @@
     "allow-start-service",
     "allow-installed-health",
     "allow-replacement-display",
+    "allow-release-update",
+    "allow-open-release-changelog",
     "allow-show-in-applications",
     "allow-background-status",
     "allow-remove-background-service",

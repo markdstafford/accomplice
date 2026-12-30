@@ -367,3 +367,8 @@ An exact, already-published match is read back and left alone.
 After publishing, follow the [verified public bootstrap and owner trial](installed-setup.md#first-public-release-and-in-app-updates).
 The checks are separate: local focused tests, CI qualification, hosted rehearsal,
 and actual owner proof. None of the first three proves normal-account permissions.
+
+The first release downloads the signed Keychain helper, so the file arrives with no permission to run.
+Packaging adds it, and `verifyApp` refuses an app whose main program, Node or helper can't run. The
+rehearsal copies its helper the same way. Keep the rehearsal's inputs like the real ones (dates, file
+permissions, passwords): on Dec 29, 2026 two problems were hidden because they differed.

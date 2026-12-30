@@ -1,4 +1,6 @@
 import {
+  accessSync,
+  constants,
   cpSync,
   mkdirSync,
   mkdtempSync,
@@ -95,6 +97,15 @@ export function mountedImage(image, use) {
   }
 }
 
+export function requireRunnable(files) {
+  for (const file of files)
+    try {
+      accessSync(file, constants.X_OK);
+    } catch {
+      throw new Error('Packaged program cannot run: ' + basename(file));
+    }
+}
+
 export function verifyApp(app) {
   app = realpathSync(app);
   const main = join(app, 'Contents/MacOS/accomplice-mac');
@@ -104,6 +115,7 @@ export function verifyApp(app) {
     ![main, node, join(app, helperInApp)].every((file) => code.includes(file))
   )
     throw new Error('Packaged entry points missing from Mach-O inventory');
+  requireRunnable([main, node, join(app, helperInApp)]);
   audit(
     app,
     (file) => (file.includes('/Resources/service/') ? node : main),

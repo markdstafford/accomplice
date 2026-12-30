@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   cpSync,
   mkdirSync,
   mkdtempSync,
@@ -24,6 +25,7 @@ import {
   helperHistoryPath,
   helperInApp,
 } from './keychain-helper.mjs';
+import { requireRunnable } from './package.mjs';
 import { readInstalledBearer } from './read-installed-bearer.mjs';
 
 const signing = { name: 'a'.repeat(40) };
@@ -94,6 +96,15 @@ test('a verified earlier helper is copied verbatim and verified in the mounted p
     /changed/,
   );
   assert.equal(readFileSync(old.file, 'utf8'), 'previous signed bytes');
+});
+
+test('a downloaded helper can run once it is staged', (t) => {
+  const downloaded = bundle(t, 'downloaded signed bytes');
+  const next = bundle(t, 'compiler output');
+  chmodSync(downloaded.file, 0o600);
+  assert.throws(() => requireRunnable([downloaded.file]), /cannot run/);
+  copyReusedHelper({ kind: 'reuse', file: downloaded.file }, next.file);
+  requireRunnable([next.file]);
 });
 
 test('mismatched and unreadable earlier apps refuse or require deliberate reset with a new generation', () => {

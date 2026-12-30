@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { cpSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import {
   helperIdentifier,
@@ -213,6 +219,8 @@ export const helperDigest = (file) =>
 export function copyReusedHelper(plan, stagedFile) {
   if (plan.kind !== 'reuse') return false;
   cpSync(plan.file, stagedFile);
+  // A downloaded helper is private data until it is staged here.
+  chmodSync(stagedFile, 0o755);
   if (plan.sha256 && helperDigest(stagedFile) !== plan.sha256)
     throw new Error('The staged signed helper bytes changed.');
   return true;

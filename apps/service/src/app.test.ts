@@ -68,7 +68,7 @@ beforeEach(async () => {
     accessSecret,
     lifecycle: { status: 'starting' },
     now: () => 123,
-    version: '1.test',
+    version: '1.0.0',
     database: {
       async probe() {
         return true;
@@ -189,11 +189,12 @@ test('guards startup and ready requests, including unknown paths, methods, and i
     const health = await request('/health', {
       headers: { host: '127.0.0.1:43127' },
     });
-    expect(health.statusCode).toBe(200);
+    expect(health.statusCode).toBe(state === 'ready' ? 200 : 503);
     expect(health.json()).toEqual({
+      contractVersion: 1,
       status: state,
       database: state === 'starting' ? 'unavailable' : 'ok',
-      version: '1.test',
+      version: '1.0.0',
     });
 
     const status = state === 'starting' ? 503 : 404;
@@ -330,9 +331,11 @@ test('persists configuration and returns presence only, with fixed non-reflectin
   const unavailable = await request('/health');
   expect(unavailable.statusCode).toBe(503);
   expect(unavailable.json()).toEqual({
-    status: 'ready',
-    version: '1.test',
+    contractVersion: 1,
+    status: 'error',
+    version: '1.0.0',
     database: 'unavailable',
+    reason: 'startup_failed',
   });
   expect((await request('/health')).json().status).toBe('ready');
 });
@@ -345,6 +348,26 @@ test('health uses the committed probe without joining the writer mailbox', async
   deps.probeDatabase = () => false;
   expect((await request('/health')).statusCode).toBe(503);
   expect(writer).not.toHaveBeenCalled();
+});
+
+test('migration failure remains authenticated and does not open product routes', async () => {
+  deps.lifecycle = { status: 'error', reason: 'migration_failed' };
+  const health = await request('/health');
+  expect(health.statusCode).toBe(503);
+  expect(health.headers['cache-control']).toBe('no-store');
+  expect(health.json()).toEqual({
+    version: '1.0.0',
+    contractVersion: 1,
+    status: 'error',
+    database: 'unavailable',
+    reason: 'migration_failed',
+  });
+  checkError(await request('/v1/config/dev.test'), 503, 'storage_unavailable');
+  checkError(
+    await request('/health', { headers: { authorization: '' } }),
+    401,
+    'unauthorized',
+  );
 });
 
 test('validates action identity, reserves concurrent work, and replays the validated result', async () => {

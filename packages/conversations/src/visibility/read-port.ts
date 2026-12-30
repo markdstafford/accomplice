@@ -2,7 +2,6 @@ import {
   and,
   desc,
   eq,
-  exists,
   gt,
   inArray,
   isNull,
@@ -308,19 +307,7 @@ export function currentConversationViewLookups(
   binding: ConversationBinding,
 ) {
   const address = placeholder('address');
-  const current = and(
-    eq(members.viewer, binding.viewer),
-    eq(sourceMessages.sourceId, binding.sourceId),
-    eq(members.address, address),
-    eq(sourceMessages.deleted, false),
-  );
-  const placeAccess = placePermission(binding);
-  const permittedMessage = db
-    .select({ found: sql<number>`1` })
-    .from(members)
-    .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
-    .innerJoin(sourcePlaceAccess, placeAccess)
-    .where(current);
+  const permittedMessage = conversationViewWitness(binding, sql`${address}`);
   const visibleRow = db
     .select({ found: sql<number>`1` })
     .from(rows)
@@ -328,7 +315,7 @@ export function currentConversationViewLookups(
       and(
         eq(rows.viewer, binding.viewer),
         eq(rows.address, address),
-        exists(permittedMessage),
+        sql`EXISTS (${permittedMessage})`,
       ),
     )
     .prepare();
@@ -624,5 +611,39 @@ export function conversationLeadBlocks(
              AND access.viewer = ${binding.viewer} AND access.visible = 1
          ) LIMIT 1) AS firstPlace
     FROM blocks
+  `);
+}
+
+// EXISTS ignores the selected columns. The batched proof can instead keep
+// the concrete witness and invalidate just its indexed input lookups.
+function conversationViewWitness(
+  binding: ConversationBinding,
+  address: ReturnType<typeof sql>,
+) {
+  return sql`
+    SELECT json_array(message.id, message.place_id)
+    FROM conversation_projected_members AS member
+    JOIN source_messages AS message ON message.id = member.message_id
+    JOIN source_place_access AS grant
+      ON grant.source_id = ${binding.sourceId} AND grant.place = message.place_id
+      AND grant.viewer = ${binding.viewer} AND grant.visible = 1
+    WHERE member.viewer = ${binding.viewer} AND member.address = ${address}
+      AND message.source_id = ${binding.sourceId} AND message.deleted = 0
+    LIMIT 1
+  `;
+}
+
+/** The same existential visibility predicate, with one concrete witness per
+ * requested address. Negative results never contribute reusable counts. */
+export function conversationVisibilityWitnesses(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  addresses: readonly string[],
+) {
+  return db.all<{ address: string; witness: string | null }>(sql`
+    SELECT row.address, (${conversationViewWitness(binding, sql`row.address`)}) AS witness
+    FROM json_each(${JSON.stringify(addresses)}) AS input
+    CROSS JOIN conversation_projected_rows AS row
+      ON row.viewer = ${binding.viewer} AND row.address = input.value
   `);
 }

@@ -218,6 +218,45 @@ export function groupedPlacements(
     .map(({ groupId: id }) => ({ id, items: byGroup.get(id) ?? [] }));
 }
 
+/** Scoped replacements use the occurrence order index, not a membership
+ * join followed by an ordinal sort across the selected buckets. */
+export function scopedGroupedPlacements(
+  db: ReadDatabase,
+  viewId: string,
+  replacements: ReadonlySet<string>,
+  check: () => void,
+  oversized: () => never,
+) {
+  const groups = db
+    .select({ id: viewGroups.groupId })
+    .from(viewGroups)
+    .where(eq(viewGroups.viewId, viewId))
+    .orderBy(viewGroups.ordinal)
+    .all();
+  // Even a shortest built-in occurrence takes more than 76 encoded bytes.
+  // Stop before materializing more IDs than a 4 MiB batch could fit.
+  let room = 55200;
+  return groups.map(({ id }) => {
+    check();
+    if (!replacements.has(id)) return { id, items: [] as string[] };
+    // One scalar per bucket avoids allocating a driver row for every
+    // occurrence. The outer aggregate preserves the indexed ordinal scan.
+    const row = db.get<{ items: string; count: number }>(sql`
+      SELECT json_group_array(item_id) AS items, count(*) AS count FROM (
+        SELECT CASE WHEN item_kind = 'conversation' THEN item_id END AS item_id
+        FROM view_group_membership INDEXED BY view_group_member_order
+        WHERE view_id = ${viewId} AND group_id = ${id}
+        ORDER BY ordinal
+        LIMIT ${room}
+      )
+    `)!;
+    if (row.count >= room) return oversized();
+    room -= row.count;
+    const items = JSON.parse(row.items) as (string | null)[];
+    return { id, items };
+  });
+}
+
 /** The ref index is also needed for changed refs now outside a replacement. */
 export function viewBuckets(
   db: ReadDatabase,

@@ -292,3 +292,29 @@ automation. It sends no prompt and checks the real SDK handshake and current iso
 If sign-in predates the CLI update, it can also check account reuse. It does not prove a live send
 will work or qualify future releases. If it stops, leave AI off and report the stop. Updating
 Accomplice may not help if managed settings deny the check or no compatibility fix exists yet.
+## Numbered release plumbing (#259)
+
+- Packaging accepts `ACCOMPLICE_RELEASE_VERSION` (defaults to `0.0.0`).
+  The service payload cache includes it. The package check compares the
+  native executable, signed Info.plist and bundled service manifest.
+- Numbered startup checks that the Node executable and service entry are
+  canonical before it opens the product database. Native health independently
+  checks the launch job, process start identity, executable mapping and port
+  owner across the authenticated request. A 503 can still prove this is the
+  correct process; only strict versioned 200 health means ready.
+- Numbered control and writer ownership use the private maintenance sibling.
+  The pending marker is a stop sign for GUI starts; the GUI does not perform
+  replay or release a maintenance hold.
+- Terminal serializes mutations with a kernel lock on the fixed
+  Accomplice-maintenance inode. Its numbered journal records the canonical
+  and staged identities before calling the verified pinned bundle for
+  same-volume exchange. The displaced bundle remains in a private
+  Applications-volume directory without an app suffix.
+- The v1 hold still stops legacy services. A numbered writable job also
+  needs a synced nonce-bound stop receipt, a proved exit and both ownership
+  locks free before it is safe to copy. Restore keeps the entire displaced
+  folder intact and completes both swaps under the hold. Native start approval
+  names the specific launched PID and start time; RunAtLoad is not a grant.
+- See [numbered updates and recovery](installed-setup.md#numbered-updates-and-recovery)
+  for the commands and interruption outcomes. Real launch rebinding,
+  approval continuity and Keychain continuity remain owner acceptance checks.

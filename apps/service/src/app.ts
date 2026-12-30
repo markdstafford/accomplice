@@ -23,6 +23,7 @@ import Fastify, {
 import {
   routes,
   type ErrorCode,
+  type HealthFailureReason,
   type HealthResponse,
 } from '@accomplice/contract';
 import { isPrivateSecretRef, LOCAL_ACCESS_ITEM } from '@accomplice/store';
@@ -69,7 +70,7 @@ export interface AppDependencies {
   database: DatabaseFacade & Partial<ParticipantDatabase>;
   probeDatabase?: () => boolean;
   now: () => number;
-  lifecycle: { status: HealthResponse['status'] };
+  lifecycle: { status: HealthResponse['status']; reason?: HealthFailureReason };
   version: string;
   logger?: FastifyServerOptions['logger'];
   scratch?: boolean;
@@ -110,8 +111,11 @@ export function buildApp(deps: AppDependencies) {
       fail(reply, 'unauthorized');
     } else if (Object.hasOwn(request.headers, 'origin')) {
       fail(reply, 'forbidden');
-    } else if (!health && deps.lifecycle.status === 'starting') {
-      fail(reply, 'starting');
+    } else if (!health && deps.lifecycle.status !== 'ready') {
+      fail(
+        reply,
+        deps.lifecycle.status === 'error' ? 'storage_unavailable' : 'starting',
+      );
     } else {
       return true;
     }
@@ -329,6 +333,7 @@ export function buildApp(deps: AppDependencies) {
       ),
       async health() {
         const status = deps.lifecycle.status;
+        const info = { version: deps.version, contractVersion: 1 as const };
         const ok =
           status === 'ready' &&
           (await Promise.resolve()
@@ -336,12 +341,23 @@ export function buildApp(deps: AppDependencies) {
             .catch(() => false));
         if (!ok && status === 'ready')
           app.log.warn({ stage: 'probe' }, 'database unavailable');
+        if (ok)
+          return {
+            status: 200,
+            body: { ...info, status: 'ready', database: 'ok' },
+          };
+        if (status === 'starting' || status === 'updating')
+          return {
+            status: 503,
+            body: { ...info, status, database: 'unavailable' },
+          };
         return {
-          status: status === 'starting' || ok ? 200 : 503,
+          status: 503,
           body: {
-            status,
-            version: deps.version,
-            database: ok ? 'ok' : 'unavailable',
+            ...info,
+            status: 'error',
+            database: 'unavailable',
+            reason: deps.lifecycle.reason ?? 'startup_failed',
           },
         };
       },

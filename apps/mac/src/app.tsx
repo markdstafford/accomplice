@@ -603,6 +603,9 @@ export function App({
                   openSettings(currentInvoker(), false, 'Background Service'),
                 )
             }
+            showInApplications={() => {
+              void native.showInApplications?.().catch(() => undefined);
+            }}
           />
         </div>
         {firstRun &&
@@ -710,6 +713,7 @@ export function App({
                 cache={queries}
                 accessEpoch={accessEpoch}
                 timeline={timeline}
+                recoveredUpdate={state.recoveredUpdate}
                 reportBusy={(busy) => {
                   settingsGate.current = busy ? 'pending' : undefined;
                 }}

@@ -1656,6 +1656,27 @@ async function openAi(page: Page, scheme: string, ai: string) {
   await page.addScriptTag({ path: axe });
 }
 
+test('AI settings give the recharge warning before enabling AI on restored data', async () => {
+  const page = await browser.newPage();
+  try {
+    await open(page, 'dark', 'compact', 'inter', {
+      recovered: 'yes',
+      ai: 'off',
+      show: 'AI',
+    });
+    const use = page.getByRole('switch', { name: 'Use AI' });
+    await use.waitFor();
+    expect(await use.getAttribute('aria-checked')).toBe('false');
+    await page
+      .getByText(
+        'Some checks may run again, and you may be charged again. Your daily limit still applies.',
+      )
+      .waitFor();
+  } finally {
+    await page.close();
+  }
+});
+
 test('AI goes from nothing connected to on, with the keyboard, and shows usage in place', async () => {
   const page = await browser.newPage({
     viewport: { width: 1000, height: 860 },

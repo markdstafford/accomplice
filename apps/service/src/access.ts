@@ -8,13 +8,17 @@ function decode(token: string): Buffer | undefined {
     return bytes;
 }
 
-export async function loadAccessSecret(store: SecretStore): Promise<Buffer> {
+export async function loadAccessSecret(
+  store: SecretStore,
+  create = true,
+): Promise<Buffer> {
   const existing = await store.get(LOCAL_ACCESS_ITEM);
   if (existing !== undefined) {
     const secret = decode(existing);
     if (!secret) throw new Error('Invalid stored local access credential');
     return secret;
   }
+  if (!create) throw new Error('Missing installed local access credential');
   const secret = randomBytes(32);
   await store.set(LOCAL_ACCESS_ITEM, secret.toString('base64url'));
   return secret;

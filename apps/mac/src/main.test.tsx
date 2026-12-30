@@ -86,7 +86,8 @@ test('the normal entry sends SDK health, snapshot and stream requests through th
             JSON.stringify({
               status: 'ready',
               database: 'ok',
-              version: 'test',
+              version: '0.0.0',
+              contractVersion: 1,
             }),
           );
       }

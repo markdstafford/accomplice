@@ -10,6 +10,9 @@ macro_rules! app_commands {
         tauri::generate_handler![
             crate::connection::connection_info,
             crate::connection::start_service,
+            crate::connection::installed_health,
+            crate::connection::replacement_display,
+            crate::connection::show_in_applications,
             crate::markdown_link::open_markdown_link,
             crate::open_source_place,
             $($additional),*
@@ -203,12 +206,24 @@ fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if cfg!(feature = "installed") && args.len() == 1 && args[0] == "--release-version" {
+        println!("{}", connection::release_version());
+        return;
+    }
     if let Some(result) = connection::maintenance_cli(&args) {
         if let Err(error) = result {
             eprintln!("Background service maintenance did not complete: {error:?}");
             std::process::exit(1);
         }
-        println!("Background service maintenance completed.");
+        if !args
+            .get(1)
+            .is_some_and(|command| command == "probe-replacement")
+            && !args.first().is_some_and(|command| {
+                command == "maintenance-process-start" || command == "maintenance-data-identity"
+            })
+        {
+            println!("Background service maintenance completed.");
+        }
         return;
     }
     startup::install_capability_failure_hook();
@@ -219,7 +234,6 @@ fn main() {
             connection::remove_background_service,
             connection::setup_background_service,
             connection::open_login_items,
-            connection::copy_start_command,
             open_slack_setup,
             open_source,
             update_shortcut_hints

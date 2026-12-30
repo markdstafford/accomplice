@@ -365,6 +365,20 @@
       "when": 1798428155512,
       "tag": "0051_ai_check_consolidation",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "6",
+      "when": 1798562626970,
+      "tag": "0052_browse_inputs",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "6",
+      "when": 1798562626971,
+      "tag": "0053_storage_release",
+      "breakpoints": true
     }
   ]
 }

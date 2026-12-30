@@ -8,7 +8,11 @@ import {
   PropertyAccessError,
   readMaterialEvidence,
 } from '@accomplice/properties';
-import { readLogHead, type ReadDatabase } from '@accomplice/store';
+import {
+  readLogHead,
+  type ReadDatabase,
+  type BrowseInputLookup,
+} from '@accomplice/store';
 import {
   browseCoverage,
   browseRoutingFormat,
@@ -44,7 +48,12 @@ type Scope = () => ReadDatabase;
 type Cohort = { address: string; members: readonly string[] };
 export type BrowseCohorts = ReadonlyMap<string, readonly Cohort[]>;
 
-function currentMessage(db: ReadDatabase, id: string) {
+function currentMessage(
+  db: ReadDatabase,
+  id: string,
+  lookup?: BrowseInputLookup,
+) {
+  lookup?.('message', id);
   return db
     .select({
       sourceId: sourceMessages.sourceId,
@@ -61,7 +70,9 @@ function accessAt(
   db: ReadDatabase,
   binding: ConversationBinding,
   place: string,
+  lookup?: BrowseInputLookup,
 ) {
+  lookup?.('grant', binding.sourceId, binding.viewer, place);
   return placeAccessEvidence(
     db,
     { sourceId: binding.sourceId, identifier: place },
@@ -73,17 +84,28 @@ function materialAuthority(
   db: ReadDatabase,
   binding: ConversationBinding,
   ref: string,
+  lookup?: BrowseInputLookup,
 ) {
+  const readMaterial: Parameters<typeof readMaterialEvidence>[5] = (key) =>
+    lookup?.('material', key);
   const id = messageIdOf(ref);
   if (id !== undefined) {
-    const row = currentMessage(db, id);
+    const row = currentMessage(db, id, lookup);
     const access =
-      row?.sourceId === binding.sourceId && accessAt(db, binding, row.placeId);
+      row?.sourceId === binding.sourceId &&
+      accessAt(db, binding, row.placeId, lookup);
     let readable = !!access && access.visible;
     let evidence: ReturnType<typeof readMaterialEvidence> | undefined;
     if (readable && !row!.deleted) {
       try {
-        evidence = readMaterialEvidence(db, ref, false, true);
+        evidence = readMaterialEvidence(
+          db,
+          ref,
+          false,
+          true,
+          undefined,
+          readMaterial,
+        );
       } catch (error) {
         if (!(error instanceof PropertyAccessError)) throw error;
         readable = false;
@@ -100,6 +122,7 @@ function materialAuthority(
   }
   // A readable edit is not a withdrawal. For CommonRecords evidence, its
   // original scope remains useful even when a newer fact replaced this one.
+  if (ref.startsWith('source-evidence:')) lookup?.('evidence', ref.slice(16));
   const fact = ref.startsWith('source-evidence:')
     ? db
         .select({
@@ -112,9 +135,12 @@ function materialAuthority(
         .where(eq(sourceEvidence.id, ref.slice(16)))
         .get()
     : undefined;
-  const scope = fact ? undefined : metadataScope(db, ref, binding.viewer, true);
+  const scope = fact
+    ? undefined
+    : metadataScope(db, ref, binding.viewer, true, lookup);
   const place = fact?.visibility.place?.identifier ?? scope?.placeId;
-  const access = place == null ? undefined : accessAt(db, binding, place);
+  const access =
+    place == null ? undefined : accessAt(db, binding, place, lookup);
   const readable =
     (fact
       ? fact.sourceId === binding.sourceId &&
@@ -128,7 +154,14 @@ function materialAuthority(
   let evidence: ReturnType<typeof readMaterialEvidence> | undefined;
   if (readable && fact?.current !== false) {
     try {
-      evidence = readMaterialEvidence(db, ref, false, true);
+      evidence = readMaterialEvidence(
+        db,
+        ref,
+        false,
+        true,
+        undefined,
+        readMaterial,
+      );
       version = evidence.observedVersion;
     } catch (error) {
       if (!(error instanceof PropertyAccessError)) throw error;
@@ -144,16 +177,22 @@ function materialAuthority(
 
 type Authority = ReturnType<typeof materialAuthority>;
 
-function candidatePage(
+export function browsePlacementCandidates(
   db: ReadDatabase,
   binding: ConversationBinding,
   after: string,
 ) {
-  return db.all<{ address: string }>(sql`
-    SELECT address FROM conversation_projected_rows
-    WHERE viewer = ${binding.viewer} AND address > ${after}
-      AND json_array_length(explanations) > 0
-    ORDER BY address LIMIT 32
+  return db.all<{ address: string; candidate: number }>(sql`
+    WITH page AS MATERIALIZED (
+      SELECT address, explanations FROM conversation_projected_rows
+      WHERE viewer = ${binding.viewer} AND address > ${after}
+      ORDER BY address LIMIT 128
+    )
+    SELECT address,
+      CASE WHEN length(CAST(explanations AS BLOB)) > 65536 OR NOT json_valid(explanations) THEN 1
+        WHEN json_type(explanations) <> 'array' THEN 1
+        ELSE json_array_length(explanations) > 0 END AS candidate
+    FROM page ORDER BY address
   `);
 }
 
@@ -165,12 +204,18 @@ function candidateProof(
   // Bound the single scalar sent to JS. Oversize proof cannot safely
   // authorize any ordinary response via this path.
   const row = db.get<{ proof: string | null }>(sql`
-    SELECT CASE WHEN length(explanations) <= 65536 THEN explanations END AS proof
+    SELECT CASE WHEN length(CAST(explanations AS BLOB)) <= 65536 THEN explanations END AS proof
     FROM conversation_projected_rows
     WHERE viewer = ${binding.viewer} AND address = ${address}
   `);
   if (row?.proof === null) return unproved();
-  return row ? (JSON.parse(row.proof) as Proof) : [];
+  if (!row) return [];
+  try {
+    const parsed: unknown = JSON.parse(row.proof);
+    return Array.isArray(parsed) ? (parsed as Proof) : unproved();
+  } catch {
+    return unproved();
+  }
 }
 
 function* proofDenied(
@@ -183,9 +228,25 @@ function* proofDenied(
   yield;
   let lost = false;
   for (const bundle of proof) {
-    if (!bundle.length) return unproved();
-    for (const { materialRef, accessEpoch } of bundle) {
-      const current = authority(materialRef);
+    if (!Array.isArray(bundle) || !bundle.length) return unproved();
+    for (const input of bundle) {
+      if (
+        !input ||
+        typeof input.materialRef !== 'string' ||
+        !Number.isSafeInteger(input.accessEpoch) ||
+        input.accessEpoch < 0 ||
+        !Number.isSafeInteger(input.observedVersion) ||
+        input.observedVersion < 0
+      )
+        return unproved();
+      const { materialRef, accessEpoch } = input;
+      let current: Authority;
+      try {
+        current = authority(materialRef);
+      } catch (error) {
+        if (error instanceof TypeError) return unproved();
+        throw error;
+      }
       if (
         !current.readable ||
         (materialRef.startsWith('participant-account-access:') &&
@@ -206,12 +267,38 @@ function* candidates(
 ): Generator<string | undefined> {
   let after = '';
   for (;;) {
-    const page = candidatePage(db(), binding, after);
+    const page = browsePlacementCandidates(db(), binding, after);
     yield;
     if (!page.length) return;
-    for (const { address } of page) {
-      yield address;
+    for (const { address, candidate } of page) {
+      if (candidate) yield address;
       after = address;
+    }
+  }
+}
+
+/** Run the original placement predicate on one named candidate, observing
+ * successful and missing input lookups alike. No cached authority is implied. */
+export function proveBrowsePlacement(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+  check: () => void,
+  lookup: BrowseInputLookup,
+) {
+  lookup('row', binding.viewer, address);
+  const work = proofDenied(
+    () => db,
+    binding,
+    address,
+    (ref) => materialAuthority(db, binding, ref, lookup),
+  );
+  for (;;) {
+    check();
+    const step = work.next();
+    if (step.done) {
+      if (step.value) unproved();
+      return;
     }
   }
 }

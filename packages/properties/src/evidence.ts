@@ -359,8 +359,10 @@ export function captureExternal(
   trustedWrite = false,
   lastKnown = false,
   batch?: MaterialRead,
+  lookup?: (ref: string) => void,
 ): MaterialEvidence {
   const key = externalRef(ref);
+  lookup?.(key);
   const row = batch ? batch.material(key) : getMaterial(db, key);
   if (!row?.accessible || row.deleted || row.currentVersion === null)
     throw new PropertyAccessError();
@@ -370,6 +372,7 @@ export function captureExternal(
       : batch
         ? batch.gate(row.sourceId)
         : materialGate(db, row.sourceId);
+  if (row.visibilityRef) lookup?.(row.visibilityRef);
   const parent = batch
     ? row.visibilityRef
       ? batch.material(row.visibilityRef)

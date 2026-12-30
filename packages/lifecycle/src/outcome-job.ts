@@ -236,7 +236,9 @@ export function registerOutcomeJob(
       text,
     } = capture;
     const seq = job.job.lastTriggerSeq;
-    const guards = {
+    const guards: DomainGuards & {
+      dispatchBlock(db: ReadDatabase): string | undefined;
+    } = {
       ...(fingerprint === undefined ? {} : { inputFingerprint: fingerprint }),
       dispatchBlock: (db: ReadDatabase) =>
         slackModelOpen(db, live.sourceId)
@@ -259,6 +261,9 @@ export function registerOutcomeJob(
       },
       notSuperseded: (db: ReadDatabase) =>
         writer.notSuperseded(db, ref.itemId, seq),
+      onRejected: (tx, outcome) => {
+        if (outcome === 'rejected-access') reconcileRejected(tx, address);
+      },
       inputsUnchanged: (db: ReadDatabase) => {
         const selected = options.selectRoute?.(db, job.job);
         const current = captureInputs(
@@ -319,13 +324,13 @@ export function registerOutcomeJob(
       validate,
     );
     if (result.kind === 'finished') {
-      reconcileRejected(address);
+      database.transaction((tx) => reconcileRejected(tx, address));
       return;
     }
     if (result.kind !== 'result') return result;
     const value = evidenceAnswer.parse(result.value);
     if (!validate(value)) throw new Error('Outcome evidence rejected');
-    const publication = job.commitIfCurrent(guards, (tx, { stale }) => {
+    job.commitIfCurrent(guards, (tx, { stale }) => {
       if (stale) return;
       const currentUpstream =
         !stale && text !== undefined ? captureOutcome(tx)!.support : upstream;
@@ -360,21 +365,18 @@ export function registerOutcomeJob(
       );
       evaluate(tx, address);
     });
-    if (publication === 'rejected-access') reconcileRejected(address);
   }
 
-  function reconcileRejected(address: string) {
-    database.transaction((tx) => {
-      const live = binding(tx.db);
-      if (!live || !row(tx.db, live.viewer, address)) return;
-      const current = properties.readValue(tx, item(address), names.evidence);
-      const obligation = work(refresh, address);
-      if (
-        (current.state === 'pending' || current.stale) &&
-        !jobs.hasObligation(tx, obligation.key)
-      )
-        jobs.enqueue(tx, obligation);
-    });
+  function reconcileRejected(tx: DatabaseTransaction, address: string) {
+    const live = binding(tx.db);
+    if (!live || !row(tx.db, live.viewer, address)) return;
+    const current = properties.readValue(tx, item(address), names.evidence);
+    const obligation = work(refresh, address);
+    if (
+      (current.state === 'pending' || current.stale) &&
+      !jobs.hasObligation(tx, obligation.key)
+    )
+      jobs.enqueue(tx, obligation);
   }
 }
 

@@ -14,6 +14,8 @@
         "{workspaceRoot}/packages/store/migrations/**/*",
         "{workspaceRoot}/packages/store/src/installed-keychain-helper.m",
         "{workspaceRoot}/tools/mac/bundle-service.mjs",
+        "{workspaceRoot}/tools/reingestion/{installed.sh,numbered.sh,numbered-files.mjs,release-files.mjs}",
+        "{workspaceRoot}/tools/mac/release-version.mjs",
         "{workspaceRoot}/tools/mac/keychain-helper.mjs",
         "{workspaceRoot}/tools/mac/keychain-helper-generation.txt",
         "{workspaceRoot}/tools/mac/keychain-helper-history.json",

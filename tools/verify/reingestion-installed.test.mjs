@@ -1,23 +1,33 @@
+import process from 'node:process';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
+  lstatSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, URL } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
 import {
+  confined,
   database,
   notes,
   practice,
+  realHome,
 } from './reingestion-installed.test-support.mjs';
 
 const options = {
@@ -30,9 +40,14 @@ function setUp(t) {
   const mac = practice(root);
   const run = (file, args) =>
     new Promise((resolve) => {
-      execFile(file, args, { env: mac.env }, (error, stdout, stderr) =>
-        resolve({ ok: !error, text: stdout + stderr }),
+      const child = execFile(
+        ...confined(root, file, args),
+        { env: mac.env, cwd: root },
+        (error, stdout, stderr) =>
+          resolve({ ok: !error, text: stdout + stderr }),
       );
+      child.stdin.on('error', () => {});
+      child.stdin.end('y\n');
     });
   const pass = async (...args) => {
     const result = await run('/bin/bash', [mac.script, ...args]);
@@ -78,6 +93,43 @@ function setUp(t) {
 
 // Each has its own made-up Mac, and most of the time goes to starting commands.
 describe('installed.sh', { ...options, concurrency: 4 }, () => {
+  test('nothing here can reach the real app, its service or the Keychain', async (t) => {
+    const mac = setUp(t);
+    const outside = mkdtempSync(join(tmpdir(), 'outside-'));
+    t.after(() => rmSync(outside, { recursive: true, force: true }));
+    writeFileSync(join(outside, 'kept'), 'kept');
+    const server = createServer((socket) => socket.end());
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const { port } = server.address();
+    const shell = (command) =>
+      new Promise((resolve) => {
+        execFile(
+          ...confined(mac.root, '/bin/bash', ['-c', command]),
+          { env: mac.env, cwd: mac.root },
+          (error) => resolve(!error),
+        );
+      });
+    assert.ok(await shell('echo works >tmp/inside && cat tmp/inside'));
+    // Harmless even if the sandbox let them through.
+    for (const command of [
+      '/bin/launchctl version',
+      '/usr/bin/security help',
+      '/usr/bin/open -h; [[ $? != 126 ]]',
+      '/usr/bin/osascript -e 1',
+      `echo changed >'${outside}/kept'`,
+      `rm '${outside}/kept'`,
+      `kill -0 ${process.pid}`,
+      `: </dev/tcp/127.0.0.1/${port}`,
+      `ls '${realHome}'`,
+      // Finding the account's name takes a system service; without one it's a number.
+      '[[ "$(id -un)" == *[!0-9]* ]]',
+      'ls /Applications',
+    ])
+      assert.ok(!(await shell(command)), command + ' should be refused');
+    assert.equal(readFileSync(join(outside, 'kept'), 'utf8'), 'kept');
+  });
+
   test('installs beside the old data, and goes all the way back', async (t) => {
     const mac = setUp(t);
     const devPlist = join(
@@ -158,6 +210,48 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     await mac.pass('check');
     assert.equal(mac.version(), 'first');
   });
+
+  for (const setting of ['enabled', 'unreadable'])
+    test(`legacy update resumes the old app when AI is ${setting}`, async (t) => {
+      const mac = setUp(t);
+      await mac.install();
+      const db = new DatabaseSync(join(mac.data, 'accomplice.sqlite'));
+      try {
+        db.exec(
+          setting === 'enabled'
+            ? 'UPDATE ai_language_settings SET enabled = 1'
+            : 'ALTER TABLE ai_language_settings RENAME TO disabled_fixture',
+        );
+      } finally {
+        db.close();
+      }
+      const image = mac.image('second');
+      await mac.refuse(
+        /Accomplice is available again.*Turn AI off/,
+        'update',
+        image,
+      );
+      assert.equal(mac.version(), 'first');
+      assert.ok(mac.running());
+      assert.deepEqual(notes(mac.data), ['imported']);
+      assert.deepEqual(
+        readdirSync(join(mac.home, 'accomplice-installed')).filter(
+          (name) => name === 'updating' || name.startsWith('update-'),
+        ),
+        [],
+      );
+      const retry = new DatabaseSync(join(mac.data, 'accomplice.sqlite'));
+      try {
+        retry.exec(
+          setting === 'enabled'
+            ? 'UPDATE ai_language_settings SET enabled = 0'
+            : 'ALTER TABLE disabled_fixture RENAME TO ai_language_settings',
+        );
+      } finally {
+        retry.close();
+      }
+      assert.match(await mac.pass('update', image), /PASS: updated/);
+    });
 
   for (const step of ['stop-for-replacement', 'prepare-browse-routing'])
     test('an update that fails at ' + step + ' can be retried', async (t) => {
@@ -354,17 +448,350 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     assert.match(calls, /--args=--installed-app .*Accomplice\.app as A{40}/);
   });
 
+  const numberedImage = (mac, version) =>
+    mac.image('release-' + version, 'helper one', 'one', version);
+  const statePath = (mac, name) => join(mac.root, 'state', name);
+  const remove = (mac, name) => rmSync(statePath(mac, name), { force: true });
+  const starts = (mac) =>
+    readFileSync(statePath(mac, 'calls'), 'utf8')
+      .split('\n')
+      .filter((call) => call === 'dispatched').length;
+  const recovery = (mac) =>
+    readFileSync(
+      join(mac.profiles, 'Accomplice-maintenance/latest-update'),
+      'utf8',
+    ).trim();
+  const addA = async (mac) => {
+    await mac.install();
+    await mac.pass('update', numberedImage(mac, '1.0.0'));
+  };
+  const loginPath = 'claude-sign-ins/fixture-login';
+  const pipePath = join(loginPath, 'running');
+  function signIn(mac) {
+    mac.put(
+      join(
+        'home/Library/Application Support/Accomplice',
+        loginPath,
+        'settings.json',
+      ),
+      '{}',
+    );
+    const pipe = join(mac.data, pipePath);
+    const result = spawnSync('/usr/bin/mkfifo', [pipe]);
+    assert.equal(result.status, 0, result.stderr.toString());
+  }
+  const assertAI = (path, expected) => {
+    const db = new DatabaseSync(join(path, 'accomplice.sqlite'), {
+      readOnly: true,
+    });
+    try {
+      assert.equal(
+        db.prepare('SELECT enabled FROM ai_language_settings WHERE id=1').get()
+          .enabled,
+        expected,
+      );
+    } finally {
+      db.close();
+    }
+  };
+
+  test('numbered A to B exchanges a checked pair; undo returns A without reactivating legacy undo', async (t) => {
+    const mac = setUp(t);
+    await mac.install();
+    signIn(mac);
+    await mac.pass('update', numberedImage(mac, '1.0.0'));
+    const legacy = readFileSync(
+      join(mac.home, 'accomplice-installed/last-update'),
+      'utf8',
+    ).trim();
+    assert.ok(lstatSync(join(legacy, 'data', pipePath)).isFIFO());
+    assert.ok(lstatSync(join(mac.data, pipePath)).isFIFO());
+    const links = [
+      ['latest', 'missing.log'],
+      ['external', mac.put('outside.log', 'outside the data folder')],
+    ];
+    for (const [name, target] of links)
+      symlinkSync(target, join(mac.data, loginPath, name));
+    database(mac.data, 'made with A');
+    await mac.refuse(
+      /strictly newer/,
+      'update',
+      numberedImage(mac, '1.0.0+other'),
+    );
+    await mac.pass('update', numberedImage(mac, '1.1.0'));
+    const saved = join(
+      mac.profiles,
+      'Accomplice-maintenance/transactions',
+      recovery(mac),
+      'data',
+    );
+    assert.ok(!existsSync(join(saved, pipePath)));
+    assert.ok(lstatSync(join(mac.data, pipePath)).isFIFO());
+    for (const [name, target] of links)
+      assert.equal(readlinkSync(join(saved, loginPath, name)), target);
+    database(mac.data, 'made with B');
+    assert.match(
+      await mac.pass('undo-update'),
+      /Saved data:.*\nDisplaced app:.*\nDisplaced data:/,
+    );
+    assert.equal(mac.version(), 'release-1.0.0');
+    assert.deepEqual(notes(mac.data), ['imported', 'made with A']);
+    assertAI(mac.data, 0);
+    assert.ok(!existsSync(join(mac.data, pipePath)));
+    assert.ok(existsSync(join(mac.data, loginPath, 'settings.json')));
+    for (const [name, target] of links)
+      assert.equal(readlinkSync(join(mac.data, loginPath, name)), target);
+    const [displaced] = mac.kept('Accomplice-displaced-');
+    assert.ok(lstatSync(join(mac.profiles, displaced, pipePath)).isFIFO());
+    assert.deepEqual(notes(join(mac.profiles, displaced)), [
+      'imported',
+      'made with A',
+      'made with B',
+    ]);
+    await mac.refuse(/no update to undo/i, 'undo-update');
+  });
+
+  test('a legacy sync failure resumes the old job without publishing an update', async (t) => {
+    const mac = setUp(t);
+    await mac.install();
+    signIn(mac);
+    const image = numberedImage(mac, '1.0.0');
+    mac.put('state/fail-legacy-copy-sync');
+    await mac.refuse(
+      /available again.*copy could not be saved/,
+      'update',
+      image,
+    );
+    assert.equal(mac.version(), 'first');
+    assert.ok(mac.running());
+    assert.equal(mac.ran(), 'first');
+    assert.ok(!existsSync(join(mac.home, 'accomplice-installed/updating')));
+    assert.deepEqual(notes(mac.data), ['imported']);
+    assert.ok(lstatSync(join(mac.data, pipePath)).isFIFO());
+    await mac.pass('check');
+    remove(mac, 'fail-legacy-copy-sync');
+    await mac.pass('update', image);
+    assert.equal(mac.version(), 'release-1.0.0');
+  });
+
+  test('a backup abort preserves the first update pointer', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    mac.put('state/fail-backup');
+    await mac.refuse(
+      /backup_failed.*\n.*old app and data are unchanged/s,
+      'update',
+      numberedImage(mac, '1.1.0'),
+    );
+    assert.equal(mac.version(), 'release-1.0.0');
+    assert.equal(mac.running(), true);
+    await mac.pass('undo-update');
+    assert.equal(mac.version(), 'first');
+  });
+
+  for (const from of ['legacy', 'numbered']) {
+    for (const cut of [
+      'fail-request-start-after-replacement',
+      'fail-after-release',
+      'exit-after-request',
+    ]) {
+      test(
+        from + ' start replay after ' + cut + ' issues exactly one request',
+        async (t) => {
+          const mac = setUp(t);
+          if (from === 'legacy') await mac.install();
+          else await addA(mac);
+          mac.put('state/clock');
+          mac.put('state/' + cut);
+          await mac.refuse(
+            /start request|Startup could not be confirmed/,
+            'update',
+            numberedImage(mac, '2.0.0'),
+          );
+          const before = starts(mac);
+          await mac.refuse(/stopped.*update/, 'check');
+          await mac.refuse(/unfinished/, 'go-back');
+          await mac.open();
+          assert.equal(starts(mac), before);
+          remove(mac, cut);
+          await mac.pass('update');
+          assert.equal(starts(mac) - before, 1);
+          await mac.pass('check');
+          assert.equal(starts(mac) - before, 1);
+        },
+      );
+    }
+  }
+
+  for (const source of ['legacy', 'numbered']) {
+    test(
+      source + ' slow startup is not retried and check completes on ready',
+      async (t) => {
+        const mac = setUp(t);
+        if (source === 'legacy') await mac.install();
+        else await addA(mac);
+        mac.put('state/clock');
+        mac.put('state/health', 'updating');
+        await mac.refuse(
+          /still getting your data ready/,
+          'update',
+          numberedImage(mac, '2.0.0'),
+        );
+        const before = starts(mac);
+        await mac.refuse(/still getting your data ready/, 'update');
+        await mac.refuse(/still getting your data ready/, 'check');
+        assert.equal(starts(mac), before);
+        remove(mac, 'health');
+        await mac.pass('check');
+      },
+    );
+  }
+
+  test('exchange replay distinguishes the old canonical app from an already swapped target', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    const image = numberedImage(mac, '1.1.0');
+    mac.put('state/fail-exchange-app');
+    await mac.refuse(/exchange_failed/, 'update', image);
+    assert.equal(mac.version(), 'release-1.0.0');
+    await mac.refuse(/handoff is unfinished/, 'check');
+    await mac.refuse(/old app and data are unchanged/, 'update');
+    remove(mac, 'fail-exchange-app');
+    mac.put('state/interrupt-exchange-app');
+    await mac.refuse(/exchange_failed/, 'update', image);
+    remove(mac, 'interrupt-exchange-app');
+    assert.equal(mac.version(), 'release-1.1.0');
+    await mac.refuse(/unfinished/, 'undo-update');
+    await mac.pass('update');
+    await mac.pass('undo-update');
+    assert.equal(mac.version(), 'release-1.0.0');
+  });
+
+  test('fixed restore replays a data-only exchange after a remount changes dev numbers', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    database(mac.data, 'before B');
+    const db = new DatabaseSync(join(mac.data, 'accomplice.sqlite'));
+    db.exec('UPDATE ai_language_settings SET enabled=1 WHERE id=1');
+    db.close();
+    mac.put('state/health', 'migration_failed');
+    await mac.refuse(
+      /migration_failed.*restore-update/s,
+      'update',
+      numberedImage(mac, '1.1.0'),
+    );
+    const id = recovery(mac);
+    database(mac.data, 'displaced');
+    await mac.refuse(
+      /strictly newer/,
+      'restore-update',
+      id,
+      numberedImage(mac, '1.0.1'),
+    );
+    mac.put('state/device', '10');
+    mac.put('state/interrupt-exchange-data');
+    const fixed = numberedImage(mac, '1.2.0');
+    await mac.refuse(/exchange_failed/, 'restore-update', id, fixed);
+    assert.equal(mac.version(), 'release-1.1.0');
+    await mac.refuse(/restore-update/, 'check');
+    assertAI(mac.data, 0);
+    assert.equal(mac.running(), false);
+    const [displaced] = mac.kept('Accomplice-displaced-');
+    assert.deepEqual(notes(join(mac.profiles, displaced)), [
+      'imported',
+      'before B',
+      'displaced',
+    ]);
+    assertAI(join(mac.profiles, displaced), 1);
+    remove(mac, 'health');
+    remove(mac, 'interrupt-exchange-data');
+    mac.put('state/device', '20');
+    const restarted = await mac.restart();
+    assert.ok(restarted.ok, restarted.text);
+    assert.equal(mac.running(), false);
+    await mac.pass('restore-update', id);
+    assert.equal(mac.version(), 'release-1.2.0');
+    assert.deepEqual(notes(mac.data), ['imported', 'before B']);
+    assertAI(mac.data, 0);
+    assert.equal(
+      JSON.parse(readFileSync(join(mac.data, 'recovered-update.json')))
+        .recoveryId,
+      id,
+    );
+  });
+
+  test('numbered undo also resumes when data was swapped but the app was not', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    await mac.pass('update', numberedImage(mac, '2.0.0'));
+    database(mac.data, 'newer only');
+    mac.put('state/fail-exchange-app');
+    await mac.refuse(/exchange_failed/, 'undo-update');
+    assert.equal(mac.version(), 'release-2.0.0');
+    const count = starts(mac);
+    await mac.open();
+    await mac.refuse(/undo-update/, 'check');
+    assert.equal(starts(mac), count);
+    remove(mac, 'fail-exchange-app');
+    await mac.pass('undo-update');
+    assert.equal(mac.version(), 'release-1.0.0');
+    assert.deepEqual(notes(mac.data), ['imported']);
+  });
+
+  test('an interrupted drain, missing stop receipt and refusing window do not publish a replacement', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    const image = numberedImage(mac, '2.0.0');
+    const count = starts(mac);
+    mac.put('state/fail-replay-before-drain');
+    await mac.refuse(/cut-before-drain/, 'update', image);
+    await mac.open();
+    assert.equal(starts(mac), count);
+    await mac.refuse(/handoff is unfinished/, 'check');
+    remove(mac, 'fail-replay-before-drain');
+    await mac.refuse(/old app and data are unchanged/, 'update');
+    mac.put('state/stop-no-receipt');
+    await mac.refuse(/stop_timeout/, 'update', image);
+    remove(mac, 'stop-no-receipt');
+    mac.put('state/window-refuses');
+    await mac.refuse(/window_open/, 'update', image);
+    assert.equal(mac.version(), 'release-1.0.0');
+    assert.equal(mac.running(), true);
+    assert.equal(
+      existsSync(join(mac.profiles, 'Accomplice-maintenance/latest-update')),
+      false,
+    );
+  });
+
+  test('a running unverified job is never restarted by update or check', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    mac.put('state/clock');
+    mac.put('state/health', 'uncertain');
+    await mac.refuse(
+      /Startup could not be confirmed/,
+      'update',
+      numberedImage(mac, '2.0.0'),
+    );
+    const count = starts(mac);
+    await mac.refuse(/Startup could not be confirmed/, 'update');
+    await mac.refuse(/Startup could not be confirmed/, 'check');
+    assert.equal(starts(mac), count);
+    remove(mac, 'health');
+    await mac.pass('check');
+  });
+
   test('the spare-account check runs across a new login, and cleans up', async (t) => {
     const mac = setUp(t);
     const spare = (command, answers = '') =>
       new Promise((resolve) => {
         const child = execFile(
-          '/bin/bash',
-          [mac.spare, command],
-          { env: mac.env },
+          ...confined(mac.root, '/bin/bash', [mac.spare, command]),
+          { env: mac.env, cwd: mac.root },
           (error, stdout, stderr) =>
             resolve({ ok: !error, text: stdout + stderr }),
         );
+        child.stdin.on('error', () => {});
         child.stdin.on('error', () => {});
         child.stdin.end(answers);
       });
@@ -399,4 +826,129 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     assert.equal(end.text.match(/PASS/g).length, 7);
     assert.equal(mac.version(), 'december');
   });
+});
+
+test('numbered file records reject equal releases and verify the published product inventory', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'numbered-records-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const helper = fileURLToPath(
+    new URL('../reingestion/numbered-files.mjs', import.meta.url),
+  );
+  const run = (...args) =>
+    spawnSync(process.execPath, [helper, ...args], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+  assert.equal(run('greater', '2.0.0-rc.10', '2.0.0-rc.2').status, 0);
+  assert.equal(run('greater', '2.0.0+new', '2.0.0+old').status, 1);
+  const id = run('id').stdout.trim();
+  assert.equal(
+    run(
+      'pending',
+      'pending.json',
+      'update',
+      id,
+      'drain',
+      'abcdef',
+      'defabc',
+      'defabc',
+      '2.0.0',
+      '-',
+      '-',
+      '-',
+    ).status,
+    0,
+  );
+  const folderIdentity = 'abcdef0123456789abcdef0123456789:2';
+  assert.equal(
+    run('phase', 'pending.json', 'exchange', folderIdentity, '-').status,
+    0,
+  );
+  assert.equal(
+    run('read', 'pending.json', 'liveData').stdout.trim(),
+    folderIdentity,
+  );
+  database(join(dir, 'live'), 'fixture');
+  writeFileSync(join(dir, 'live', 'accomplice.sqlite-wal'), 'must not travel');
+  writeFileSync(
+    join(dir, 'live', 'background-service.json'),
+    'must not travel',
+  );
+  writeFileSync(join(dir, 'live', 'settings.json'), '{}');
+  mkdirSync(join(dir, 'live', 'claude-sign-ins', 'fixture-login'), {
+    recursive: true,
+  });
+  const pipe = spawnSync('mkfifo', [
+    join(dir, 'live', 'claude-sign-ins', 'fixture-login', 'running'),
+  ]);
+  assert.equal(pipe.status, 0, pipe.stderr.toString());
+  const login = join('claude-sign-ins', 'fixture-login');
+  const outside = join(dir, 'outside.log');
+  writeFileSync(outside, 'outside the data folder');
+  symlinkSync(outside, join(dir, 'live', login, 'external'));
+  symlinkSync('missing.log', join(dir, 'live', login, 'latest'));
+  const files = fileURLToPath(
+    new URL('../reingestion/release-files.mjs', import.meta.url),
+  );
+  assert.equal(
+    spawnSync(process.execPath, [files, 'sync-tree', join(dir, 'live')]).status,
+    0,
+  );
+  assert.equal(run('product-copy', 'live', 'saved').status, 0);
+  assert.deepEqual(readdirSync(join(dir, 'saved')).sort(), [
+    'claude-sign-ins',
+    'settings.json',
+  ]);
+  assert.deepEqual(readdirSync(join(dir, 'saved', login)).sort(), [
+    'external',
+    'latest',
+  ]);
+  assert.equal(readlinkSync(join(dir, 'saved', login, 'external')), outside);
+  assert.equal(
+    readlinkSync(join(dir, 'saved', login, 'latest')),
+    'missing.log',
+  );
+  assert.equal(
+    run('seal', 'saved', 'verified.json', 'abcdef', 'defabc', folderIdentity)
+      .status,
+    0,
+  );
+  assert.equal(
+    run('verify', 'saved', 'verified.json', 'abcdef', 'defabc').status,
+    0,
+  );
+  writeFileSync(outside, 'changed target');
+  assert.equal(
+    run('verify', 'saved', 'verified.json', 'abcdef', 'defabc').status,
+    0,
+  );
+  const latest = join(dir, 'saved', login, 'latest');
+  rmSync(latest);
+  symlinkSync('another.log', latest);
+  assert.equal(
+    run('verify', 'saved', 'verified.json', 'abcdef', 'defabc').status,
+    1,
+  );
+  rmSync(latest);
+  symlinkSync('missing.log', latest);
+  writeFileSync(join(dir, 'saved', 'settings.json'), '{"changed":true}');
+  assert.equal(
+    run('verify', 'saved', 'verified.json', 'abcdef', 'defabc').status,
+    1,
+  );
+  const unexpected = join(login, 'running');
+  renameSync(join(dir, 'live', unexpected), join(dir, 'saved', unexpected));
+  const rejected = run(
+    'seal',
+    'saved',
+    'untrusted.json',
+    'abcdef',
+    'defabc',
+    folderIdentity,
+  );
+  assert.equal(rejected.status, 1);
+  assert.equal(
+    rejected.stderr.trim(),
+    `Unexpected backup entry: ${unexpected}`,
+  );
 });

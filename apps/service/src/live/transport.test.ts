@@ -1,10 +1,25 @@
+import {
+  initialHealth,
+  monotonicMilliseconds,
+  registerSourceChanges,
+  writeSlackConnection,
+  writeSourceHealth,
+} from '@accomplice/sources';
+import { BrowseProofPending } from '../browse-proof-basis.js';
 import { advance } from './transport.js';
 import { WorkBudgetExceeded } from './replay.js';
 import { EventEmitter } from 'node:events';
 import { sql } from 'drizzle-orm';
 
 import Fastify, { type FastifyReply } from 'fastify';
-import { streamEvent } from '@accomplice/contract';
+import { routes, streamEvent } from '@accomplice/contract';
+import * as conversations from '@accomplice/conversations';
+import { createAttentionLive } from '../attention-live.js';
+import {
+  addMessage,
+  referenceFixture,
+  viewer,
+} from '../reference-resolution.test-support.js';
 import { groupingDateChanged, type ViewHandoff } from '@accomplice/views';
 import {
   ApplicationDatabase,
@@ -21,26 +36,32 @@ import { mutateScratch, registerScratch } from '../dev/scratch/actions.js';
 import { scratchProvider } from '../dev/scratch/provider.js';
 import { decodeMarker } from './marker.js';
 import { PublicationPermit, PublicationUnavailable } from './permit.js';
-import { LiveProviders, type LiveProvider } from './providers.js';
+import {
+  LiveProviders,
+  UnsafeProjection,
+  type LiveProvider,
+} from './providers.js';
 import { LiveTransport, type RestReadFixture } from './transport.js';
 
 class SocketResponse extends EventEmitter {
+  statusCode?: number;
   headersSent = false;
   shouldKeepAlive = true;
   destroyed = false;
   writableNeedDrain = false;
   writableEnded = false;
   bytes: string[] = [];
-  writeHead(_status: number, readonlyHeaders: Record<string, string>) {
+  writeHead(status: number, readonlyHeaders: Record<string, string>) {
     expect(readonlyHeaders['Cache-Control']).toBe('no-store');
+    this.statusCode = status;
     this.headersSent = true;
   }
   write(data: string) {
     this.bytes.push(data);
     return true;
   }
-  end(data: string) {
-    this.write(data);
+  end(data?: string) {
+    if (data !== undefined) this.write(data);
     this.writableEnded = true;
     this.emit('close');
   }
@@ -512,10 +533,12 @@ function handoffTransport(fixture: RestReadFixture, startsReady = false) {
   return {
     permit,
     commit() {
-      writer.transaction(({ db }) =>
-        db.run(
-          sql`INSERT INTO config_records VALUES ('ui', 'timeZone', '"UTC"', 1, 0)`,
-        ),
+      writer.transaction((tx) =>
+        mutateScratch(tx, {
+          route: 'setScratchTitle',
+          params: { id: 'one' },
+          body: { title: 'published' },
+        }),
       );
       handoff = pending;
       ready = false;
@@ -533,17 +556,18 @@ function handoffTransport(fixture: RestReadFixture, startsReady = false) {
 }
 
 test.each(['directory', 'snapshot'] as const)(
-  '%s that prepared old bytes waits without a permit and retries from the settled basis',
+  '%s that prepared old bytes waits without a permit and admits the newer head',
   async (route) => {
     const parked = Promise.withResolvers<void>();
     const waiting = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
+    const trace = vi.fn<RestReadFixture['trace']>((event) => {
+      if (event.kind === 'waiting') waiting.resolve();
+    });
     let prepared = false;
     const f = handoffTransport(
       {
-        trace(event) {
-          if (event.kind === 'waiting') waiting.resolve();
-        },
+        trace,
         afterPrepare() {
           if (prepared) return;
           prepared = true;
@@ -554,18 +578,33 @@ test.each(['directory', 'snapshot'] as const)(
       true,
     );
     const socket = new SocketResponse();
+    const oldHead = writer.read(readLogHead).head;
     const result =
       route === 'directory'
         ? transport.listViews(socket.reply())
         : transport.snapshot('local-catch-up', socket.reply());
     await parked.promise;
-    f.commit();
+    // Only the read is parked. Both writer turns take the normal permit.
+    await f.permit.run(() => f.commit());
+    const newHead = writer.read(readLogHead).head;
+    expect(newHead).toBeGreaterThan(oldHead);
     release.resolve();
     await waiting.promise;
     expect(socket.headersSent).toBe(false);
     await f.permit.run(() => f.settle());
     await result;
+    expect(socket.statusCode).toBe(200);
     expect(socket.bytes.map(String)).toEqual(['{"fresh":true}']);
+    expect(trace.mock.calls.map(([event]) => event)).toEqual([
+      { kind: 'waiting', path: '/fixture' },
+      {
+        kind: 'admitted',
+        path: '/fixture',
+        firstHead: oldHead,
+        head: newHead,
+        waitedMs: expect.any(Number),
+      },
+    ]);
     expect(log.debug).toHaveBeenCalledWith(
       expect.objectContaining({ restarts: 1 }),
       expect.any(String),
@@ -713,7 +752,7 @@ test.each(['snapshot', 'directory'] as const)(
                 );
               }),
             );
-            clock += 13;
+            clock += route === 'snapshot' ? 17 : 13;
             yield;
             throw new Error('stale read continued');
           }
@@ -977,6 +1016,70 @@ test('advance packs cheap steps to the soft target and checks the hard guard eve
   expect(() => advance(costly(), () => work)).toThrow(WorkBudgetExceeded);
 });
 
+test('a costly cold proof page yields at the snapshot turn target and still sends the full body', async () => {
+  vi.useRealTimers();
+  referenceFixture(writer);
+  writer.transaction((tx) => {
+    addMessage(tx, 0, 'Synthetic visible snapshot');
+    tx.db.run(sql`
+      INSERT INTO material_state(material_ref,current_version,accessible)
+      VALUES ('source-message:message-0',1,1)
+    `);
+    const proof = JSON.stringify([
+      [
+        {
+          materialRef: 'source-message:message-0',
+          observedVersion: 1,
+          accessEpoch: 0,
+        },
+      ],
+    ]);
+    tx.db.run(sql`
+      WITH RECURSIVE pages(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM pages WHERE n < 32)
+      INSERT INTO conversation_projected_rows(viewer,address,born,explanations)
+        SELECT ${viewer},printf('%043d',n),1,${proof} FROM pages
+    `);
+  });
+  let cpu = 0;
+  const original = conversations.proveBrowsePlacement;
+  const prove = vi
+    .spyOn(conversations, 'proveBrowsePlacement')
+    .mockImplementation((...args) => {
+      original(...args);
+      cpu += 3;
+    });
+  const stats = { debug: vi.fn(), warn: vi.fn() };
+  const instance = new LiveTransport(
+    reader,
+    new PublicationPermit(),
+    new LiveProviders([{ ...createAttentionLive(), ready: () => true }]),
+    20,
+    stats,
+    undefined,
+    () => cpu,
+  );
+  const socket = new SocketResponse();
+  try {
+    await instance.snapshot('local-all', socket.reply());
+    const snapshot = routes.getViewSnapshot.responses[200].schema.parse(
+      JSON.parse(socket.bytes.map(String).join('')),
+    );
+    expect(snapshot.items).toHaveLength(1);
+    expect(snapshot.items[0]?.fields.title).toBe('Synthetic visible snapshot');
+    expect(
+      prove.mock.results.filter(({ type }) => type === 'return'),
+    ).toHaveLength(32);
+    const admitted = stats.debug.mock.calls
+      .map(([event]) => event)
+      .find(({ code }) => code === 'snapshot_admitted');
+    expect(admitted).toMatchObject({ workMs: 18 });
+    expect(admitted?.turns).toBeGreaterThan(3);
+  } finally {
+    prove.mockRestore();
+    instance.closeStreams();
+  }
+});
+
 test('preview optional work stops at 1.2 s but finishing uses the existing request deadline', async () => {
   let wall = 0;
   let optionalSteps = 0;
@@ -1029,4 +1132,223 @@ test('preview optional work stops at 1.2 s but finishing uses the existing reque
   } finally {
     instance.closeStreams();
   }
+});
+
+test.each([false, true])(
+  'deferred live placement holds back at the same marker (denied=%s)',
+  async (denied) => {
+    vi.useRealTimers();
+    const view = 'local-all';
+    const viewSet = new Set([view]);
+    const socket = new SocketResponse();
+    const continued = Promise.withResolvers<void>();
+    let changed = false;
+    let proved = false;
+    const provider: LiveProvider = {
+      kind: 'conversation',
+      views: [view],
+      continueProof() {
+        expect(socket.writableEnded).toBe(true);
+        expect(socket.events().map(({ type }) => type)).toEqual(['caught-up']);
+        proved = true;
+        continued.resolve();
+        return true;
+      },
+      read(_db, _check, defer) {
+        return {
+          view: () => ({ snapshot: () => [] }),
+          visibility: {
+            isVisible: () => true,
+            denied: () => [],
+            withdrawal: () => undefined,
+            prepareRows() {
+              if (changed && !proved && defer)
+                throw new BrowseProofPending('placement');
+              if (proved && denied) throw new UnsafeProjection();
+            },
+            project: () => [],
+          },
+        };
+      },
+    };
+    transport = new LiveTransport(
+      reader,
+      new PublicationPermit(),
+      new LiveProviders([provider]),
+      20,
+      log,
+    );
+    await transport.stream(viewSet, undefined, socket.reply());
+    const event = socket.events()[0]!;
+    expect(event.type).toBe('caught-up');
+    if (event.type !== 'caught-up') throw new Error('missing marker');
+    const at = decodeMarker(event.marker);
+    writer.changeLog.registerKind('fixture.browse-changed', {});
+    writer.transaction((tx) =>
+      tx.recordChange({
+        kind: 'fixture.browse-changed',
+        subjectKind: 'conversation',
+        subjectId: 'fixture',
+        viewHints: [view],
+        withdrawal: false,
+        requiresResnapshot: false,
+        data: {},
+      }),
+    );
+    changed = true;
+    transport.wake();
+    await continued.promise;
+    const resumed = new SocketResponse();
+    await transport.stream(viewSet, at, resumed.reply());
+    expect(resumed.events().map(({ type }) => type)).toEqual([
+      denied ? 'snapshot-required' : 'caught-up',
+    ]);
+  },
+);
+
+test.each(['late join', 'temporary permit refusal'] as const)(
+  'opening Browse proof can reach caught-up after %s',
+  async (scenario) => {
+    vi.useRealTimers();
+    const gate = new PublicationPermit();
+    const run = vi.spyOn(gate, 'run');
+    const firstProof = Promise.withResolvers<void>();
+    const first = new SocketResponse();
+    const late = new SocketResponse();
+    const view = 'local-all';
+    const all = new Set([view]);
+    const isLate = scenario === 'late join';
+    let turns = 0;
+    let cpu = 0;
+    let wall = 0;
+    let proved = false;
+    let refused = false;
+    const provider: LiveProvider = {
+      kind: 'conversation',
+      views: [view],
+      continueProof() {
+        if (++turns === 1 && isLate) {
+          cpu += 12;
+          wall = 1900;
+          firstProof.resolve();
+          return false;
+        }
+        proved = true;
+        return true;
+      },
+      read() {
+        return {
+          view: () => ({ snapshot: () => [] }),
+          visibility: {
+            isVisible: () => true,
+            denied: () => [],
+            withdrawal: () => undefined,
+            project: () => [],
+            prepareRows() {
+              if (proved) return;
+              if (!isLate && !refused) {
+                refused = true;
+                run.mockRejectedValueOnce(new PublicationUnavailable());
+              }
+              throw new BrowseProofPending('placement');
+            },
+          },
+        };
+      },
+    };
+    const instance = new LiveTransport(
+      reader,
+      gate,
+      new LiveProviders([provider]),
+      20,
+      log,
+      undefined,
+      () => cpu,
+      undefined,
+      () => wall,
+    );
+    const { databaseId, head } = reader.readCommitted(readLogHead);
+    const marker = { databaseId, position: head };
+    try {
+      const opening = instance.stream(all, marker, first.reply());
+      if (isLate) {
+        await firstProof.promise;
+        const joining = instance.stream(all, marker, late.reply());
+        // Let the later request attach to the original flight before its next
+        // turn, then pass the first request's deadline but not the second's.
+        await Promise.resolve();
+        wall = 2000;
+        await Promise.all([opening, joining]);
+        expect(first.events().map(({ type }) => type)).toEqual([
+          'snapshot-required',
+        ]);
+        expect(late.events().map(({ type }) => type)).toEqual(['caught-up']);
+        expect(turns).toBe(2);
+      } else {
+        await opening;
+        expect(first.events().map(({ type }) => type)).toEqual(['caught-up']);
+        expect(
+          run.mock.calls.filter(([, , kind]) => kind === 'browse-proof'),
+        ).toHaveLength(2);
+      }
+    } finally {
+      instance.closeStreams();
+    }
+  },
+);
+
+test('a tentative Slack gate expires on an otherwise idle Browse marker', async () => {
+  const view = 'local-all';
+  registerSourceChanges(writer);
+  writer.transaction((tx) => {
+    writeSlackConnection(
+      tx,
+      'fixture-slack',
+      {
+        workspaceId: 'TFIXTURE',
+        workspaceName: 'Fixture',
+        workspaceDomain: 'fixture',
+        appId: 'AFIXTURE',
+        grantedScopes: [],
+        slackUserId: 'UFIXTURE',
+        slackUserDisplayName: null,
+      },
+      Date.now(),
+      false,
+    );
+    writeSourceHealth(
+      tx,
+      'fixture-slack',
+      initialHealth(Date.now()),
+      Date.now(),
+    );
+    const wall = Date.now() - 19_000;
+    const mono = monotonicMilliseconds() - 19_000;
+    tx.db.run(sql`
+      INSERT INTO slack_live_state(source_id,binding,opening_ms,confirmed_ms,confirmed_monotonic_ms)
+      VALUES ('fixture-slack','binding',${wall},${wall},${mono})
+    `);
+  });
+  const { head } = reader.readCommitted(readLogHead);
+  const provider: LiveProvider = {
+    ...scratchProvider,
+    views: [view],
+    kind: 'conversation',
+  };
+  transport = new LiveTransport(
+    reader,
+    new PublicationPermit(),
+    new LiveProviders([provider]),
+    20,
+    log,
+  );
+  const socket = new SocketResponse();
+  await transport.stream(new Set([view]), undefined, socket.reply());
+  expect(socket.events().map(({ type }) => type)).toEqual(['caught-up']);
+  await vi.advanceTimersByTimeAsync(1_001);
+  expect(reader.readCommitted(readLogHead).head).toBe(head);
+  expect(socket.events().map(({ type }) => type)).toEqual([
+    'caught-up',
+    'snapshot-required',
+  ]);
 });

@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { sql } from 'drizzle-orm';
 import Sqlite from 'better-sqlite3';
@@ -38,13 +38,24 @@ import {
 } from '@accomplice/conversations';
 import {
   ApplicationDatabase,
+  authorizeInstalledRelease,
+  compareReleaseVersions,
   decodeReadJson,
+  inspectInstalledRelease,
+  priorReleaseSchema,
   readViewReadFence,
+  rejectInstalledFloor,
+  StorageReleaseError,
   type ReadDatabase,
 } from '@accomplice/store';
 import { readBackgroundIntent } from './background-intent.js';
 import { acquireLocks } from './lock.js';
-import { canonicalDirectory, readSettings } from './settings.js';
+import {
+  canonicalDirectory,
+  privateMaintenanceDirectory,
+  readSettings,
+} from './settings.js';
+import manifest from '../package.json' with { type: 'json' };
 
 const blocker = 'browse-preparation.json';
 const fixedStatus = '{"version":1,"code":"preparation_required"}\n';
@@ -53,7 +64,19 @@ const reserveBytes = 64 * 1024 * 1024;
 // offline maintenance only. A new migration adds the index before it here.
 // Installed boot still checks the current hash.
 const priorBrowseSchemas = [
-  34, 35, 36, 43, 44, 45, 46, 47, 48, 49, 50,
+  34,
+  35,
+  36,
+  43,
+  44,
+  45,
+  46,
+  47,
+  48,
+  49,
+  50,
+  51,
+  priorReleaseSchema,
 ] as const;
 const evidenceGateSchema = 36;
 
@@ -101,17 +124,22 @@ export function persistPreparationBlocker(account: string) {
   atomicRecord(account, blocker, fixedStatus);
 }
 
-function openReadOnly(filename: string) {
+function openReadOnly(filename: string, acceptExistingJournal?: true) {
   privatePath(filename);
   return new ApplicationDatabase(filename, Date.now, {
     readonly: true,
     fileMustExist: true,
+    ...(acceptExistingJournal && { acceptExistingJournal }),
   });
 }
 
 /** Installed boot guard. It has no writable handle and never migrates. A
  * latched negative status can only be cleared by successful maintenance. */
-export function installedBrowseAllowed(account: string, filename: string) {
+export function installedBrowseAllowed(
+  account: string,
+  filename: string,
+  legacy = false,
+) {
   if (exists(join(account, blocker))) return false;
   if (!exists(filename)) return true;
   const database = openReadOnly(filename);
@@ -124,13 +152,250 @@ export function installedBrowseAllowed(account: string, filename: string) {
     );
     if (!schemaMatches) return false;
     try {
-      database.assertCurrentSchema();
+      const schema = database.assertCompatibleSchema(
+        ...(legacy ? [priorReleaseSchema] : []),
+      );
+      if (legacy && schema.index !== priorReleaseSchema) return false;
     } catch {
       return false;
     }
     return database.readCommitted(browseRoutingCertified);
   } finally {
     database.close();
+  }
+}
+
+/** The original service can latch a generic refusal after seeing the new
+ * hash. Only retire a plain marker after independently checking the database,
+ * and never hide unfinished Browse maintenance artifacts. */
+async function staleNumberedRefusal(
+  account: string,
+  data: string,
+): Promise<boolean> {
+  const marker = join(account, blocker);
+  if (!exists(marker)) return false;
+  privatePath(marker);
+  const status = lstatSync(marker);
+  try {
+    if (
+      status.size > 512 ||
+      JSON.stringify(JSON.parse(readFileSync(marker, 'utf8'))) !==
+        fixedStatus.trim()
+    )
+      throw new Error('invalid refusal');
+    for (const name of readdirSync(data)) {
+      if (!name.startsWith(preparationName)) continue;
+      if (name !== preparationName && name !== preparationName + '.previous')
+        throw new Error('unfinished preparation');
+      if (!(await readPreparation(join(data, name))).finished)
+        throw new Error('unfinished preparation');
+    }
+  } catch {
+    throw new StorageReleaseError('migration_failed');
+  }
+  return true;
+}
+
+/** Called with both ownership locks, a maintenance hold and no live writer. */
+export async function saveNumberedRecovery(
+  filename: string,
+  destination: string,
+  version: string,
+  check: () => void,
+) {
+  const source = inspectInstalledRelease(filename, version);
+  if (!source.minimum) throw new Error('invalid_backup');
+  const database = openReadOnly(filename, true);
+  try {
+    if (!database.readCommitted(browseRoutingCertified))
+      throw new Error('invalid_certificate');
+    const committed = database.readCommitted(boundary);
+    await database.backup(destination, () => {
+      check();
+      return 128;
+    });
+    chmodSync(destination, 0o600);
+    await checkBackup(
+      destination,
+      dirname(destination),
+      committed,
+      check,
+      async (copy) => {
+        if (!same(source, inspectInstalledRelease(copy, version)))
+          throw new Error('invalid_backup');
+      },
+    );
+    syncPath(destination);
+    atomicRecord(
+      dirname(dirname(destination)),
+      'startup-copy.json',
+      JSON.stringify({
+        version,
+        source,
+        committed,
+        original: await sqliteFilesDigest(filename),
+        snapshot: await checksum(destination),
+      }),
+    );
+  } finally {
+    database.close();
+  }
+}
+
+async function sqliteFilesDigest(filename: string) {
+  return Promise.all(
+    [filename, filename + '-wal'].map(async (path) =>
+      exists(path) && lstatSync(path).size !== 0 ? await checksum(path) : null,
+    ),
+  );
+}
+
+async function matchesNumberedRecovery(
+  maintenance: string,
+  filename: string,
+  version: string,
+  source: ReturnType<typeof inspectInstalledRelease>,
+  committed: Boundary,
+) {
+  try {
+    const pending = join(maintenance, 'pending.json');
+    privatePath(pending);
+    const tx = JSON.parse(readFileSync(pending, 'utf8'));
+    if (
+      tx.command !== 'update' ||
+      tx.phase !== 'start' ||
+      tx.version !== version ||
+      typeof tx.id !== 'string' ||
+      !/^[a-f0-9-]{36}$/.test(tx.id)
+    )
+      return false;
+    const root = join(maintenance, 'transactions', tx.id);
+    const manifest = join(root, 'verified.json');
+    const backup = join(root, 'data/accomplice.sqlite');
+    const record = join(root, 'startup-copy.json');
+    for (const path of [manifest, backup, record]) privatePath(path);
+    const evidence = JSON.parse(readFileSync(record, 'utf8'));
+    return (
+      evidence.version === version &&
+      same(source, evidence.source) &&
+      same(committed, evidence.committed) &&
+      same(evidence.original, await sqliteFilesDigest(filename)) &&
+      evidence.snapshot === (await checksum(backup))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Startup already holds fixed and v1 ownership; no product connection is open. */
+export async function prepareNumberedStorage(
+  account: string,
+  data: string,
+  maintenance: string,
+  filename: string,
+  version: string,
+  check: () => void,
+  beforeWrite: () => void = () => {},
+) {
+  const stale = await staleNumberedRefusal(account, data);
+  if (!exists(filename)) {
+    if (stale) throw new StorageReleaseError('migration_failed');
+    check();
+    beforeWrite();
+    authorizeInstalledRelease(filename, version);
+    return;
+  }
+  privatePath(filename);
+  const source = inspectInstalledRelease(filename, version);
+  let browseCertificate: string | undefined;
+  if (source.index !== -1) {
+    const database = openReadOnly(filename, true);
+    try {
+      const qualified = database.readCommitted(browseRoutingCertified);
+      const coverage = database.readCommitted(browseCoverage);
+      // Fresh enrollment can be interrupted after its atomic commit but before
+      // the worker initializes the empty Browse certificate.
+      const empty =
+        !stale &&
+        source.minimum &&
+        coverage?.through === 0 &&
+        !coverage.certification &&
+        !coverage.pending;
+      if (!qualified && !empty)
+        throw new StorageReleaseError('migration_failed');
+      if (!source.minimum && qualified)
+        browseCertificate = coverage?.certification ?? undefined;
+      if (
+        !source.minimum ||
+        (compareReleaseVersions(version, source.minimum) > 0 &&
+          !(await matchesNumberedRecovery(
+            maintenance,
+            filename,
+            version,
+            source,
+            database.readCommitted(boundary),
+          )))
+      ) {
+        try {
+          const needed =
+            3 *
+              (lstatSync(filename).size +
+                (exists(filename + '-wal')
+                  ? lstatSync(filename + '-wal').size
+                  : 0)) +
+            reserveBytes;
+          const { bsize, bavail } = statfsSync(maintenance);
+          if (needed > bsize * bavail) throw new Error('insufficient_space');
+          // Only the durable manifest makes this usable as a checked copy.
+          const directory = mkdtempSync(join(maintenance, 'startup-backup-'));
+          syncPath(maintenance);
+          const backup = join(directory, 'backup.sqlite');
+          const committed = database.readCommitted(boundary);
+          await database.backup(backup, () => {
+            check();
+            return 128;
+          });
+          chmodSync(backup, 0o600);
+          await checkBackup(
+            backup,
+            directory,
+            committed,
+            check,
+            async (copy) => {
+              const recorded = inspectInstalledRelease(copy, version);
+              if (!same(source, recorded)) throw new Error('invalid_backup');
+            },
+          );
+          syncPath(backup);
+          atomicRecord(
+            directory,
+            'verified.json',
+            JSON.stringify({
+              version: 1,
+              target: version,
+              source,
+              committed,
+              checksum: await checksum(backup),
+            }) + '\n',
+          );
+        } catch {
+          throw new StorageReleaseError('backup_failed');
+        }
+      }
+    } finally {
+      database.close();
+    }
+  }
+  check();
+  beforeWrite();
+  authorizeInstalledRelease(filename, version, browseCertificate);
+  if (stale) {
+    renameSync(
+      join(account, blocker),
+      join(maintenance, 'legacy-refusal-' + randomUUID()),
+    );
+    syncPath(account);
+    syncPath(maintenance);
   }
 }
 
@@ -180,9 +445,9 @@ async function checkBackup(
         if (
           !same(boundary(db), expected) ||
           db
-            .all<{ integrity_check: string }>(
-              sql`SELECT * FROM pragma_integrity_check`,
-            )
+            .all<{
+              integrity_check: string;
+            }>(sql`SELECT * FROM pragma_integrity_check`)
             .some(({ integrity_check }) => integrity_check !== 'ok')
         )
           throw new Error('invalid_backup');
@@ -331,6 +596,7 @@ export async function prepareBrowseRouting(
     accountHome?: string;
     signal?: AbortSignal;
     report?(progress: object): void;
+    legacyInstalled?: boolean;
     fixture?: { targetSchema?: number; availableBytes?: number };
   } = {},
 ) {
@@ -351,13 +617,28 @@ export async function prepareBrowseRouting(
       throw new Error('maintenance_hold_required');
   };
   check();
-  const release = acquireLocks(account, data);
+  const numbered = manifest.version !== '0.0.0';
+  const release = acquireLocks(
+    account,
+    data,
+    numbered ? privateMaintenanceDirectory(home) : undefined,
+  );
   let database: ApplicationDatabase | undefined;
   try {
     check();
     privatePath(account, true);
     privatePath(data, true);
     const filename = join(data, 'accomplice.sqlite');
+    if (numbered) {
+      if (!exists(filename)) return;
+      inspectInstalledRelease(filename, manifest.version);
+      database = openReadOnly(filename, true);
+      if (!database.readCommitted(browseRoutingCertified))
+        throw new Error('incompatible_preparation');
+      report({ phase: 'deferred-to-startup' });
+      return;
+    }
+    if (exists(filename)) rejectInstalledFloor(filename);
     const disk = (bytes: number) => {
       const { bsize, bavail } = statfsSync(data);
       if (
@@ -368,7 +649,9 @@ export async function prepareBrowseRouting(
     };
     database = openReadOnly(filename);
     const schema = database.assertCompatibleSchema(...priorBrowseSchemas);
-    const target = options.fixture?.targetSchema;
+    const target =
+      options.fixture?.targetSchema ??
+      (options.legacyInstalled ? priorReleaseSchema : undefined);
     if (target !== undefined && schema.index > target)
       throw new Error('Incompatible installation schema');
     const current =
@@ -702,6 +985,7 @@ export async function restoreBrowseRoutingBackup(
     report?(progress: object): void;
   } = {},
 ) {
+  if (manifest.version !== '0.0.0') throw new Error('incompatible_preparation');
   const start = performance.now();
   const home = options.accountHome ?? userInfo().homedir;
   const account = canonicalDirectory(home);
@@ -719,6 +1003,7 @@ export async function restoreBrowseRoutingBackup(
   try {
     check();
     privatePath(filename);
+    rejectInstalledFloor(filename);
     const directory = join(data, preparationName);
     if (!exists(directory)) throw new Error('current_backup_missing');
     inspectArtifacts(directory);

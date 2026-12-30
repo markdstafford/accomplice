@@ -1163,9 +1163,11 @@ test('16 emitted streams and fixed-seed concurrent snapshots match committed scr
       .logs()
       .split('\n')
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { code?: string; waitMs?: number })
+      .map(
+        (line) => JSON.parse(line) as { code?: string; writerWaitMs?: number },
+      )
       .filter(({ code }) => code === 'writer_admitted')
-      .map(({ waitMs }) => waitMs!);
+      .map(({ writerWaitMs }) => writerWaitMs!);
     expect(waits.length).toBeGreaterThanOrEqual(writes);
     // Recorded, not asserted: the 250 ms target depends on the runner.
     console.info('Longest writer permit wait:', Math.max(...waits), 'ms');

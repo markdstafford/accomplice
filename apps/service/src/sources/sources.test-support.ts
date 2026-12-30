@@ -456,7 +456,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       now,
       accessSecret: bearer,
       lifecycle: { status: 'ready' },
-      version: 'test',
+      version: '0.0.0',
       logger: {
         level: logLevel ?? settings.logLevel,
         stream: { write: (line: string) => logs.push(line) },

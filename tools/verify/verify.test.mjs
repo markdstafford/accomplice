@@ -890,6 +890,29 @@ test('docs-only changes skip dependency preparation in optional groups; client-o
   );
 });
 
+test('a change to the installed-app script runs its tests in the Mac job', (t) => {
+  const f = fixture(t);
+  f.main();
+  for (const path of [
+    'tools/reingestion/installed.sh',
+    'tools/verify/reingestion-installed.test-support.mjs',
+  ]) {
+    f.write(path);
+    const native = selection(f.cwd, localComparison(f.cwd, false), {
+      dependencies() {},
+      nx: () => '[]',
+    }).group('native-mac');
+    assert.deepEqual(native, {
+      service: false,
+      rust: false,
+      installed: true,
+      nativeFull: false,
+      selected: true,
+    });
+    f.runGit('clean', '-fdq', 'tools');
+  }
+});
+
 test('main pushes select static checks only; scheduled runs cover all projects', (t) => {
   const f = fixture(t);
   const rt = { dependencies: () => assert.fail('no Nx selection needed') };
@@ -899,6 +922,7 @@ test('main pushes select static checks only; scheduled runs cover all projects',
     assert.equal(selected.group('static-unit').selected, true);
     for (const name of ['browser', 'integration', 'native-mac', 'packaging'])
       assert.equal(selected.group(name).selected, event !== 'push');
+    assert.equal(selected.group('native-mac').installed, event !== 'push');
     if (event !== 'push') assert.deepEqual(selected.common(), ['run-many']);
   }
 });

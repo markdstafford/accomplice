@@ -133,6 +133,7 @@ export function createSettingsFixture(
     connectionInfo: async () => ({
       baseUrl: 'http://127.0.0.1:43127',
       secret: 'A'.repeat(43),
+      ...(query.has('recovered') && { recoveredUpdate: true }),
     }),
     startService: async () => {},
     openSlackSetup: async () => {},
@@ -153,7 +154,12 @@ export function createSettingsFixture(
     const failure = (code: string, status: number) =>
       json({ error: { code, message: 'Invented failure' } }, { status });
     if (path === '/health')
-      return json({ status: 'ready', database: 'ok', version: 'test' });
+      return json({
+        status: 'ready',
+        database: 'ok',
+        version: '0.0.0',
+        contractVersion: 1,
+      });
     if (path.startsWith('/v1/onboarding')) return onboarding(url, init);
     if (path === '/v1/profile') return json(profile);
     if (path === '/v1/profile/manager' && fixtureSlack) {

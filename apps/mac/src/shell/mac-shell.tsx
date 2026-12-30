@@ -131,6 +131,7 @@ export function MacShell({
   openPage,
   openBackground,
   openLoginItems,
+  showInApplications,
   retry,
   shortcuts,
   commands,
@@ -164,6 +165,7 @@ export function MacShell({
   openPage: (page: ProblemPage) => void;
   openBackground?: () => void;
   openLoginItems?: () => void;
+  showInApplications?: () => void;
   retry: () => void;
   shortcuts: ShortcutOverrides;
   commands: RefObject<Commands>;
@@ -341,7 +343,9 @@ export function MacShell({
   const [later, setLater] = useState<{ id: number; message: string }>();
   const laterId = useRef(0);
   const serviceDown =
-    state.kind === 'notice' || (state.kind === 'error' && state.serviceDown);
+    state.kind === 'notice' ||
+    state.kind === 'replacement' ||
+    (state.kind === 'error' && state.serviceDown);
   const showWarning = !settingsActive && !serviceDown && problems.length > 0;
   const showBanner = showWarning && !!banner;
   const notice: Notice | undefined = later && {
@@ -880,6 +884,7 @@ export function MacShell({
                 connection.background &&
                 connection.background !== 'development' && { openBackground })}
               {...(openLoginItems && { openLoginItems })}
+              {...(showInApplications && { showInApplications })}
               retry={(event) => {
                 if (document.activeElement === event.currentTarget)
                   focusedRetry.current = event.currentTarget;

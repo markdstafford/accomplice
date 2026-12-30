@@ -36,6 +36,11 @@ export interface ConnectionState {
   guidance?: string;
   background?: BackgroundStatus | 'invalid';
   failure?: 'view';
+  recoveredUpdate?: boolean;
+  replacement?:
+    | { state: 'getting-ready' | 'saving-copy'; version: string }
+    | { state: 'wrong-copy' }
+    | { state: 'migration-failed'; backupVerified?: boolean };
 }
 
 interface Attempt {
@@ -120,6 +125,9 @@ export class ConnectionController {
   #lifecycleTimer: ReturnType<typeof setInterval> | undefined;
   #generation = 0;
   #starting = false;
+  #installedRelease: string | undefined;
+  #replacementPending = false;
+  #recoveredUpdate = false;
 
   constructor(
     private readonly native: NativeClient,
@@ -164,6 +172,8 @@ export class ConnectionController {
     this.#secret = null;
     this.#session = undefined;
     this.#readyOnce = false;
+    this.#installedRelease = undefined;
+    this.#replacementPending = false;
     this.#asleep = false;
   }
 
@@ -224,7 +234,7 @@ export class ConnectionController {
       () => this.native.backgroundStatus!(),
     )
       .then(
-        (status) => {
+        async (status) => {
           if (generation !== this.#generation || this.#asleep) return false;
           const changed = this.#background !== status;
           this.#background = status;
@@ -233,6 +243,31 @@ export class ConnectionController {
               this.#cancel();
               this.view.pause();
               this.#publish(status);
+            }
+            if (
+              status === 'maintenance-hold' &&
+              this.native.replacementDisplay
+            ) {
+              const display = await bounded(
+                new AbortController().signal,
+                callMs,
+                () => this.native.replacementDisplay!(),
+              ).catch(() => undefined);
+              if (
+                generation === this.#generation &&
+                this.state.get().phase === status
+              ) {
+                const state = this.state.get();
+                if (display?.savingVersion)
+                  this.state.set({
+                    ...state,
+                    replacement: {
+                      state: 'saving-copy',
+                      version: display.savingVersion,
+                    },
+                  });
+                else if (state.replacement) this.#publish(status);
+              }
             }
             return false;
           }
@@ -299,6 +334,7 @@ export class ConnectionController {
       ...(this.#background ? { background: this.#background } : {}),
       ...(guidance ? { guidance } : {}),
       ...(failure ? { failure } : {}),
+      ...(this.#recoveredUpdate ? { recoveredUpdate: true } : {}),
     });
   }
 
@@ -322,7 +358,18 @@ export class ConnectionController {
   }
 
   #fail(error: unknown) {
-    if (
+    if (error === 'wrong-copy') {
+      this.#end('unavailable');
+      this.state.set({
+        ...this.state.get(),
+        replacement: { state: 'wrong-copy' },
+      });
+    } else if (error === 'incompatible-health') {
+      this.#end(
+        'unavailable',
+        'The background service did not return compatible health. Run tools/reingestion/installed.sh check.',
+      );
+    } else if (
       error === 'background-service-off' ||
       error === 'approval-required' ||
       error === 'preparation-required'
@@ -404,6 +451,9 @@ export class ConnectionController {
     )
       throw new Error('Invalid local access credential');
     this.#origin = origin;
+    this.#installedRelease = info.installedRelease;
+    this.#replacementPending = info.replacementPending === true;
+    this.#recoveredUpdate = info.recoveredUpdate === true;
     if (this.#secret === info.secret) return;
     this.#attention?.dispose();
     this.view.clear();
@@ -420,6 +470,14 @@ export class ConnectionController {
           }
         : undefined;
     this.#attention = this.#session && this.#attentionFor(this.#session);
+  }
+
+  async #health(session: Session, signal: AbortSignal) {
+    if (!this.#installedRelease) return session.client.health({ signal });
+    const health = await this.native.installedHealth?.();
+    if (!health || health.version !== this.#installedRelease)
+      throw 'incompatible-health';
+    return health;
   }
 
   #attentionFor(session: Session) {
@@ -521,7 +579,7 @@ export class ConnectionController {
       if (this.#session) {
         try {
           const health = await bounded(signal, callMs, (signal) =>
-            this.#session!.client.health({ signal }),
+            this.#health(this.#session!, signal),
           );
           if (!this.#current(attempt)) return;
           if (health.status === 'ready' && health.database === 'ok') {
@@ -538,18 +596,53 @@ export class ConnectionController {
             this.#followView(this.#session, this.#idle!.signal);
             return;
           }
+          if (this.#installedRelease && health.status === 'error') {
+            const migration = health.reason === 'migration_failed';
+            const display = migration
+              ? await bounded(
+                  signal,
+                  callMs,
+                  () =>
+                    this.native.replacementDisplay?.() ??
+                    Promise.resolve(undefined),
+                ).catch(() => undefined)
+              : undefined;
+            if (!this.#current(attempt)) return;
+            this.#end(
+              'unavailable',
+              'Run tools/reingestion/installed.sh check for recovery instructions.',
+            );
+            if (migration)
+              this.state.set({
+                ...this.state.get(),
+                replacement: {
+                  state: 'migration-failed',
+                  ...(display?.backupVerified && { backupVerified: true }),
+                },
+              });
+            return;
+          }
         } catch (error) {
           if (!this.#current(attempt)) return;
           if (authorizationRejected(error)) {
             attempt.reread = true;
             continue;
           }
-          if (!noAnswer(error)) throw error;
+          if (!noAnswer(error) && error !== 'supervisor-unavailable')
+            throw error;
           kickstart = true;
         }
       }
       this.#publish(attempt.recovering ? 'reconnecting' : 'starting');
-      if (kickstart && !attempt.requestedStart) {
+      if (this.#installedRelease && this.#replacementPending)
+        this.state.set({
+          ...this.state.get(),
+          replacement: {
+            state: 'getting-ready',
+            version: this.#installedRelease,
+          },
+        });
+      if (!this.#replacementPending && kickstart && !attempt.requestedStart) {
         await this.#startService(attempt);
       }
       await this.#backoff(attempt);
@@ -676,7 +769,7 @@ export class ConnectionController {
     this.#healthCheck = check;
     const current = () => !check.signal.aborted && this.#session === session;
     void bounded(check.signal, callMs, (signal) =>
-      session.client.health({ signal }),
+      this.#health(session, signal),
     )
       .then(
         (health) => {
@@ -691,6 +784,7 @@ export class ConnectionController {
           if (
             authorizationRejected(error) ||
             noAnswer(error) ||
+            error === 'supervisor-unavailable' ||
             notReady(error)
           )
             this.#lost(error);

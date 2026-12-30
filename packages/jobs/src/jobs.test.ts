@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ApplicationDatabase } from '@accomplice/store';
+import { ApplicationDatabase, WriterGateContention } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { afterEach, expect, test, vi } from 'vitest';
 import { z } from 'zod';
@@ -1966,3 +1966,159 @@ test('a saturated model destination leaves only its in-flight check admitted', a
   await clock.to();
   await stopped;
 });
+
+test('writer permit contention defers a claim and recovers an unstarted publication without repeating external work', async () => {
+  const { db, jobs, clock, queue, define, rows, history, fatal } = harness();
+  const external = vi.fn();
+  const published = vi.fn();
+  define(
+    (ctx) => {
+      external();
+      const gate = vi.spyOn(db, 'transaction');
+      for (let attempt = 0; attempt < 6; attempt++)
+        gate.mockImplementationOnce(() => {
+          throw new WriterGateContention();
+        });
+      ctx.commitIfCurrent(noDomainGuards, published);
+    },
+    { onLeaseExpired: 'reclaim' },
+  );
+  queue(1);
+  jobs.start();
+  vi.spyOn(db, 'transaction').mockImplementationOnce(() => {
+    throw new WriterGateContention();
+  });
+  await clock.to();
+  expect(rows()[0]).toMatchObject({ state: 'pending', attempts: 0 });
+  expect(history()).toEqual([]);
+  expect(external).not.toHaveBeenCalled();
+  await clock.to(clock.time + 40);
+  expect(external).toHaveBeenCalledTimes(1);
+  expect(published).not.toHaveBeenCalled();
+  await clock.to(clock.time + 200);
+  expect(published).toHaveBeenCalledTimes(1);
+  expect(fatal.count).toBe(0);
+  expect(rows()[0]).toMatchObject({ state: 'done', attempts: 1 });
+  const stop = jobs.stop();
+  await clock.to();
+  await stop;
+});
+
+test.each(['rejected-access', 'rejected-superseded'] as const)(
+  '%s reconciles a deferred result without needing another writer permit',
+  async (rejection) => {
+    const { db, jobs, clock, queue, define, rows, history, fatal } = harness();
+    db.transaction((tx) =>
+      tx.db.run(sql`CREATE TABLE reconciled (id INTEGER)`),
+    );
+    const transaction = db.transaction.bind(db);
+    let refuse = false;
+    const reject = () => {
+      // This turn has the permit, but a separate reconciliation save would
+      // be refused. Both completion and the follow-up must commit now.
+      refuse = true;
+      return false;
+    };
+    const publish = vi.fn();
+    const handler = vi.fn((ctx: JobContext) => {
+      refuse = true;
+      ctx.commitIfCurrent(
+        {
+          accessIntact: rejection === 'rejected-access' ? reject : () => true,
+          notSuperseded:
+            rejection === 'rejected-superseded' ? reject : () => true,
+          inputsUnchanged: () => true,
+          onRejected(tx, outcome) {
+            expect(outcome).toBe(rejection);
+            expect(jobs.status(tx.db, ctx.job.id)).toBe('done');
+            tx.db.run(sql`INSERT INTO reconciled VALUES (${ctx.job.id})`);
+          },
+        },
+        publish,
+      );
+    });
+    define(handler);
+    const id = queue(1);
+    jobs.start();
+    vi.spyOn(db, 'transaction').mockImplementation((write) => {
+      if (refuse) throw new WriterGateContention();
+      return transaction(write);
+    });
+    await clock.to();
+    expect(rows()[0]?.state).toBe('running');
+
+    refuse = false;
+    await clock.to(clock.time + 10);
+    expect(refuse).toBe(true);
+    expect(rows()[0]?.state).toBe('done');
+    expect(history()).toEqual([
+      expect.objectContaining({ outcome: rejection }),
+    ]);
+    expect(db.read((read) => read.all(sql`SELECT id FROM reconciled`))).toEqual(
+      [{ id }],
+    );
+    expect(handler).toHaveBeenCalledOnce();
+    expect(publish).not.toHaveBeenCalled();
+    expect(fatal.count).toBe(0);
+    const stop = jobs.stop();
+    await clock.to();
+    await stop;
+  },
+);
+
+test.each(['finalization', 'destination timeout'] as const)(
+  '%s keeps the running key tracked past the first four contended saves',
+  async (stage) => {
+    const { db, jobs, clock, queue, define, rows, history, fatal } = harness({
+      tuning: { destinationMs: 20, abortGraceMs: 50 },
+    });
+    const reconcile = vi.fn((ctx: JobContext) => {
+      done(ctx);
+    });
+    const rejected = vi.fn(() => {
+      throw new WriterGateContention();
+    });
+    const handler = vi.fn(async (ctx: JobContext) => {
+      const gate = vi.spyOn(db, 'transaction');
+      for (let attempt = 0; attempt < 6; attempt++)
+        gate.mockImplementationOnce(rejected);
+      if (stage === 'destination timeout')
+        await ctx.call(
+          'fixture',
+          (signal) =>
+            new Promise<void>((resolve) =>
+              signal.addEventListener('abort', () => resolve(), { once: true }),
+            ),
+        );
+      return blocked('fixture-hold');
+    });
+    jobs.defineDestination('fixture', {
+      burst: 1,
+      maxInFlight: 1,
+      ratePerSecond: 1,
+    });
+    define(handler, { onLeaseExpired: 'reconcile-only', reconcile });
+    queue(1);
+    jobs.start();
+    await clock.to(1100);
+    expect(rejected.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(rows()[0]?.state).toBe('running');
+    expect(fatal.count).toBe(0);
+    await clock.to(1400);
+    expect(handler).toHaveBeenCalledOnce();
+    if (stage === 'destination timeout') {
+      expect(reconcile).toHaveBeenCalledOnce();
+      expect(rows()[0]?.state).toBe('done');
+      expect(history()[0]).toMatchObject({
+        outcome: 'lease-expired-reconcile',
+      });
+    } else {
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(rows()[0]?.state).toBe('blocked');
+    }
+    expect(fatal.count).toBe(0);
+    const stop = jobs.stop();
+    await clock.to();
+    await stop;
+  },
+);

@@ -6,7 +6,17 @@ import {
   primaryKey,
   sqliteTable,
   text,
+  uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
+
+export const storageRelease = sqliteTable(
+  'storage_release',
+  {
+    id: integer().primaryKey(),
+    minimumWriterVersion: text('minimum_writer_version').notNull(),
+  },
+  (table) => [check('storage_release_singleton', sql`${table.id} = 1`)],
+);
 
 export const meta = sqliteTable(
   'meta',
@@ -106,6 +116,38 @@ export const changeLogRows = sqliteTable(
     check(
       'change_log_view_hints_array',
       sql`${t.viewHints} IS NULL OR json_type(${t.viewHints}) = 'array'`,
+    ),
+  ],
+);
+
+export const browseInputRevisionRow = sqliteTable(
+  'browse_input_revision',
+  {
+    id: integer().primaryKey(),
+    revision: integer().notNull(),
+  },
+  (t) => [
+    check('browse_input_singleton', sql`${t.id} = 1`),
+    check(
+      'browse_input_monotonic',
+      sql`typeof(${t.revision}) = 'integer' AND ${t.revision} >= 0`,
+    ),
+  ],
+);
+
+export const browseInputChanges = sqliteTable(
+  'browse_input_changes',
+  {
+    slot: integer().primaryKey(),
+    sequence: integer().notNull(),
+    kind: text().notNull(),
+    key: text().notNull(),
+  },
+  (t) => [
+    uniqueIndex('browse_input_sequence').on(t.sequence),
+    check(
+      'browse_input_slot',
+      sql`${t.sequence} > 0 AND ${t.slot} = ${t.sequence} % 8192`,
     ),
   ],
 );

@@ -116,6 +116,8 @@ async function main([action, name, ...rest]) {
         native.service +
         '; Rust: ' +
         native.rust +
+        '; installed-app script: ' +
+        native.installed +
         '; packaging: ' +
         packaging.selected,
     );

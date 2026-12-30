@@ -3,10 +3,10 @@
 - The listener binds IPv4 loopback only. `app.ts` checks the raw socket,
   exact Host and port, bearer bytes, and absence of Origin before readiness
   gating, including for unknown paths. It does not use forwarded headers.
-- `GET /health` reports `starting/unavailable` before database work commits.
-  Once ready it probes with `SELECT 1` and reports a failed probe as
-  `ready/unavailable` without demoting readiness. Unexpected worker exit ends
-  the service with exit 1.
+- `GET /health` reports the release and `contractVersion: 1`. A committed
+  probe returns 200 `ready/ok`; preparation and failure are 503 with
+  `database: unavailable`. A failed probe does not permanently demote an
+  otherwise ready worker. Unexpected worker exit ends the service with exit 1.
 - The worker owns the SQLite writer, migrations, and live namespace registry.
   The IPC protocol carries the composition ID, operation values, and results
   or fixed error codes; it never carries keychain contents or Zod schemas.
@@ -142,3 +142,18 @@ workers start and preserves waits on a recorded gap.
 Migration 0038 adds source-cascading reconciliation targets, place plans, traversals and cursor
 digests. Last-accepted receipt time and import proof are nullable on upgrade. A reconciliation
 binding change retires the old ledger; the read projection does not update it.
+## Installed release floor
+
+Migration 0053 records `storage_release.minimum_writer_version`. For a
+numbered installed writer, the narrow connection does not switch journal mode
+and uses FULL synchronous and fullfsync. First enrollment publishes the floor
+and the exact migration hash in one transaction, so the unchanged 0052 boot
+guard cannot accept a store with a floor it does not know to check. Later
+versions first commit a monotonic raise, separate from future migrations.
+
+The installed `0.0.0` path remains at 0052. Development stores may have
+the 0053 table without a floor; numbered installation boot refuses an enrolled
+schema without a valid numbered floor. A startup SQLite backup includes
+committed WAL contents and is published with a manifest only after the Browse
+restore check. This snapshot is not a substitute for a verified whole-product
+recovery pair.

@@ -19,6 +19,12 @@ export interface DomainGuards {
   accessIntact(db: ReadDatabase): boolean;
   notSuperseded(db: ReadDatabase): boolean;
   inputsUnchanged(db: ReadDatabase): boolean;
+  /** Reconcile current obligations after a domain rejection marks this attempt done,
+   * in the same transaction. Do not publish the rejected result here. */
+  onRejected?(
+    tx: DatabaseTransaction,
+    outcome: Extract<Publication, 'rejected-access' | 'rejected-superseded'>,
+  ): void;
 }
 
 /** Only types explicitly allowlisted by the static service composition can use this. */

@@ -535,8 +535,12 @@ export function useItemActions({
         if (
           error instanceof ApiError &&
           error.code === 'attention_scope_changed'
-        )
+        ) {
+          // A refused open wasn't recorded, so this triage visit still owes one.
+          if (triage && consumedDwell.current === dwellIntent)
+            consumedDwell.current = undefined;
           setReload((n) => n + 1);
+        }
       });
   }
   function choiceFor(target: ViewRow): Action | undefined {

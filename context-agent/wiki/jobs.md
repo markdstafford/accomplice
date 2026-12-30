@@ -61,6 +61,10 @@ validation, interrupted-lease recovery, and idempotent recovery hooks.
   If only inputs changed, write with `stale: true`; a refresh reruns the obligation with its
   original payload (or preserves a newer pending successor). Only retention and synthetic
   fixture types use the composition allowlist for `noDomainGuards`.
+  If an access or supersession rejection needs a successor or a wake, use the synchronous
+  `onRejected(tx, outcome)` hook. It sees the rejected attempt as done and commits its changes
+  with that rejection, including after an unstarted save was deferred. Re-read current
+  owners there; never publish the discarded result or call a destination.
 - Use `blocked(reason)` for a setup dependency and `jobs.unblock(tx, reason)` in the setup
   producer; use a stable safe reason such as `needs-setup:route:summary`. The global sequence is a
   claim watermark; `job_wakes` tracks each reason separately, including a wake racing finalization.

@@ -106,3 +106,18 @@ fn validates_signed_platform_limits_and_history() {
     )
     .is_none());
 }
+
+#[test]
+fn accepts_each_months_real_days() {
+    let days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    for (month, last) in (1..).zip(days) {
+        for day in 1..=last {
+            assert!(date(&format!("2026-{month:02}-{day:02}")));
+        }
+        assert!(!date(&format!("2026-{month:02}-00")));
+        assert!(!date(&format!("2026-{month:02}-{:02}", last + 1)));
+    }
+    assert!(date("2028-02-29"));
+    assert!(!date("2028-02-30") && !date("2100-02-29"));
+    assert!(!date("2026-00-01") && !date("2026-13-01"));
+}

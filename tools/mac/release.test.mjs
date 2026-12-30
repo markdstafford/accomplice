@@ -10,6 +10,7 @@ import {
   withHistory,
 } from './release-notes.mjs';
 import {
+  execute,
   gate,
   requireCI,
   requireImmutableSetup,
@@ -101,6 +102,15 @@ describe('signed notes input', () => {
 });
 
 describe('release workflow gates', () => {
+  test('commands may capture their output or pass it to the log', () => {
+    const print = ['-e', "console.log(' said ')"];
+    assert.equal(execute(process.execPath, print), 'said');
+    const stdio = ['ignore', 'ignore', 'inherit'];
+    assert.equal(execute(process.execPath, print, { stdio }), '');
+    assert.throws(() =>
+      execute(process.execPath, ['-e', 'process.exit(1)'], { stdio }),
+    );
+  });
   test('requires nonzero suites and disposable packaging in the exact full Mac run', () => {
     const sha = '1'.repeat(40);
     const scripts = {

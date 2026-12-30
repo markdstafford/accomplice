@@ -47,12 +47,15 @@ const output = 'tools/mac/dist/package/' + imageName;
 const sha = /^[a-f0-9]{40}$/;
 const text = (file) => readFileSync(file, 'utf8');
 const json = (file) => JSON.parse(text(file));
-const execute = (program, args, options) =>
-  execFileSync(program, args, {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'inherit'],
-    ...options,
-  }).trim();
+// With inherited output there is nothing to capture, and Node returns null.
+export const execute = (program, args, options) =>
+  (
+    execFileSync(program, args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'inherit'],
+      ...options,
+    }) ?? ''
+  ).trim();
 const gh = (...args) => execute('gh', args);
 const api = (path) => JSON.parse(gh('api', path));
 const git = (...args) => execute('git', args);
@@ -567,7 +570,7 @@ async function rehearse(tag, commit, seedImage) {
   const file = join(dir, 'trust.json');
   writeFileSync(file, JSON.stringify(trust), { mode: 0o600 });
   const entries = changelog(
-    '# Changelog\n\n## 1.0.2 — 2000-01-03\n- A second disposable release.\n\n## 1.0.0 — 2000-01-01\n- A first disposable release.\n',
+    '# Changelog\n\n## 1.0.2 — 2000-12-31\n- A second disposable release.\n\n## 1.0.0 — 2000-11-30\n- A first disposable release.\n',
   );
   const b = { entries, trust, file };
   buildImage('1.0.0', helper, trust);

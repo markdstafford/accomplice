@@ -105,22 +105,16 @@ fn date(text: &str) -> bool {
         return false;
     }
     let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let last = match m {
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 31,
+    };
     text.bytes()
         .enumerate()
         .all(|(i, b)| matches!(i, 4 | 7) || b.is_ascii_digit())
-        && (1..=[
-            31,
-            if leap { 29 } else { 28 },
-            31,
-            30,
-            31,
-            31,
-            30,
-            31,
-            30,
-            31,
-        ][m as usize - 1])
-            .contains(&d)
+        && (1..=last).contains(&d)
 }
 
 fn public_key(encoded: &str) -> Option<minisign::PublicKey> {

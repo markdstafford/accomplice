@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [workspace]
-members = ["vendor/tauri-plugin-http"]
+members = ["vendor/tauri-plugin-http", "release-feed"]
 default-members = ["."]
 resolver = "2"
 
@@ -16,6 +16,7 @@ installed = []
 tauri-build = { version = "=2.8.0", features = [] }
 
 [dependencies]
+accomplice-release-feed = { path = "release-feed" }
 base64 = "=0.23.1"
 block2 = "=0.6.2"
 libc = "=0.2.191"

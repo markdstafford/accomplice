@@ -78,6 +78,8 @@ export {
   restoreFocusWithoutTooltip,
   HoverPopover,
   Popover,
+  PopoverBody,
+  PopoverFooter,
   PopoverSection,
   type HoverPopoverMode,
   Tooltip,

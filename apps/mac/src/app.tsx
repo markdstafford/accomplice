@@ -537,6 +537,7 @@ export function App({
           inert={settingsActive || firstRun}
         >
           <MacShell
+            native={native}
             key={databaseEpoch}
             connection={state}
             attention={connection.attention}

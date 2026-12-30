@@ -278,6 +278,47 @@ only in the newer data, which is kept.
 Each update keeps its copy in `~/accomplice-installed/update-…`. It takes little room at first and
 more as the data changes. Delete old ones by hand, but never the newest.
 
+## First public release and in-app updates
+
+The first numbered **public** release is 1.0.0. Follow the [release and owner setup
+runbook](installed-mac.md#published-releases) first. If the existing authorized
+storage floor is higher, stop the rollout; don't lower the floor or substitute a
+different first public version. Verify the downloaded signed `update.json` and
+`Accomplice.dmg` locally with the reviewed pins:
+
+```sh
+(cd apps/mac/src-tauri && cargo build --locked -p accomplice-release-feed)
+apps/mac/src-tauri/target/debug/accomplice-release-feed \
+  tools/mac/release-trust.json /absolute/path/to/update.json \
+  v1.0.0 /absolute/path/to/Accomplice.dmg
+tools/reingestion/installed.sh update /absolute/path/to/Accomplice.dmg
+tools/reingestion/installed.sh check
+```
+
+A verifier refusal is a stop, not permission to use the default local image.
+Use the exact verified image path and confirm both the running Applications copy
+and the ready background service report 1.0.0. Open Anyway, if needed for this
+verified bootstrap, is a separate Gatekeeper launch approval. Don't remove
+quarantine or disable Gatekeeper. If Keychain or Login Items asks again, stop.
+
+For the schema-identical successor, open **Update** beside Triage. Read the notes
+and choose **Restart to update**. The app verifies the DMG before it asks the
+existing coordinator to save a data copy, update, and reopen. **Update failed**
+means the old pair is confirmed unchanged and ready; **Try again** applies to that
+exact offer, and a newer offer needs a new choice. If the result is unknown or a
+handoff is pending, use the numbered recovery directions below. A first start
+that takes longer than the coordinator's wait can finish with its read-only
+`check` once the new copy proves healthy. Only Terminal recovery can resolve an
+interruption that never reached a known running copy.
+
+Only the owner’s normal-account trial can prove the absence of App Management,
+Keychain, Login Items, or launch prompts on the actual in-app replacement. Any
+such prompt on that step is a failed trial. Confirm the Applications copy and the
+ready writer both report the new version, and check views, connections, and
+settings. Record only the OS version and sanitized outcomes. Use the existing
+recovery for a [retained wrong-copy refusal](#for-agents); don't clear private
+refusal files or use an unverified local build as an update.
+
 ## Numbered updates and recovery
 
 Run the same update command from Terminal when Applications already has a numbered

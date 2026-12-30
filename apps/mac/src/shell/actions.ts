@@ -5,5 +5,11 @@ export const shellActions = {
   appSettings: { label: 'App settings', icon: shellIcons.appSettings },
   browse: { label: 'All conversations', icon: shellIcons.browse },
   problems: { label: 'Problems', icon: shellIcons.sourceWarning },
+  update: { label: 'Update', icon: shellIcons.download },
+  updateFailed: { label: 'Update failed', icon: shellIcons.serviceDown },
+  fullChangelog: { label: 'Full changelog', icon: shellIcons.externalLink },
+  deferUpdate: { label: 'Not now' },
+  restartUpdate: { label: 'Restart to update' },
+  retryUpdate: { label: 'Try again' },
   retry: { label: 'Retry' },
 } as const;

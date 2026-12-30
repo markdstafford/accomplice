@@ -184,6 +184,7 @@ function free(requirements) {
   for (const { path, need } of volumes.values()) {
     const { bsize, bavail } = statfsSync(path);
     const available = bsize * bavail;
+    if (need > available) console.log(need - available);
     if (need > available)
       throw new Error(
         'insufficient_space: required ' +
@@ -297,6 +298,37 @@ try {
         ],
         [profiles, workspace + (action === 'update' ? 0 : bytes(data))],
       ]);
+      break;
+    }
+    case 'in-app-result': {
+      const [path, attemptId, version, reason, unchanged, bytes] = a;
+      const requiredFreeBytes = bytes ? Number(bytes) : null;
+      if (
+        !id.test(attemptId) ||
+        !/^\d+\.\d+\.\d+$/.test(version) ||
+        ![
+          'space',
+          'refused',
+          'backup',
+          'stop',
+          'window',
+          'exchange',
+          'ready',
+        ].includes(reason) ||
+        unchanged !== (reason === 'ready' ? 'false' : 'true') ||
+        (requiredFreeBytes !== null &&
+          (reason !== 'space' ||
+            !Number.isSafeInteger(requiredFreeBytes) ||
+            requiredFreeBytes <= 0))
+      )
+        throw new Error('Invalid update result');
+      record(path, {
+        attemptId,
+        version,
+        reason,
+        unchangedAndUsable: unchanged === 'true',
+        requiredFreeBytes,
+      });
       break;
     }
     case 'hold':

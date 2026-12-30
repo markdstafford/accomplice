@@ -12,6 +12,8 @@ macro_rules! app_commands {
             crate::connection::start_service,
             crate::connection::installed_health,
             crate::connection::replacement_display,
+            crate::connection::update::release_update,
+            crate::connection::update::open_release_changelog,
             crate::connection::show_in_applications,
             crate::markdown_link::open_markdown_link,
             crate::open_source_place,
@@ -229,6 +231,7 @@ fn main() {
     startup::install_capability_failure_hook();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
+        .manage(connection::update::Updater::default())
         .invoke_handler(app_commands![
             connection::background_status,
             connection::remove_background_service,

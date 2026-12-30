@@ -45,7 +45,7 @@ PORT=43127
 MOUNT=
 FOUND=
 
-die() { trap - EXIT; unmount; echo "STOPPED: $*" >&2; exit 1; }
+die() { trap - EXIT; unmount; in_app_refusal; echo "STOPPED: $*" >&2; exit 1; }
 unmount() {
   [[ -n "$MOUNT" ]] || return 0
   hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
@@ -53,7 +53,7 @@ unmount() {
   MOUNT=
 }
 trap 'unmount; trap - EXIT; echo "Interrupted. Run the same command again." >&2; exit 130' INT
-trap '[[ $? == 0 ]] || { unmount; echo "STOPPED: a command failed; see above. It is safe to run this again." >&2; }' EXIT
+trap '[[ $? == 0 ]] || { unmount; in_app_refusal; echo "STOPPED: a command failed; see above. It is safe to run this again." >&2; }' EXIT
 
 stamp() { date +%Y%m%d-%H%M%S; }
 # These read to the end: stopping early can fail the command that is still writing.
@@ -412,6 +412,7 @@ finish_numbered_start() {
           if [[ "$action" == abort ]]; then close_numbered
           elif [[ -n "$transaction" ]]; then
             close_numbered
+            if [[ "$action" == update ]]; then in_app_result ready false; fi
             if [[ "$transaction" == update ]]; then
               echo "PASS: updated. Recovery ID: $N_ID. Verified data: $kept/data"
             else echo "PASS: recovered. Displaced data: $N_DATA"; fi
@@ -465,7 +466,50 @@ finish_numbered_start() {
   done
 }
 
+# These variables are incidental for Terminal. Native holds a private inherited
+# lease across the pinned exec and sets all binding values together.
+in_app() { [[ -n "${ACCOMPLICE_UPDATE_ATTEMPT:-}" ]]; }
+in_app_init() {
+  in_app || return 0
+  [[ "$1" == update || "$1" == __numbered ]] &&
+    [[ "${ACCOMPLICE_UPDATE_ATTEMPT}" =~ ^[a-f0-9-]{36}$ &&
+       "${ACCOMPLICE_UPDATE_OLD:-}" =~ ^[a-f0-9]{40}$ &&
+       "${ACCOMPLICE_UPDATE_TARGET:-}" =~ ^[a-f0-9]{40}$ &&
+       "${ACCOMPLICE_UPDATE_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+    /usr/bin/perl -e '
+      open(my $fd, "<&=8") or exit 1;
+      my @file = lstat($ARGV[0]); my @fd = stat($fd);
+      exit(!(@file && @fd && $file[0] == $fd[0] && $file[1] == $fd[1]));
+    ' "$MAINTENANCE/in-app-update/lease" || exit 1
+}
+in_app_result() {
+  in_app || return 0
+  nf in-app-result "$MAINTENANCE/in-app-update/result.json" "$ACCOMPLICE_UPDATE_ATTEMPT" \
+    "$ACCOMPLICE_UPDATE_VERSION" "$1" "$2" "${3:-}" || return 1
+  if [[ -f "$MAINTENANCE/in-app-update/coordinator.log" ]]; then
+    printf 'version=%s phase=result code=%s\n' "$ACCOMPLICE_UPDATE_VERSION" "$1" \
+      >>"$MAINTENANCE/in-app-update/coordinator.log" || true
+  fi
+}
+in_app_refusal() {
+  if in_app && [[ "${IN_APP_BOUND:-}" == yes ]] && ! journal_open &&
+    [[ "$(code_hash "$APP")" == "$ACCOMPLICE_UPDATE_OLD" ]] &&
+    [[ "$(service probe-replacement)" == ready ]]; then
+    in_app_result "${IN_APP_REASON:-refused}" true "${IN_APP_BYTES:-}" || true
+  fi
+}
+
 update() {
+  if in_app; then
+    [[ "$#" == 1 && "$1" == "$MAINTENANCE/in-app-update/Accomplice.dmg" ]] ||
+      die "Invalid update image."
+    ! journal_open && [[ ! -e "$KEEP/updating" ]] && numbered "$APP" ||
+      die "An earlier update or recovery is unresolved."
+    [[ "$(code_hash "$APP")" == "$ACCOMPLICE_UPDATE_OLD" ]] ||
+      die "The installed app changed."
+    verify_bundle "$APP" "$ACCOMPLICE_UPDATE_OLD" || die "The installed signature changed."
+    IN_APP_BOUND=yes
+  fi
   need_first
   if journal_open; then replay_numbered update; fi
   local kept old_hash target_hash answer
@@ -555,7 +599,46 @@ prepare() {
   echo "PASS: the installed service is running and ready."
 }
 
-undo_update() {
+undo_# These variables are incidental for Terminal. Native holds a private inherited
+# lease across the pinned exec and sets all binding values together.
+in_app() { [[ -n "${ACCOMPLICE_UPDATE_ATTEMPT:-}" ]]; }
+in_app_init() {
+  in_app || return 0
+  [[ "$1" == update || "$1" == __numbered ]] &&
+    [[ "${ACCOMPLICE_UPDATE_ATTEMPT}" =~ ^[a-f0-9-]{36}$ &&
+       "${ACCOMPLICE_UPDATE_OLD:-}" =~ ^[a-f0-9]{40}$ &&
+       "${ACCOMPLICE_UPDATE_TARGET:-}" =~ ^[a-f0-9]{40}$ &&
+       "${ACCOMPLICE_UPDATE_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+    /usr/bin/perl -e '
+      open(my $fd, "<&=8") or exit 1;
+      my @file = lstat($ARGV[0]); my @fd = stat($fd);
+      exit(!(@file && @fd && $file[0] == $fd[0] && $file[1] == $fd[1]));
+    ' "$MAINTENANCE/in-app-update/lease" || exit 1
+}
+in_app_result() {
+  in_app || return 0
+  nf in-app-result "$MAINTENANCE/in-app-update/result.json" "$ACCOMPLICE_UPDATE_ATTEMPT" \
+    "$ACCOMPLICE_UPDATE_VERSION" "$1" "$2" "${3:-}"
+}
+in_app_refusal() {
+  if in_app && [[ "${IN_APP_BOUND:-}" == yes ]] && ! journal_open &&
+    [[ "$(code_hash "$APP")" == "$ACCOMPLICE_UPDATE_OLD" ]] &&
+    [[ "$(service probe-replacement)" == ready ]]; then
+    in_app_result "${IN_APP_REASON:-refused}" true "${IN_APP_BYTES:-}" || true
+  fi
+}
+
+update() {
+  if in_app; then
+    [[ "$#" == 1 && "$1" == "$MAINTENANCE/in-app-update/Accomplice.dmg" ]] ||
+      die "Invalid update image."
+    ! journal_open && [[ ! -e "$KEEP/updating" ]] && numbered "$APP" ||
+      die "An earlier update or recovery is unresolved."
+    [[ "$(code_hash "$APP")" == "$ACCOMPLICE_UPDATE_OLD" ]] ||
+      die "The installed app changed."
+    verify_bundle "$APP" "$ACCOMPLICE_UPDATE_OLD" || die "The installed signature changed."
+    IN_APP_BOUND=yes
+  fi
   need_first
   if journal_open; then replay_numbered undo-update; fi
   if [[ ! -f "$KEEP/updating" && -f "$LATEST" ]]; then numbered_begin undo-update; return; fi
@@ -690,6 +773,7 @@ terminal_lock() {
 }
 
 source "$REPO/tools/reingestion/numbered.sh"
+in_app_init "${1:-}"
 
 case "${1:-}" in
   install | check | prepare | depth | update | undo-update | restore-update | go-back | __numbered)

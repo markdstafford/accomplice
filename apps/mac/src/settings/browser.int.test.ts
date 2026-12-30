@@ -109,6 +109,87 @@ async function keyboardClick(target: Locator) {
   await target.press('Enter');
 }
 
+test.each([
+  ['light', 'compact'],
+  ['dark', 'regular'],
+])(
+  'in-app offer keeps notes and consent separate at minimum width (%s, %s)',
+  async (scheme, density) => {
+    const page = await browser.newPage({
+      viewport: { width: 360, height: 640 },
+      reducedMotion: 'reduce',
+    });
+    try {
+      await open(page, scheme, density, 'inter', { update: '1' });
+      const trigger = page.getByRole('button', { name: 'Update', exact: true });
+      await trigger.waitFor();
+      const triage = page.getByRole('button', { name: 'Triage', exact: true });
+      expect((await trigger.boundingBox())!.x).toBeLessThan(
+        (await triage.boundingBox())!.x,
+      );
+      expect(
+        await page
+          .getByRole('dialog', { name: 'Accomplice 1.0.2 is available' })
+          .count(),
+      ).toBe(0);
+      await keyboardClick(trigger);
+      const panel = page.getByRole('dialog', {
+        name: 'Accomplice 1.0.2 is available',
+      });
+      const notes = panel.getByRole('region', { name: 'Release notes' });
+      await notes.waitFor();
+      expect(await notes.getByRole('link').count()).toBe(0);
+      expect(
+        await notes
+          .getByText('<a href="https://example.invalid">Just text</a>')
+          .count(),
+      ).toBe(1);
+      expect(await notes.getByText('Accomplice 1.0.1').count()).toBe(1);
+      expect(
+        await notes
+          .getByText('Some earlier release notes aren’t included here.')
+          .count(),
+      ).toBe(1);
+      expect(
+        await notes.evaluate(
+          (element) => element.scrollHeight > element.clientHeight,
+        ),
+      ).toBe(true);
+      const restart = panel.getByRole('button', { name: 'Restart to update' });
+      const before = await restart.boundingBox();
+      await notes.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      expect(await restart.boundingBox()).toEqual(before);
+      await keyboardClick(panel.getByRole('button', { name: 'Not now' }));
+      await panel.waitFor({ state: 'hidden' });
+      expect(
+        await trigger.evaluate((element) => element === document.activeElement),
+      ).toBe(true);
+      await keyboardClick(trigger);
+      await keyboardClick(restart);
+      const failed = page.getByRole('dialog', {
+        name: 'Accomplice wasn’t updated',
+      });
+      await failed.waitFor();
+      expect(await failed.getByText(/Free up 4 GB/).count()).toBe(1);
+      expect(
+        await failed
+          .getByText('Nothing was changed. You’re still using 1.0.0.')
+          .count(),
+      ).toBe(1);
+      await keyboardClick(failed.getByRole('button', { name: 'Not now' }));
+      await failed.waitFor({ state: 'hidden' });
+      await page
+        .getByRole('button', { name: 'Update failed', exact: true })
+        .waitFor();
+      await triage.waitFor();
+    } finally {
+      await page.close();
+    }
+  },
+);
+
 test.each([1280, 900, 680, 360])(
   'first run and Profile are keyboard accessible without horizontal scroll at %s px',
   async (width) => {

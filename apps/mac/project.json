@@ -48,6 +48,7 @@
           "cargo fmt --all --check",
           "cargo clippy --locked -- -D warnings",
           "cargo test --locked",
+          "cargo test --locked -p accomplice-release-feed",
           "cargo test --locked -p tauri-plugin-http --lib"
         ]
       }

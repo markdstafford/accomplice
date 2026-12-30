@@ -1,0 +1,719 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  copyFileSync,
+  createReadStream,
+  createWriteStream,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+import {
+  helperCode,
+  helperDigest,
+  pinnedHelper,
+} from './helper-continuity.mjs';
+import { helperGeneration } from './keychain-helper.mjs';
+import {
+  changelog,
+  compare,
+  notesMarkdown,
+  section,
+  version,
+  withHistory,
+} from './release-notes.mjs';
+import {
+  mountedImage,
+  packageMac,
+  signingIdentity,
+  verifyApp,
+} from './package.mjs';
+
+const repo = 'markdstafford/accomplice';
+const releases = 'https://github.com/' + repo + '/releases';
+const trustPath = 'tools/mac/release-trust.json';
+const imageName = 'Accomplice.dmg';
+const manifestName = 'update.json';
+const notesName = 'notes.md';
+const verifier = 'apps/mac/src-tauri/target/debug/accomplice-release-feed';
+const output = 'tools/mac/dist/package/' + imageName;
+const sha = /^[a-f0-9]{40}$/;
+const text = (file) => readFileSync(file, 'utf8');
+const json = (file) => JSON.parse(text(file));
+const execute = (program, args, options) =>
+  execFileSync(program, args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+    ...options,
+  }).trim();
+const gh = (...args) => execute('gh', args);
+const api = (path) => JSON.parse(gh('api', path));
+const git = (...args) => execute('git', args);
+const peel = (tag) =>
+  git('rev-parse', '--verify', 'refs/tags/' + tag + '^{commit}');
+const fromCommit = (commit, file) => git('show', commit + ':' + file);
+const scratch = () =>
+  mkdtempSync(
+    join(process.env.RELEASE_SCRATCH ?? process.env.RUNNER_TEMP, 'release-'),
+  );
+
+function requireTag(tag, commit) {
+  tagVersion(tag);
+  const ref = 'refs/tags/' + tag;
+  const rows = new Map(
+    git('ls-remote', 'https://github.com/' + repo + '.git', ref, ref + '^{}')
+      .split('\n')
+      .map((line) => line.split('\t').reverse()),
+  );
+  if (
+    !sha.test(commit) ||
+    (rows.get(ref + '^{}') ?? rows.get(ref)) !== commit ||
+    peel(tag) !== commit
+  )
+    throw new Error(
+      'The protected tag does not resolve to the qualified commit.',
+    );
+}
+
+export function tagVersion(tag) {
+  if (typeof tag !== 'string' || !tag.startsWith('v'))
+    throw new Error('Expected a vMAJOR.MINOR.PATCH tag.');
+  const value = tag.slice(1);
+  version(value);
+  return value;
+}
+
+export function requireCI(run, jobs, id, commit) {
+  if (
+    run.id !== Number(id) ||
+    run.path !== '.github/workflows/ci.yml' ||
+    run.repository?.full_name !== repo ||
+    run.head_repository?.full_name !== repo ||
+    run.head_branch !== 'main' ||
+    run.head_sha !== commit ||
+    run.event !== 'workflow_dispatch' ||
+    run.status !== 'completed' ||
+    run.conclusion !== 'success' ||
+    !Number.isInteger(run.run_attempt) ||
+    run.run_attempt < 1
+  )
+    throw new Error(
+      'Use the latest successful manual CI attempt on main for the exact tagged commit.',
+    );
+  for (const name of ['Common checks', 'macOS native checks']) {
+    const job = jobs.find((job) => job.name === name);
+    if (
+      !job ||
+      job.run_attempt !== run.run_attempt ||
+      job.head_sha !== commit ||
+      job.status !== 'completed' ||
+      job.conclusion !== 'success'
+    )
+      throw new Error('Required CI job did not execute successfully: ' + name);
+    if (name === 'macOS native checks') {
+      for (const step of [
+        'Run selected macOS service and Rust checks',
+        'Check packaged arm64 app and service with disposable signing',
+        'Confirm full Mac qualification ran',
+      ]) {
+        if (
+          !job.steps?.some(
+            (s) =>
+              s.name === step &&
+              s.status === 'completed' &&
+              s.conclusion === 'success',
+          )
+        )
+          throw new Error('Required CI step did not run: ' + step);
+      }
+    }
+  }
+}
+
+function loadTrust(file) {
+  const trust = json(file);
+  for (const key of [
+    'updaterPublicKey',
+    'signingLeaf',
+    'helperUrl',
+    'helperSha256',
+    'helperGeneration',
+  ])
+    if (!trust[key])
+      throw new Error('Missing reviewed release trust value: ' + key);
+  if (
+    !sha.test(trust.signingLeaf) ||
+    !/^[a-f0-9]{64}$/.test(trust.helperSha256) ||
+    !Number.isSafeInteger(trust.helperGeneration) ||
+    trust.helperGeneration < 1 ||
+    !https(new URL(trust.helperUrl))
+  )
+    throw new Error('Invalid reviewed release trust.');
+  return trust;
+}
+
+const https = (url) =>
+  url.protocol === 'https:' &&
+  !url.username &&
+  !url.password &&
+  !url.port &&
+  !url.hash;
+const releaseUrl = (url) =>
+  https(url) &&
+  (url.href.startsWith(releases + '/') ||
+    [
+      'release-assets.githubusercontent.com',
+      'objects.githubusercontent.com',
+    ].includes(url.hostname));
+
+async function download(url, file, limit, allowed = releaseUrl) {
+  const signal = AbortSignal.timeout(240_000);
+  for (let i = 0; i < 5; i++) {
+    if (!allowed(url)) throw new Error('Unexpected release asset host.');
+    const response = await fetch(url, { redirect: 'manual', signal });
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const next = response.headers.get('location');
+      await response.body?.cancel();
+      if (!next) throw new Error('Missing release asset redirect.');
+      url = new URL(next, url);
+      continue;
+    }
+    if (
+      response.status !== 200 ||
+      !response.body ||
+      Number(response.headers.get('content-length')) > limit
+    )
+      throw new Error('Could not fetch bounded release asset.');
+    let total = 0;
+    await pipeline(
+      Readable.fromWeb(response.body),
+      new Transform({
+        transform(chunk, _encoding, callback) {
+          total += chunk.length;
+          callback(
+            total > limit
+              ? new Error('Release asset exceeded its size limit.')
+              : null,
+            chunk,
+          );
+        },
+      }),
+      createWriteStream(file, { flags: 'wx', mode: 0o600 }),
+      { signal },
+    );
+    return;
+  }
+  throw new Error('Too many release asset redirects.');
+}
+
+function verified(dir, trust, tag, image = true) {
+  const args = [trust, join(dir, manifestName), tag];
+  if (image) args.push(join(dir, imageName));
+  return JSON.parse(execute(verifier, args));
+}
+
+function exactRelease(release, manifest) {
+  assert.equal(release.tag_name, manifest.tag);
+  requireTag(manifest.tag, manifest.commit);
+  assert.deepEqual(
+    release.assets.map((asset) => asset.name).sort(),
+    [imageName, manifestName].sort(),
+  );
+  assert.equal(
+    release.body,
+    notesMarkdown(manifest.notes[0]),
+    'Published notes differ from the signed notes.',
+  );
+}
+
+async function published(release, trust, dir, image) {
+  if (!release.immutable)
+    throw new Error('Published releases must be immutable.');
+  const base = releases + '/download/' + release.tag_name + '/';
+  await download(
+    new URL(base + manifestName),
+    join(dir, manifestName),
+    96 * 1024,
+  );
+  const meta = verified(dir, trust, release.tag_name, false);
+  exactRelease(release, meta);
+  if (image) {
+    await download(
+      new URL(base + imageName),
+      join(dir, imageName),
+      meta.image.length,
+    );
+    verified(dir, trust, release.tag_name);
+  }
+  return meta;
+}
+
+function publicReleases() {
+  // Including drafts in the API query is intentional; filter before sorting.
+  const all = JSON.parse(
+    gh(
+      'api',
+      '--paginate',
+      '--slurp',
+      '/repos/' + repo + '/releases?per_page=100',
+    ),
+  ).flat();
+  const stable = all.filter((r) => !r.draft && !r.prerelease);
+  for (const r of stable) tagVersion(r.tag_name);
+  const ordered = stable.sort((a, b) =>
+    compare(tagVersion(b.tag_name), tagVersion(a.tag_name)),
+  );
+  if (new Set(ordered.map((r) => r.tag_name)).size !== ordered.length)
+    throw new Error('Duplicate public version.');
+  return { ordered, all };
+}
+
+async function basis(tag, commit, dir, image = false) {
+  const file = join(dir, 'trust.json');
+  writeFileSync(file, fromCommit(commit, trustPath), { mode: 0o600 });
+  const trust = loadTrust(file);
+  const entries = changelog(fromCommit(commit, 'CHANGELOG.md'));
+  const candidate = tagVersion(tag);
+  section(entries, candidate);
+  const { ordered, all } = publicReleases();
+  const existing = ordered.find((r) => r.tag_name === tag);
+  if (existing) {
+    if (existing.id !== ordered[0].id)
+      throw new Error('Already published; no longer the latest release.');
+    const meta = await published(existing, file, dir, true);
+    assert.equal(meta.commit, commit);
+    assert.deepEqual(meta.notes[0], section(entries, candidate));
+    return { existing, trust, file, entries, all };
+  }
+  let prior;
+  if (ordered.length) {
+    const latest = api('/repos/' + repo + '/releases/latest');
+    if (latest.id !== ordered[0].id)
+      throw new Error(
+        'Latest release disagrees with stable publication order.',
+      );
+    const predecessor = join(dir, 'predecessor');
+    mkdirSync(predecessor, { mode: 0o700 });
+    prior = await published(latest, file, predecessor, image);
+    const versions = ordered
+      .slice(0, prior.notes.length)
+      .map((r) => tagVersion(r.tag_name));
+    assert.deepEqual(
+      prior.notes.map((note) => note.version),
+      versions,
+      'Published history has a gap.',
+    );
+    assert.equal(
+      prior.omittedThrough,
+      ordered[versions.length]
+        ? tagVersion(ordered[versions.length].tag_name)
+        : null,
+      'Signed omission boundary does not match publication history.',
+    );
+  }
+  withHistory({ version: candidate }, entries, prior);
+  return { trust, file, entries, prior, all };
+}
+
+function workflow() {
+  const e = process.env;
+  if (
+    e.GITHUB_ACTIONS !== 'true' ||
+    e.GITHUB_REPOSITORY !== repo ||
+    e.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
+    e.GITHUB_REF !== 'refs/heads/main' ||
+    e.GITHUB_WORKFLOW_REF !==
+      repo + '/.github/workflows/release-mac.yml@refs/heads/main' ||
+    !/^\d+$/.test(e.GITHUB_RUN_ATTEMPT ?? '') ||
+    !/^\d+$/.test(e.GITHUB_RUN_ID ?? '')
+  )
+    throw new Error(
+      'Only the reviewed main-branch release workflow can run this command.',
+    );
+  return e.GITHUB_RUN_ID + ':' + e.GITHUB_RUN_ATTEMPT;
+}
+
+export function gate(evidence, run, tag, commit) {
+  if (evidence !== [run, tag, commit].join(':'))
+    throw new Error('Missing same-attempt release evidence.');
+}
+
+function stepOutput(line) {
+  writeFileSync(process.env.GITHUB_OUTPUT, line + '\n', { flag: 'a' });
+}
+
+function requireProtectedEnvironment() {
+  const path = '/repos/' + repo + '/environments/mac-release';
+  let environment;
+  try {
+    environment = api(path);
+  } catch {
+    throw new Error(
+      'Create the protected mac-release environment before qualifying.',
+    );
+  }
+  const policies = api(path + '/deployment-branch-policies');
+  if (
+    !environment.deployment_branch_policy?.custom_branch_policies ||
+    environment.deployment_branch_policy.protected_branches ||
+    environment.can_admins_bypass === true ||
+    !environment.protection_rules?.some(
+      (rule) =>
+        rule.type === 'required_reviewers' &&
+        rule.reviewers?.some((reviewer) => reviewer.type === 'User'),
+    ) ||
+    policies.total_count !== 1 ||
+    policies.branch_policies?.[0]?.name !== 'main' ||
+    policies.branch_policies[0].type !== 'branch'
+  ) {
+    throw new Error(
+      'mac-release must allow only main and require named approval with no bypass.',
+    );
+  }
+  gh('api', '/repos/' + repo + '/immutable-releases');
+}
+
+async function qualify(tag, ci) {
+  const run = workflow();
+  tagVersion(tag);
+  if (!/^[1-9]\d*$/.test(ci ?? '')) throw new Error('Expected a CI run ID.');
+  const commit = peel(tag);
+  requireTag(tag, commit);
+  git('merge-base', '--is-ancestor', commit, process.env.GITHUB_SHA);
+  const b = await basis(tag, commit, scratch(), true);
+  if (!b.existing) requireProtectedEnvironment();
+  const path = '/repos/' + repo + '/actions/runs/' + ci;
+  const meta = api(path);
+  const jobs = JSON.parse(
+    gh(
+      'api',
+      '--paginate',
+      '--slurp',
+      path + '/attempts/' + meta.run_attempt + '/jobs?per_page=100',
+    ),
+  ).flatMap((page) => page.jobs);
+  requireCI(meta, jobs, ci, commit);
+  const latest = api(path);
+  requireCI(latest, jobs, ci, commit);
+  stepOutput('commit=' + commit);
+  stepOutput('evidence=' + [run, tag, commit].join(':'));
+  stepOutput('published=' + Boolean(b.existing));
+}
+
+function signingEnv() {
+  const { TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '' } =
+    process.env;
+  delete process.env.TAURI_SIGNING_PRIVATE_KEY;
+  delete process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
+  if (!TAURI_SIGNING_PRIVATE_KEY)
+    throw new Error('Missing Tauri release signing key.');
+  return { TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD };
+}
+function sign(file, version, secret) {
+  execute('cargo-tauri', ['signer', 'sign', '--app-version', version, file], {
+    env: { ...process.env, ...secret },
+  });
+  return text(file + '.sig').trim();
+}
+
+async function hash(file) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+function verifyMounted(image, trust, dir, expected) {
+  mountedImage(image, (app) => {
+    verifyApp(app);
+    const helper = helperCode(app);
+    pinnedHelper(
+      helper,
+      trust,
+      { name: trust.signingLeaf },
+      helperGeneration(),
+    );
+    const leaf =
+      '=identifier "com.accomplice.mac" and certificate leaf = H"' +
+      trust.signingLeaf +
+      '"';
+    execute('/usr/bin/codesign', ['--verify', '--strict', '-R', leaf, app]);
+    if (expected) copyFileSync(helper, join(dir, expected));
+  });
+}
+
+function buildImage(release, helper, trust) {
+  process.env.ACCOMPLICE_RELEASE_VERSION = release;
+  execute('pnpm', ['nx', 'run', 'service:bundle', '--skip-nx-cache'], {
+    stdio: 'inherit',
+  });
+  packageMac({ helper, trust });
+}
+
+async function buildFeed(dir, tag, commit, b, secret) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const image = join(dir, imageName);
+  copyFileSync(output, image);
+  const release = tagVersion(tag);
+  const meta = withHistory(
+    {
+      format: 1,
+      tag,
+      version: release,
+      commit,
+      target: 'darwin-arm64',
+      minimumOs: '14.0',
+      helperSha256: b.trust.helperSha256,
+      image: {
+        name: imageName,
+        length: statSync(image).size,
+        sha256: await hash(image),
+        signature: sign(image, release, secret),
+      },
+    },
+    b.entries,
+    b.prior,
+  );
+  const payload = Buffer.from(JSON.stringify(meta));
+  const file = join(dir, 'payload');
+  writeFileSync(file, payload, { mode: 0o600 });
+  writeFileSync(
+    join(dir, manifestName),
+    JSON.stringify({
+      payload: payload.toString('base64'),
+      signature: sign(file, release, secret),
+    }),
+    { mode: 0o600 },
+  );
+  writeFileSync(join(dir, notesName), notesMarkdown(meta.notes[0]), {
+    mode: 0o600,
+  });
+  assert.deepEqual(verified(dir, b.file, tag), meta);
+  verifyMounted(image, b.trust, dir);
+}
+
+async function build(tag, commit, destination) {
+  const run = workflow();
+  gate(process.env.QUALIFIED, run, tag, commit);
+  gate(process.env.REHEARSED, run, tag, commit);
+  const secret = signingEnv();
+  if (git('rev-parse', 'HEAD') !== commit || peel(tag) !== commit)
+    throw new Error('Build checkout differs from qualification.');
+  const dir = scratch();
+  const b = await basis(tag, commit, dir, true);
+  if (b.existing)
+    throw new Error(
+      'Tag was already published; rerun qualification to verify it.',
+    );
+  const helper = join(dir, 'helper');
+  if (b.prior) {
+    process.env.ACCOMPLICE_RELEASE_VERSION = b.prior.version;
+    verifyMounted(join(dir, 'predecessor', imageName), b.trust, dir, 'helper');
+  } else {
+    const seed = new URL(b.trust.helperUrl);
+    await download(
+      seed,
+      helper,
+      16 * 1024 * 1024,
+      (url) => https(url) && url.origin === seed.origin,
+    );
+  }
+  buildImage(tagVersion(tag), helper, b.trust);
+  await buildFeed(destination, tag, commit, b, secret);
+  stepOutput('evidence=' + [run, tag, commit].join(':'));
+}
+
+async function rehearse(tag, commit, seedImage) {
+  const run = workflow();
+  gate(process.env.QUALIFIED, run, tag, commit);
+  if (git('rev-parse', 'HEAD') !== commit || peel(tag) !== commit)
+    throw new Error('Rehearsal checkout differs from qualification.');
+  const secret = signingEnv();
+  const dir = scratch();
+  const helper = join(dir, 'helper');
+  const trust = {
+    updaterPublicKey: text(process.env.PREFLIGHT_UPDATER_PUBLIC_KEY).trim(),
+    signingLeaf: signingIdentity().name.toLowerCase(),
+    helperUrl: 'https://example.invalid/disposable-helper',
+    helperSha256: mountedImage(seedImage, (app) => {
+      copyFileSync(helperCode(app), helper);
+      return helperDigest(helper);
+    }),
+    helperGeneration: helperGeneration(),
+  };
+  const file = join(dir, 'trust.json');
+  writeFileSync(file, JSON.stringify(trust), { mode: 0o600 });
+  const entries = changelog(
+    '# Changelog\n\n## 1.0.2 — 2000-01-03\n- A second disposable release.\n\n## 1.0.0 — 2000-01-01\n- A first disposable release.\n',
+  );
+  const b = { entries, trust, file };
+  buildImage('1.0.0', helper, trust);
+  const first = join(dir, 'first');
+  await buildFeed(first, 'v1.0.0', commit, b, secret);
+  b.prior = verified(first, file, 'v1.0.0');
+  verifyMounted(join(first, imageName), trust, dir, 'prior-helper');
+  buildImage('1.0.2', join(dir, 'prior-helper'), trust);
+  await buildFeed(join(dir, 'second'), 'v1.0.2', commit, b, secret);
+  stepOutput('evidence=' + [run, tag, commit].join(':'));
+}
+
+async function publish(tag, commit, artifact) {
+  const run = workflow();
+  for (const evidence of ['QUALIFIED', 'REHEARSED', 'SIGNED'])
+    gate(process.env[evidence], run, tag, commit);
+  requireTag(tag, commit);
+  // The repository must make the assets immutable at draft promotion.
+  gh('api', '/repos/' + repo + '/immutable-releases');
+  const dir = scratch();
+  const b = await basis(tag, commit, dir);
+  if (b.existing) return;
+  const signed = verified(artifact, b.file, tag);
+  const { notes, omittedThrough, ...fields } = signed;
+  const expected = withHistory(fields, b.entries, b.prior);
+  assert.equal(signed.commit, commit);
+  assert.deepEqual(
+    { notes, omittedThrough },
+    { notes: expected.notes, omittedThrough: expected.omittedThrough },
+  );
+  const body = notesMarkdown(signed.notes[0]);
+  assert.equal(text(join(artifact, notesName)), body);
+  const marker = 'Accomplice staged release ' + tag + ' ' + commit;
+  const previous = b.all.find((r) => r.tag_name === tag);
+  if (previous) {
+    if (!previous.draft || previous.body !== marker)
+      throw new Error('Refusing to replace an unrelated release.');
+    gh(
+      'api',
+      '--method',
+      'DELETE',
+      '/repos/' + repo + '/releases/' + previous.id,
+    );
+  }
+  await verifiedPublication({
+    stage() {
+      gh(
+        'release',
+        'create',
+        tag,
+        '--repo',
+        repo,
+        '--verify-tag',
+        '--draft',
+        '--title',
+        tag,
+        '--notes',
+        marker,
+        join(artifact, imageName),
+        join(artifact, manifestName),
+      );
+    },
+    async readback() {
+      const check = join(dir, 'draft');
+      mkdirSync(check, { mode: 0o700 });
+      gh(
+        'release',
+        'download',
+        tag,
+        '--repo',
+        repo,
+        '--dir',
+        check,
+        '--pattern',
+        imageName,
+        '--pattern',
+        manifestName,
+      );
+      assert.deepEqual(verified(check, b.file, tag), signed);
+      const draft = JSON.parse(
+        gh(
+          'release',
+          'view',
+          tag,
+          '--repo',
+          repo,
+          '--json',
+          'isDraft,body,assets',
+        ),
+      );
+      assert.equal(draft.isDraft, true);
+      assert.equal(draft.body, marker);
+      assert.deepEqual(
+        draft.assets.map((a) => a.name).sort(),
+        [imageName, manifestName].sort(),
+      );
+      const final = await basis(tag, commit, scratch());
+      requireTag(tag, commit);
+      if (final.existing || final.prior?.commit !== b.prior?.commit)
+        throw new Error('Publication inputs changed while staging the draft.');
+    },
+    promote() {
+      gh(
+        'release',
+        'edit',
+        tag,
+        '--repo',
+        repo,
+        '--draft=false',
+        '--latest',
+        '--notes-file',
+        join(artifact, notesName),
+      );
+    },
+  });
+}
+
+export async function verifiedPublication({ stage, readback, promote }) {
+  await stage();
+  await readback();
+  await promote();
+}
+
+async function draft(ref = 'HEAD') {
+  const commit = git(
+    'rev-parse',
+    '--verify',
+    '--end-of-options',
+    ref + '^{commit}',
+  );
+  const { ordered } = publicReleases();
+  const range = ordered.length
+    ? peel(ordered[0].tag_name) + '..' + commit
+    : commit;
+  const seen = new Set();
+  for (const sha of git('rev-list', '--first-parent', range)
+    .split('\n')
+    .filter(Boolean)) {
+    const pulls = api('/repos/' + repo + '/commits/' + sha + '/pulls');
+    for (const pr of pulls) {
+      if (
+        !pr.merged_at ||
+        pr.base.ref !== 'main' ||
+        seen.has(pr.number) ||
+        pr.labels.some((label) =>
+          ['internal', 'dependencies'].includes(label.name),
+        )
+      )
+        continue;
+      seen.add(pr.number);
+      console.log(
+        '#' + pr.number + ' ' + pr.title + '\n' + (pr.body ?? '') + '\n',
+      );
+    }
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [action, ...args] = process.argv.slice(2);
+  await (
+    { qualify, build, rehearse, publish, draft }[action] ??
+    (() => {
+      throw new Error('Unknown release phase.');
+    })
+  )(...args);
+}

@@ -45,6 +45,27 @@
   view has an independent lifetime and backoff (`live/use-live-view.ts`, SDK `stream.ts`).
   The shell announces catch-up without treating delayed content as a service failure.
 
+## Published Mac updates (#72)
+
+- `tools/mac/release-pipeline.mjs` qualifies a protected tag against exact-attempt full
+  main CI, verifies published history and drafts, and orchestrates signing and draft
+  promotion. `release-notes.mjs` owns stable version order, changelog parsing, and the
+  bounded history; `release-hosted.sh` owns disposable hosted Keychain setup.
+- `tools/mac/release-trust.json` is the reviewed public pin set. The standalone signed
+  helper is only the first-release seed; `helper-continuity.mjs` checks the exact signed
+  bytes before reuse and from the mounted result. Later releases use the immediately
+  preceding verified published DMG. The workflow has no merge, tag-push, or PR trigger.
+- `apps/mac/src-tauri/release-feed` authenticates the exact envelope bytes before decoding
+  the manifest. Its CLI is the offline verifier; `connection/update.rs` is the installed
+  single-flight client and is the only IPC owner of asset downloads and staging.
+- `tools/reingestion/{installed,numbered}.sh` binds in-app attempts before opening its
+  existing journal and records fixed outcomes. The private `in-app-update` lease survives
+  the window exit; the journal, not a GUI presentation record, owns replacement.
+- `apps/mac/src/shell/release-update.tsx` presents native results in the shell toolbar;
+  `PopoverBody` and `PopoverFooter` add shared scrolling-body and wrapping-footer
+  slots. `tools/verify/mac-qualification.mjs` rejects a green manual native job that
+  did not execute the required suites. See [published releases](installed-mac.md#published-releases).
+
 ## Workspace verification
 
 - During #115, `tools/verify/mac-shadow.mjs` reports a PR-only prediction from both

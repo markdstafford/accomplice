@@ -123,7 +123,7 @@ export function selection(root, comparison, rt) {
       installed:
         nativeFull ||
         changes().some((path) =>
-          /^tools\/(?:reingestion\/|verify\/reingestion-installed\.)/.test(
+          /^(?:tools\/(?:reingestion\/|verify\/reingestion-installed\.|mac\/release[-.]|mac\/helper-continuity)|apps\/mac\/src-tauri\/(?:release-feed\/|src\/connection\/update\.rs)|\.github\/workflows\/release-mac\.yml$)/.test(
             path,
           ),
         ),
@@ -372,6 +372,7 @@ async function nativeMac({ rt, select, plan, setup }) {
         !setup &&
         rt.node('Installed-app script, on a made-up Mac', [
           '--test',
+          '--test-reporter=tap',
           'tools/verify/reingestion-installed.test.mjs',
         ]),
       () =>

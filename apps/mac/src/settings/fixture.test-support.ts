@@ -14,7 +14,7 @@ import {
   type ConfigRecordResponse,
   type Source,
 } from '@accomplice/contract';
-import type { NativeClient } from '../connection/native.js';
+import type { NativeClient, ReleaseState } from '../connection/native.js';
 import { aiScenarios, createAiFixture } from './ai.test-support.js';
 
 export const sampleSlackReconciliation = {
@@ -129,6 +129,33 @@ export function createSettingsFixture(
   let configReads = 0;
   let sourceReads = 0;
   let topicReads = 0;
+  let update: ReleaseState = query.has('update')
+    ? {
+        state: 'available',
+        id: 'invented-offer',
+        version: '1.0.2',
+        missingHistory: true,
+        notes: [
+          {
+            version: '1.0.2',
+            date: '2000-01-03',
+            bullets: [
+              '<a href="https://example.invalid">Just text</a>',
+              ...Array.from(
+                { length: 25 },
+                (_, i) => 'An invented improvement ' + i,
+              ),
+            ],
+          },
+          {
+            version: '1.0.1',
+            date: '2000-01-02',
+            bullets: ['An earlier improvement.'],
+          },
+        ],
+      }
+    : { state: 'none' };
+  let updateAttempts = 0;
   const native: NativeClient = {
     connectionInfo: async () => ({
       baseUrl: 'http://127.0.0.1:43127',
@@ -136,6 +163,20 @@ export function createSettingsFixture(
       ...(query.has('recovered') && { recoveredUpdate: true }),
     }),
     startService: async () => {},
+    releaseUpdate: async (id) => {
+      if (id === 'invented-offer') {
+        updateAttempts++;
+        update = {
+          state: 'failed',
+          id,
+          attemptId: 'invented-failure-' + updateAttempts,
+          installedVersion: '1.0.0',
+          reason: 'space',
+          requiredFreeBytes: 4 * 1024 ** 3,
+        };
+      }
+      return update;
+    },
     openSlackSetup: async () => {},
     openSource: async () => {},
     listen: async (name, callback) => {

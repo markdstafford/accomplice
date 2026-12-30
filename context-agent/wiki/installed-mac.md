@@ -318,3 +318,47 @@ Accomplice may not help if managed settings deny the check or no compatibility f
 - See [numbered updates and recovery](installed-setup.md#numbered-updates-and-recovery)
   for the commands and interruption outcomes. Real launch rebinding,
   approval continuity and Keychain continuity remain owner acceptance checks.
+
+
+## Published releases
+
+This is an owner-only rollout. Do not run release signing or probes from an
+agent workspace or from the PR Mac. A checkout with missing public trust pins
+builds normally: installed discovery is disabled and Qualify reports the
+missing values. Never put fixture pins in the reviewed trust file.
+
+| Owner action | Purpose and hands-on time |
+| --- | --- |
+| Export the existing self-signed identity and private key as a password-protected PKCS#12; verify an offline backup. | Keep the existing macOS identity. 10–15 minutes once. Stop if the original is unavailable. |
+| Generate a Tauri updater keypair with the pinned Tauri CLI and back up the private key and passphrase offline. | Authenticate the manifest and DMG. 5–10 minutes once. |
+| Export only the exact installed signed helper and put it at an owner-controlled HTTPS URL. Approve that URL, full SHA-256, helper generation, signing leaf fingerprint and Tauri public key in `tools/mac/release-trust.json`. | Keep the existing credential authorization. 10–15 minutes once. No credentials or data belong with the helper. |
+| Protect main and stable version tags against unauthorized creation, movement, and deletion; enable immutable releases; create the `mac-release` environment restricted to main with separate named owner approval and no bypass. | Keep PRs and tag refs away from the signer. 15–25 minutes once. |
+| Set `MAC_SIGNING_P12` (base64 export), `MAC_SIGNING_PASSWORD`, `TAURI_SIGNING_PRIVATE_KEY`, and optionally `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` as environment secrets. | Expose them only to the protected signing step. 5–10 minutes once. |
+| Draft notes from merged PR titles and descriptions, edit and approve the section on main, and run CI manually on that SHA. Create an existing protected `vMAJOR.MINOR.PATCH` tag on that exact SHA. | Review the same text that goes in the signed offer. 10–20 minutes per release, plus CI and hosted queues/builds. |
+
+Use the last **published** release as the notes boundary, not the last attempted
+tag. `node tools/mac/release-pipeline.mjs draft HEAD` lists relevant
+merged PRs through the candidate commit (from repository start for the first release); it prints
+rather than modifying the changelog or GitHub. Remove internal-only entries and
+the draft marker after approving the dated section. For a successor, do not edit
+published entries. The native offer uses plain text; GitHub receives the same
+bullets escaped for Markdown.
+
+Dispatch **Release Accomplice for Mac** on protected main with the tag and
+successful manual CI run ID. Qualify checks the latest completed attempt for
+the exact ref/SHA and confirms nonzero native service, Rust, fake-Mac, and
+disposable packaging execution. Hosted preflight then uses throwaway credentials
+and builds and verifies seed and successor images. Review the run URL, workflow,
+tag, SHA, and that run attempt’s preflight before approving signing. Final publish
+rechecks the assets and notes and reads back the draft before making it the
+latest immutable stable release. Retain published assets. An altered or missing
+published predecessor blocks the next release; don't fall back to the seed.
+
+Hosted jobs can queue or expire. Rerun **all jobs** for the same protected tag
+once capacity is available, or choose a higher version after an unsuccessful
+unpublished attempt. Don't rerun only failed jobs or move signing to the PR Mac.
+An exact, already-published match is read back and left alone.
+
+After publishing, follow the [verified public bootstrap and owner trial](installed-setup.md#first-public-release-and-in-app-updates).
+The checks are separate: local focused tests, CI qualification, hosted rehearsal,
+and actual owner proof. None of the first three proves normal-account permissions.

@@ -241,7 +241,10 @@ esac`,
     `for F; do :; done
 if [[ "$1" == --verify ]]; then [[ ! -e "$F/broken" ]]
 elif [[ "$1" == --force ]]; then echo changed >"$F/version"
-elif [[ -d "$F" ]]; then echo "Authority=Made up" >&2; echo "CDHash=$(cat "$F/version")" >&2
+elif [[ -d "$F" ]]; then
+  echo "Authority=Made up" >&2
+  if [[ -f "$S/hash-$(cat "$F/version")" ]]; then echo "CDHash=$(cat "$S/hash-$(cat "$F/version")")" >&2
+  else echo "CDHash=$(cat "$F/version")" >&2; fi
 else echo "CDHash=$(cat "$F")" >&2; fi`,
   );
   // Which copy the job's process came from, wherever that copy is now.

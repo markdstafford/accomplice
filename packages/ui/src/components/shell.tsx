@@ -12,6 +12,8 @@ import {
 } from 'react';
 import {
   CircleAlert,
+  Download,
+  ExternalLink,
   List,
   ListTodo,
   MessageCircle,
@@ -26,6 +28,8 @@ import { Icon } from './keys.tsx';
 import { Tooltip } from './overlays.tsx';
 
 export const shellIcons = {
+  download: Download,
+  externalLink: ExternalLink,
   views: PanelLeft,
   preview: PanelRight,
   chat: MessageCircle,

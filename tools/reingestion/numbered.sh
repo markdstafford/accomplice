@@ -113,6 +113,12 @@ numbered_begin() {
     fi
     unpack "${1:-}"
     input="$NEW"
+    if in_app; then
+      [[ "$(code_hash "$input")" == "$ACCOMPLICE_UPDATE_TARGET" &&
+         "$(bundle_version "$input")" == "$ACCOMPLICE_UPDATE_VERSION" ]] ||
+        die "The candidate app changed."
+      /bin/rm -f "$1"
+    fi
   else
     if [[ "$action" == undo-update ]]; then
       [[ -f "$LATEST" ]] || die "There is no eligible numbered update to undo."
@@ -146,7 +152,7 @@ numbered_begin() {
       die "Use a build strictly newer than the installed release."
   fi
   local transaction stage kept pinned_source="$input"
-  transaction="$(nf id)"
+  if in_app; then transaction="$ACCOMPLICE_UPDATE_ATTEMPT"; else transaction="$(nf id)"; fi
   stage="$APPS/.accomplice-$transaction"
   kept="$TRANSACTIONS/$transaction"
   if [[ "$action" == undo-update ]]; then pinned_source="$archive/maintenance"; fi
@@ -162,8 +168,11 @@ numbered_begin() {
   fi
   local space_data="$DATA"
   [[ -z "$archive" ]] || space_data="$archive/data"
-  nf space "$APPS" "$MAINTENANCE" "$PROFILES" "$input" "$space_data" "$action" "$pinned_source" ||
+  local needed
+  if ! needed="$(nf space "$APPS" "$MAINTENANCE" "$PROFILES" "$input" "$space_data" "$action" "$pinned_source")"; then
+    if [[ "$needed" =~ ^[0-9]+$ ]]; then IN_APP_REASON=space; IN_APP_BYTES="$needed"; fi
     die "Not enough space. The installed pair is unchanged."
+  fi
   mkdir -m 700 "$stage" "$kept"
   ditto "$input" "$stage/bundle"
   ditto "$pinned_source" "$kept/maintenance"
@@ -176,6 +185,12 @@ numbered_begin() {
   files sync "$TRANSACTIONS"
   files sync "$MAINTENANCE"
   files sync "$PROFILES"
+  if in_app; then
+    [[ "$old" == "$ACCOMPLICE_UPDATE_OLD" && "$target" == "$ACCOMPLICE_UPDATE_TARGET" ]] &&
+      verify_bundle "$APP" "$ACCOMPLICE_UPDATE_OLD" &&
+      verify_bundle "$stage/bundle" "$ACCOMPLICE_UPDATE_TARGET" ||
+      die "The verified update identities changed before handoff."
+  fi
   nf pending "$PENDING" "$action" "$transaction" drain "$old" "$target" "$pin" \
     "$(bundle_version "$input")" "$id" - -
   load_numbered
@@ -204,6 +219,10 @@ abort_numbered() {
     die "No pair was replaced. The old service may still be stopping or could not be confirmed. Run '$N_NEXT' after it stops; restart if needed."
   fi
   finish_numbered_start "$N_DIR" abort
+  if in_app; then
+    in_app_result "${IN_APP_REASON:-refused}" true "${IN_APP_BYTES:-}"
+    open "$APP" || echo "Open Accomplice from Applications."
+  fi
   die "The old app and data are unchanged and ready. Run '$ENTRY $N_ACTION' again to begin a new attempt."
 }
 numbered_stage() {
@@ -216,22 +235,29 @@ numbered_stage() {
     [[ "$N_ACTION" == update ]] || stop=stop-for-restore
     if ! service "$stop"; then
       echo "stop_timeout: a clean stop was not proved; no pair was replaced." >&2
-      abort_numbered
+      IN_APP_REASON=stop abort_numbered
     fi
     record "$N_DIR/stopped" proved
   fi
   prove_numbered_quiescence
   if [[ "$N_ACTION" == update ]]; then
     echo "Saving a copy of your data…"
+    if in_app; then
+      local needed
+      if ! needed="$(nf space "$APPS" "$MAINTENANCE" "$PROFILES" - "$DATA" update)"; then
+        if [[ "$needed" =~ ^[0-9]+$ ]]; then IN_APP_BYTES="$needed"; fi
+        IN_APP_REASON=space abort_numbered
+      fi
+    fi
     if ! { N_LIVE="$(folder_identity "$DATA")" &&
-      nf space "$APPS" "$MAINTENANCE" "$PROFILES" - "$DATA" update &&
+      { in_app || nf space "$APPS" "$MAINTENANCE" "$PROFILES" - "$DATA" update; } &&
       nf product-copy "$DATA" "$N_DIR/data" &&
       offline numbered-backup "$N_DIR/data/accomplice.sqlite" "$N_VERSION" &&
       nf seal "$N_DIR/data" "$N_DIR/verified.json" "$N_OLD" "$N_TARGET" "$N_LIVE"; }; then
       echo "backup_failed: the update copy could not be verified." >&2
-      abort_numbered
+      IN_APP_REASON=backup abort_numbered
     fi
-    "$N_MAIN" maintenance-quit || { echo "window_open: Accomplice did not quit." >&2; abort_numbered; }
+    "$N_MAIN" maintenance-quit || { echo "window_open: Accomplice did not quit." >&2; IN_APP_REASON=window abort_numbered; }
     journal_phase exchange "$N_LIVE" -
   else
     verify_saved "$N_SOURCE"
@@ -275,7 +301,7 @@ numbered_exchange() {
   "$N_MAIN" maintenance-window-closed ||
     { if [[ "$N_ACTION" == update && "$observed" == "$N_OLD" ]]; then
         echo "window_open: Accomplice reopened before the exchange." >&2
-        abort_numbered
+        IN_APP_REASON=window abort_numbered
       fi
       die "window_open: Quit the window and run '$N_NEXT'."; }
 
@@ -299,9 +325,16 @@ numbered_exchange() {
     files sync "$PROFILES"
   fi
   if [[ "$observed" == "$N_OLD" ]]; then
-    "$N_MAIN" maintenance-window-closed || die "window_open: Quit the window and run '$N_NEXT'."
-    "$N_MAIN" maintenance-exchange "$APP" "$N_STAGE" ||
+    if ! "$N_MAIN" maintenance-window-closed; then
+      if in_app && [[ "$N_ACTION" == update ]]; then IN_APP_REASON=window abort_numbered; fi
+      die "window_open: Quit the window and run '$N_NEXT'."
+    fi
+    if ! "$N_MAIN" maintenance-exchange "$APP" "$N_STAGE"; then
+      if in_app && [[ "$N_ACTION" == update ]] && [[ "$(code_hash "$APP")" == "$N_OLD" ]]; then
+        IN_APP_REASON=exchange abort_numbered
+      fi
       die "exchange_failed: Run '$N_NEXT'."
+    fi
   fi
   verified_canonical "$N_TARGET"
   verify_bundle "$N_STAGE" "$N_OLD" || die "The displaced app identity could not be confirmed."

@@ -1,5 +1,35 @@
 import type { HealthResponse } from '@accomplice/contract';
 
+type Note = { version: string; date: string; bullets: string[] };
+type Reason =
+  | 'download'
+  | 'verification'
+  | 'space'
+  | 'refused'
+  | 'backup'
+  | 'stop'
+  | 'window'
+  | 'exchange';
+export type UpdateFailure = {
+  state: 'failed';
+  id: string;
+  attemptId: string;
+  installedVersion: string;
+  reason: Reason;
+  requiredFreeBytes?: number | null;
+};
+
+export type ReleaseState =
+  | { state: 'none' | 'busy' | 'handedOff' }
+  | {
+      state: 'available';
+      id: string;
+      version: string;
+      notes: Note[];
+      missingHistory: boolean;
+    }
+  | UpdateFailure;
+
 export interface ConnectionInfo {
   baseUrl: string;
   secret: string | null;
@@ -38,6 +68,8 @@ export interface NativeClient {
   openLoginItems?(): Promise<void>;
   connectionInfo(): Promise<ConnectionInfo>;
   startService(): Promise<void>;
+  releaseUpdate?(offerId?: string): Promise<ReleaseState>;
+  openReleaseChangelog?(): Promise<void>;
   replacementDisplay?(): Promise<{
     savingVersion?: string | null;
     backupVerified: boolean;
@@ -98,6 +130,12 @@ export const nativeClient: NativeClient = {
   },
   async startService() {
     return tauri().core.invoke('start_service');
+  },
+  async releaseUpdate(offerId) {
+    return tauri().core.invoke('release_update', offerId ? { offerId } : {});
+  },
+  async openReleaseChangelog() {
+    await tauri().core.invoke('open_release_changelog');
   },
   async replacementDisplay() {
     return tauri().core.invoke('replacement_display');

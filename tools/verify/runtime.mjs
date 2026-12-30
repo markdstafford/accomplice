@@ -65,6 +65,25 @@ const vitestFile =
   /^\s*[✓×❯]\s+(?:\|(?:unit|integration)\||(?:unit|integration)\s)\s*([^\r\n]+?) \(\d+ tests?[^\r\n]*\)\s+(\d+(?:\.\d+)?)ms\s*$/;
 const nxTestTask = /> nx run ([^\s:]+):test\b/;
 
+// Qualification needs actual case counts, not just a green command or a clock.
+function testCounts(output) {
+  const plain = output.replace(/\x1b\[[0-9;]*m/g, '');
+  const count = (matches, index) =>
+    [...matches].reduce((total, match) => total + Number(match[index]), 0);
+  const rust = [
+    ...plain.matchAll(
+      /^test result: ok\. (\d+) passed; \d+ failed; (\d+) ignored;/gm,
+    ),
+  ];
+  return {
+    node: count(plain.matchAll(/^# pass (\d+)$/gm), 1),
+    nodeSkipped: count(plain.matchAll(/^# skipped (\d+)$/gm), 1),
+    rustSuites: rust.filter((match) => Number(match[1]) > 0).length,
+    rustIgnored: count(rust, 2),
+    vitest: count(plain.matchAll(/^\s*Tests\s+(\d+) passed\b/gm), 1),
+  };
+}
+
 export function testFileTimes(output) {
   const files = [];
   let project;
@@ -279,6 +298,9 @@ export function runtime(root, { ci = false } = {}) {
       evidence.commands.push({
         name,
         durationMs,
+        ...(!capture && name === 'Installed-app script, on a made-up Mac'
+          ? { testCounts: testCounts(readFileSync(output, 'utf8')) }
+          : {}),
         ...(samples.length ? { slowestFiles: samples, testFiles } : {}),
       });
     }
@@ -547,6 +569,12 @@ export function runtime(root, { ci = false } = {}) {
       evidence.commands.push({
         name: result.name,
         durationMs: result.durationMs,
+        ...([
+          'Full native service integration',
+          'Build web assets and run locked Rust checks',
+        ].includes(result.name)
+          ? { testCounts: testCounts(readFileSync(result.output, 'utf8')) }
+          : {}),
         ...(samples.length ? { slowestFiles: samples, testFiles } : {}),
         ...(nxTasks ? { nxTasks } : {}),
       });

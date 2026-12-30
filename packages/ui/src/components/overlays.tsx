@@ -198,6 +198,7 @@ function DialogBody({
 
 export function Popover({
   width,
+  layout,
   trigger,
   title,
   description,
@@ -210,6 +211,7 @@ export function Popover({
   preview = false,
 }: OverlayProps & {
   width?: 'view-settings';
+  layout?: 'scrolling';
   trigger: ReactElement;
   contentRef?: Ref<HTMLDivElement>;
   onCloseAutoFocus?: (event: Event) => void;
@@ -301,6 +303,7 @@ export function Popover({
             onKeyDownCapture={letTabLeave}
             className="ac-ui-overlay ac-ui-popover"
             data-width={width}
+            data-layout={layout}
             data-pane-bounded={boundary ? true : undefined}
             sideOffset={8}
             align={boundary ? 'start' : 'center'}
@@ -426,14 +429,49 @@ export function PopoverSection({
   title,
   children,
 }: {
-  title: string;
+  title?: string | undefined;
   children: ReactNode;
 }) {
   return (
     <section className="ac-ui-popover-section">
-      <h3>{title}</h3>
+      {title && <h3>{title}</h3>}
       {children}
     </section>
+  );
+}
+
+/** Only this region scrolls in a scrolling Popover. */
+export function PopoverBody({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className="ac-ui-popover-body"
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function PopoverFooter({
+  leading,
+  children,
+}: {
+  leading?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="ac-ui-popover-footer">
+      {leading && <div>{leading}</div>}
+      <div>{children}</div>
+    </div>
   );
 }
 

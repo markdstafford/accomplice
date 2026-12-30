@@ -5,6 +5,7 @@ mod installed_health;
 mod intent;
 mod keychain;
 mod maintenance;
+pub(crate) mod update;
 
 pub fn maintenance_cli(args: &[std::ffi::OsString]) -> Option<Result<(), NativeError>> {
     maintenance::cli(args).or_else(|| installed::cli(args))

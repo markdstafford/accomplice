@@ -25,9 +25,13 @@ coordinator bundle, which remains outside the app and data exchanges.
 - The numbered service waits for approval tied to its actual PID and start
   identity. RunAtLoad, a window reopen, and a released v1 hold alone are
   not authorization. Retirement intent blocks even a matching old approval.
+  Explicit resume can rebaseline a repaired job that already exited without
+  approval, including after a reboot. Require a verified idle job and recheck
+  the baseline before one non-forcing start; keep the completed repair stage.
 - Failures that leave the original stopped registration may require a reboot
   before checked recovery. That guard never authorizes repair and is bound
-  to the retired transaction and canonical pair.
+  to the retired transaction and canonical pair. If retirement lands on a
+  later boot, use the current job's boot-local refusal, not old run counts.
 - Keep all managed Keychain slots while recovery material is retained. The
   live database cannot prove that a slot is absent from every backup.
 

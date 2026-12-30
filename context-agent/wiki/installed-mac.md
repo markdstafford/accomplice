@@ -123,6 +123,24 @@ Expired files or a fresh attempt require a new trial and approval.
   registration repair, a recovery-only reboot guard, and the separate
   artifact-bound Publish gate. No human-owned document changed in this step.
 
+**Build round 2:** The pinned offline Rust run passed 55 connection tests,
+including 17 repair tests (0.46 s total test time, excluding compilation).
+The repair fixture cuts each start and retirement effect before and after
+delivery. It models RunAtLoad, the delayed retry after exit 78, approval
+expiry and reboot, without invoking macOS registration. The existing
+listener and disposable image tests were excluded. Rustfmt, default
+Clippy (including tests), the installed-feature compile check, fixture
+format and syntax checks, and the portable script-load test passed.
+The optional installed-feature Clippy run with warnings denied stops on the
+unchanged unused Keychain constants in `local_service_settings.rs`.
+
+`pnpm verify --all` still could not run static-unit (including UI and service
+Vitest) or native-mac because of the pnpm store-lock `EPERM`. Browser and
+integration could not bind loopback. Packaging is gated to protected CI.
+The focused fake-Mac transactions, including the new retirement archive
+cut, were blocked at fixture setup by `sandbox-exec: sandbox_apply:
+Operation not permitted`. Keep the sandbox; run these cases on CI.
+
 ### #228 isolated verification
 
 The old source plist flags broke the file-backed Worker fixture, and the old

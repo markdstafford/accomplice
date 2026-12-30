@@ -95,7 +95,9 @@
   SMAppService reconciliation and exact-process approval for numbered `start`.
   Its private `start-repair.json` lives beside the saved transaction. The
   repair state is read before the enabled-registration gates; legacy start
-  and pre-swap abort keep their existing path.
+  and pre-swap abort keep their existing path. `repair/effects.rs` adapts
+  native calls, clocks and journal/receipt I/O to the same coordinator
+  exercised by the fault-injection matrix in `repair/tests.rs`.
 - `numbered.sh` verifies both app/data identities before the canonical native
   command, and retires a stopped failed pair in intent → pointers → archive
   order. Public `check` observes numbered startup; the separately leased

@@ -16,6 +16,9 @@ use crate::connection::{
     supervisor::fixed_call,
 };
 
+mod effects;
+use effects::{Effects, Native};
+
 const RECORD: &str = "start-repair.json";
 const APP: &str = "/Applications/Accomplice.app";
 const NODE: &str = "/Applications/Accomplice.app/Contents/Resources/service/bin/node";
@@ -85,13 +88,21 @@ enum Exit {
     Config,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Loaded {
     job: Job,
     pid: Option<i32>,
     mark: Option<Mark>,
     exit: Exit,
     idle: bool,
+}
+
+impl Loaded {
+    fn idle_mark(&self) -> Option<&Mark> {
+        self.mark
+            .as_ref()
+            .filter(|_| self.idle && self.job == Job::Stopped && self.pid.is_none())
+    }
 }
 
 fn parse(out: &[u8]) -> Result<Loaded, NativeError> {
@@ -317,7 +328,9 @@ impl Record {
                 job.and_then(|j| j.mark.as_ref())
                     .is_some_and(|seen| seen.id == first.id && seen.runs >= first.runs)
             });
-        if mutation || same_failure {
+        let still_waiting =
+            !rebooted && job.is_some_and(|j| !j.idle && self.fresh_refusal(j, boot));
+        if mutation || same_failure || still_waiting {
             if rebooted {
                 self.baseline = None;
                 self.signing = None;
@@ -329,6 +342,23 @@ impl Record {
             true
         } else {
             *self = Self::new(tx, boot.to_owned(), now);
+            // RunAtLoad may already have reproduced a refusal on this boot.
+            // Keep the boot-local baseline for retirement, but do not give a
+            // lone exit 78 any of the authority of a signing observation.
+            if rebooted && reg == Registration::Enabled {
+                if let Some(j) = job
+                    .filter(|j| matches!(j.exit, Exit::Signing | Exit::Config) && j.pid.is_none())
+                {
+                    if let Some(first) = j.mark.as_ref().filter(|m| m.runs > 0) {
+                        self.baseline = Some(Mark {
+                            id: first.id.clone(),
+                            runs: 0,
+                        });
+                        self.signing = (j.exit == Exit::Signing).then(|| first.clone());
+                        self.start_requested = true;
+                    }
+                }
+            }
             false
         }
     }
@@ -373,21 +403,27 @@ impl Record {
                 .is_some_and(|(seen, proof)| seen.id == proof.id && seen.runs >= proof.runs)
     }
 
-    fn fresh_refusal(&self, job: &Loaded) -> bool {
+    fn fresh_refusal(&self, job: &Loaded, boot: &str) -> bool {
         job.pid.is_none()
             && matches!(job.exit, Exit::Signing | Exit::Config)
-            && job
-                .mark
-                .as_ref()
-                .zip(self.baseline.as_ref())
-                .is_some_and(|(seen, base)| seen.id == base.id && seen.runs > base.runs)
+            && job.mark.as_ref().is_some_and(|seen| {
+                if self.boot != boot {
+                    // Run count and last exit belong to the loaded job on
+                    // this boot. Never compare against old counters.
+                    seen.runs > 0
+                } else {
+                    self.baseline
+                        .as_ref()
+                        .is_some_and(|base| seen.id == base.id && seen.runs > base.runs)
+                }
+            })
     }
 
-    fn restart_guard(&self, boot: &str) -> bool {
+    fn restart_required(&self, boot: impl FnOnce() -> Result<(String, u64), NativeError>) -> bool {
         self.retirement
             .as_ref()
             .and_then(|r| r.restart_boot.as_deref())
-            .is_some_and(|failure| failure == boot)
+            .is_some_and(|failure| boot().map_or(true, |(current, _)| failure == current))
     }
 }
 
@@ -498,14 +534,6 @@ fn pair(account: &Account, tx: &Transaction) -> Result<(), NativeError> {
     Ok(())
 }
 
-fn turn(intent: &Control<'_>) -> Result<(), NativeError> {
-    match intent.read()? {
-        Intent::MaintenanceHold => intent.write(Intent::Enabled),
-        Intent::Enabled => Ok(()),
-        _ => Err(NativeError::BackgroundServiceOff),
-    }
-}
-
 fn quiescent(deadline: Instant) -> Result<(), NativeError> {
     if !fixed_call(NODE, &[
         "--no-global-search-paths",
@@ -521,57 +549,6 @@ fn kickstart(agent: &Agent, deadline: Instant) -> Result<(), NativeError> {
     // A negative reply is not OS state. Leave the baseline on disk and observe.
     let _ = launchctl(&["kickstart", &agent.target(LABEL)], deadline)?;
     Ok(())
-}
-
-fn approve(
-    account: &Account,
-    tx: &Transaction,
-    pid: i32,
-    deadline: Instant,
-) -> Result<bool, NativeError> {
-    let proof = match installed_health::writer_identity(account.uid, deadline) {
-        Ok(proof) if proof.pid == pid => proof,
-        Ok(_) | Err(NativeError::SupervisorUnavailable | NativeError::SupervisorDeadline) => {
-            return Ok(false)
-        }
-        Err(error) => return Err(error),
-    };
-    if agent_pid(account.uid, deadline)? != Some(pid)
-        || maintenance::process_start(pid, account.uid)? != proof.started
-    {
-        return Ok(false);
-    }
-    let directory = account.maintenance_dir();
-    let started = format!("{}:{}", proof.started.0, proof.started.1);
-    if let Some(grant) = maintenance::read::<maintenance::StartReceipt>(
-        &directory.join("start-approved.json"),
-        account.uid,
-    )? {
-        if grant.transaction == tx.id
-            && grant.release == release_version()
-            && grant.pid == pid
-            && grant.started == started
-        {
-            return Ok(true);
-        }
-    }
-    let start_ms = proof.started.0 * 1000 + proof.started.1 / 1000;
-    if maintenance::time_ms()?
-        .checked_sub(start_ms)
-        .is_none_or(|age| age >= 5000)
-    {
-        return Ok(false);
-    }
-    maintenance::approve_start(
-        &account.maintenance_dir(),
-        maintenance::ApprovedStart {
-            transaction: &tx.id,
-            release: release_version(),
-            pid,
-            started,
-        },
-    )?;
-    Ok(true)
 }
 
 fn stage_log(account: &Account, tx: &Transaction, stage: Stage) {
@@ -612,29 +589,83 @@ pub(super) fn start(
     resume: bool,
     observe: bool,
 ) -> Result<(), NativeError> {
-    let dir = directory(account, tx)?;
-    let prior = read(account, tx, &dir)?;
+    let mut io = Native::new(account, Some(control), agent, tx)?;
+    println!("{}", run_start(&mut io, tx, resume, observe)?);
+    Ok(())
+}
+
+fn approve(
+    io: &mut impl Effects,
+    tx: &Transaction,
+    pid: i32,
+    deadline: Instant,
+) -> Result<bool, NativeError> {
+    let started = match io.writer_identity(deadline) {
+        Ok((observed, started)) if observed == pid => started,
+        Ok(_) | Err(NativeError::SupervisorUnavailable | NativeError::SupervisorDeadline) => {
+            return Ok(false)
+        }
+        Err(error) => return Err(error),
+    };
+    if io.agent_pid(deadline)? != Some(pid) || io.process_start(pid)? != started {
+        return Ok(false);
+    }
+    let start_ms = started.0 * 1000 + started.1 / 1000;
+    let started = format!("{}:{}", started.0, started.1);
+    if io.approval()?.is_some_and(|grant| {
+        grant.transaction == tx.id
+            && grant.release == tx.version
+            && grant.pid == pid
+            && grant.started == started
+    }) {
+        return Ok(true);
+    }
+    if io
+        .wall_ms()?
+        .checked_sub(start_ms)
+        .is_none_or(|age| age >= 5000)
+    {
+        return Ok(false);
+    }
+    io.approve(pid, started)?;
+    Ok(true)
+}
+
+fn turn(io: &mut impl Effects) -> Result<(), NativeError> {
+    match io.intent()? {
+        Intent::MaintenanceHold => io.write_intent(Intent::Enabled),
+        Intent::Enabled => Ok(()),
+        _ => Err(NativeError::BackgroundServiceOff),
+    }
+}
+
+fn run_start(
+    io: &mut impl Effects,
+    tx: &Transaction,
+    resume: bool,
+    observe: bool,
+) -> Result<String, NativeError> {
+    let prior = io.record()?;
+    let mut persisted = prior.is_some();
     if prior.as_ref().is_some_and(|r| r.stage == Stage::Retiring) {
-        println!("retiring");
-        return Ok(());
+        return Ok("retiring".into());
     }
     if observe && prior.as_ref().is_none_or(|r| r.stage != Stage::Observing) {
         return Err(invalid());
     }
     let mut verified_pair = !observe;
     if verified_pair {
-        pair(account, tx)?;
+        io.verify_pair()?;
     }
-    let (boot, now) = identity()?;
+    let (boot, now) = io.identity()?;
     let mut r = prior.unwrap_or_else(|| Record::new(tx, boot.clone(), now));
-    let persist = |r: &Record| maintenance::write_record(&dir, RECORD, r);
-    let mut reopened = false;
+    let mut first = true;
+    let mut resume_repaired = false;
     let mut removed = false;
     let mut registered = false;
-    let mut replay_probe = resume;
-    let ordinary_end = Instant::now() + LAUNCHCTL_BUDGET;
+    let ordinary_end = io.instant() + LAUNCHCTL_BUDGET;
     loop {
-        let (_, now) = identity()?;
+        let (_, now) = io.identity()?;
         let previous_boot = r.boot != boot;
         let expired = previous_boot || now >= r.deadline;
         // Initial process proof and every individual OS call use the native
@@ -645,102 +676,109 @@ pub(super) fn start(
             (r.deadline - now).min(3000)
         };
         let ordinary = !expired && r.stage == Stage::Observing && r.signing.is_none();
-        if ordinary && Instant::now() >= ordinary_end {
-            println!("observing");
-            return Ok(());
+        if ordinary && io.instant() >= ordinary_end {
+            return Ok("observing".into());
         }
-        let mut deadline = Instant::now() + Duration::from_millis(remaining);
+        let mut deadline = io.instant() + Duration::from_millis(remaining);
         if ordinary {
             deadline = deadline.min(ordinary_end);
         }
-        let reg = registration(account.uid, deadline)?;
+        let reg = io.registration(deadline)?;
+        if first {
+            // Adopt a registration whose reply was lost. A registration made
+            // by this invocation gets its ordinary RunAtLoad/retry window.
+            resume_repaired = resume
+                && (r.stage == Stage::Repaired
+                    || (r.stage == Stage::Registering && reg == Registration::Enabled));
+        }
         if r.stage == Stage::Registering && reg != Registration::Absent {
             r.stage = Stage::Repaired;
-            persist(&r)?;
-            stage_log(account, tx, Stage::Repaired);
+            io.persist(&r)?;
+            io.log(Stage::Repaired);
         }
         if reg == Registration::RequiresApproval {
-            println!("approval_required");
-            return Ok(());
+            return Ok("approval_required".into());
         }
-        let job = loaded(agent, deadline)?;
-        if let Some(reason) = maintenance::startup_failure(account)? {
-            println!("{reason}");
-            return Ok(());
+        let job = io.loaded(deadline)?;
+        if let Some(reason) = io.startup_failure()? {
+            return Ok(reason);
         }
         if reg == Registration::Enabled {
             if let Some(pid) = job.as_ref().and_then(|j| j.pid) {
-                if control.read()? == Intent::Enabled && approve(account, tx, pid, deadline)? {
-                    println!("approved");
-                    return Ok(());
+                if io.intent()? == Intent::Enabled && approve(io, tx, pid, deadline)? {
+                    return Ok("approved".into());
                 }
             }
         }
-        if !matches!(control.read()?, Intent::Enabled | Intent::MaintenanceHold) {
-            return Err(NativeError::BackgroundServiceOff);
-        }
-        if replay_probe {
-            replay_probe = false;
-            if r.stage == Stage::Observing
-                && !expired
-                && r.signing.is_none()
-                && job.as_ref().is_some_and(|j| {
-                    j.job == Job::Stopped
-                        && match (&j.mark, &r.baseline) {
-                            (Some(a), Some(b)) => a == b,
-                            _ => control.read() == Ok(Intent::MaintenanceHold),
-                        }
-                })
-            {
-                // Intent may have been synced but the kickstart reply was lost.
-                // An unchanged stopped job has no observed new attempt.
-                r.start_requested = false;
-            }
-        }
+        let control_held = match io.intent()? {
+            Intent::MaintenanceHold => true,
+            Intent::Enabled => false,
+            _ => return Err(NativeError::BackgroundServiceOff),
+        };
         if expired {
-            if !resume || reopened {
-                println!("repair_expired");
-                return Ok(());
+            if !resume || !first {
+                return Ok("repair_expired".into());
             }
-            reopened = true;
             r.resume_window(tx, &boot, now, reg, job.as_ref());
-            persist(&r)?;
+            io.persist(&r)?;
+            persisted = true;
         }
+        if resume
+            && first
+            && r.stage == Stage::Observing
+            && r.signing.is_none()
+            && job.as_ref().is_some_and(|j| {
+                j.idle
+                    && match (&j.mark, &r.baseline) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => control_held,
+                    }
+            })
+        {
+            // A synced intent does not prove kickstart was delivered.
+            r.start_requested = false;
+        }
+        first = false;
         match r.stage {
             Stage::Observing => {
                 if reg != Registration::Enabled {
-                    println!("resume_required");
-                    return Ok(());
+                    return Ok("resume_required".into());
                 }
                 if !r.start_requested {
-                    if let Some(j) = job.as_ref().filter(|j| j.job == Job::Stopped) {
+                    if let Some(j) = job
+                        .as_ref()
+                        .filter(|j| j.job == Job::Stopped && (!resume || j.idle))
+                    {
                         // An observation can see a previously transitioning
                         // job stop. Re-enter via explicit resume before any
                         // new attempt if this process has not checked the pair.
                         if !verified_pair {
-                            println!("resume_required");
-                            return Ok(());
+                            return Ok("resume_required".into());
                         }
-                        quiescent(deadline)?;
-                        maintenance::invalidate(&account.maintenance_dir())?;
+                        io.quiescent(deadline)?;
+                        io.invalidate()?;
                         r.baseline = j.mark.clone();
                         r.start_requested = true;
-                        persist(&r)?;
-                        stage_log(account, tx, Stage::Observing);
-                        turn(control)?;
-                        if loaded(agent, deadline)?
-                            .is_some_and(|after| after.job == Job::Stopped && after.mark == j.mark)
-                        {
-                            kickstart(agent, deadline)?;
+                        io.persist(&r)?;
+                        persisted = true;
+                        io.log(Stage::Observing);
+                        turn(io)?;
+                        if io.loaded(deadline)?.is_some_and(|after| {
+                            after.job == Job::Stopped
+                                && (!resume || after.idle)
+                                && after.mark == j.mark
+                        }) {
+                            io.kickstart(deadline)?;
                         }
-                    } else if !dir.join(RECORD).is_file() {
-                        persist(&r)?;
+                    } else if !persisted {
+                        io.persist(&r)?;
+                        persisted = true;
                     }
                 } else if let Some(j) = job.as_ref() {
                     let had_first = r.signing.is_some();
                     if r.observing(j) {
                         if !verified_pair {
-                            pair(account, tx)?;
+                            io.verify_pair()?;
                             verified_pair = true;
                         }
                         r.authorized = j.mark.as_ref().map(|m| Mark {
@@ -751,10 +789,10 @@ pub(super) fn start(
                         // Do not shorten the registration window if proof
                         // arrives early; it starts when mutation is authorized.
                         r.deadline = now + WINDOW_MS;
-                        persist(&r)?;
-                        stage_log(account, tx, Stage::Removing);
+                        io.persist(&r)?;
+                        io.log(Stage::Removing);
                     } else if !had_first && r.signing.is_some() {
-                        persist(&r)?;
+                        io.persist(&r)?;
                     }
                 }
             }
@@ -762,66 +800,73 @@ pub(super) fn start(
                 if reg == Registration::Absent {
                     if job.is_none() {
                         r.stage = Stage::Registering;
-                        persist(&r)?;
-                        stage_log(account, tx, Stage::Registering);
+                        io.persist(&r)?;
+                        io.log(Stage::Registering);
                     }
                 } else if !removed && job.as_ref().is_some_and(|j| r.stale_stopped(j)) {
-                    quiescent(deadline)?;
-                    maintenance::invalidate(&account.maintenance_dir())?;
-                    if registration(account.uid, deadline)? == Registration::Enabled
-                        && loaded(agent, deadline)?.is_some_and(|j| r.stale_stopped(&j))
-                        && maintenance::startup_failure(account)?.is_none()
+                    io.quiescent(deadline)?;
+                    io.invalidate()?;
+                    if io.registration(deadline)? == Registration::Enabled
+                        && io.loaded(deadline)?.is_some_and(|j| r.stale_stopped(&j))
+                        && io.startup_failure()?.is_none()
                     {
                         removed = true;
-                        change(account.uid, false, deadline)?;
+                        io.change(false, deadline)?;
                         // Even if SMAppService said success, confirm absence
                         // and unload before publishing Registering.
                     }
                 } else if !removed {
-                    println!("resume_required");
-                    return Ok(());
+                    return Ok("resume_required".into());
                 }
             }
             Stage::Registering => {
-                if reg == Registration::Absent {
-                    if job.is_none() && !registered {
-                        quiescent(deadline)?;
-                        maintenance::invalidate(&account.maintenance_dir())?;
-                        turn(control)?;
-                        if registration(account.uid, deadline)? == Registration::Absent
-                            && loaded(agent, deadline)?.is_none()
-                        {
-                            registered = true;
-                            change(account.uid, true, deadline)?;
-                        }
+                // A present registration was adopted above. Absence alone
+                // isn't enough; the original job must also be unloaded.
+                if job.is_none() && !registered {
+                    io.quiescent(deadline)?;
+                    io.invalidate()?;
+                    turn(io)?;
+                    if io.registration(deadline)? == Registration::Absent
+                        && io.loaded(deadline)?.is_none()
+                    {
+                        registered = true;
+                        io.change(true, deadline)?;
                     }
-                } else {
-                    r.stage = Stage::Repaired;
-                    persist(&r)?;
                 }
             }
             Stage::Repaired => {
                 if reg != Registration::Enabled {
-                    println!("resume_required");
-                    return Ok(());
+                    return Ok("resume_required".into());
                 }
-                if !r.post_start_requested
-                    && job.as_ref().is_some_and(|j| {
-                        j.idle && j.pid.is_none() && j.mark.as_ref().is_some_and(|m| m.runs == 0)
-                    })
+                if let Some(base) = job
+                    .as_ref()
+                    .and_then(Loaded::idle_mark)
+                    .filter(|m| resume_repaired || (!r.post_start_requested && m.runs == 0))
                 {
+                    // A job may have run and exited without approval while no
+                    // coordinator was present. Only explicit resume can start
+                    // it. Recheck the baseline so a concurrent RunAtLoad wins.
+                    io.quiescent(deadline)?;
+                    io.invalidate()?;
+                    r.baseline = Some(base.clone());
                     r.post_start_requested = true;
-                    persist(&r)?;
-                    if loaded(agent, deadline)?.is_some_and(|j| {
-                        j.idle && j.pid.is_none() && j.mark.as_ref().is_some_and(|m| m.runs == 0)
-                    }) {
-                        kickstart(agent, deadline)?;
+                    if resume_repaired {
+                        r.started = now;
+                        r.deadline = now + WINDOW_MS;
+                        resume_repaired = false;
+                    }
+                    io.persist(&r)?;
+                    turn(io)?;
+                    if io.registration(deadline)? == Registration::Enabled
+                        && io.loaded(deadline)?.as_ref().and_then(Loaded::idle_mark) == Some(base)
+                    {
+                        io.kickstart(deadline)?;
                     }
                 }
             }
             Stage::Retiring => return Err(invalid()),
         }
-        thread::sleep(Duration::from_millis(100));
+        io.poll();
     }
 }
 
@@ -846,21 +891,24 @@ pub(super) fn probe(
     agent: &Agent,
     tx: &Transaction,
 ) -> Result<Option<String>, NativeError> {
-    let dir = directory(account, tx)?;
-    let record = read(account, tx, &dir)?;
+    run_probe(&mut Native::new(account, None, agent, tx)?)
+}
+
+fn run_probe(io: &mut impl Effects) -> Result<Option<String>, NativeError> {
+    let record = io.record()?;
     if record.as_ref().is_some_and(|r| r.stage == Stage::Retiring) {
         return Ok(Some("retiring".into()));
     }
-    let end = Instant::now() + LAUNCHCTL_BUDGET;
-    match registration(account.uid, end)? {
+    let end = io.instant() + LAUNCHCTL_BUDGET;
+    match io.registration(end)? {
         Registration::RequiresApproval => return Ok(Some("approval_required".into())),
         Registration::Absent => return Ok(Some("resume_required".into())),
         Registration::Enabled => {}
     }
-    if let Some(reason) = maintenance::startup_failure(account)? {
+    if let Some(reason) = io.startup_failure()? {
         return Ok(Some(reason));
     }
-    if let Some(job) = loaded(agent, end)? {
+    if let Some(job) = io.loaded(end)? {
         match job.job {
             Job::Running => return Ok(None),
             Job::Transitioning => return Ok(Some("transitioning".into())),
@@ -868,7 +916,7 @@ pub(super) fn probe(
         }
     }
     Ok(if let Some(r) = record {
-        let (boot, now) = identity()?;
+        let (boot, now) = io.identity()?;
         (boot != r.boot || now >= r.deadline).then_some("repair_expired".into())
     } else {
         None
@@ -881,20 +929,27 @@ pub(super) fn retire() -> Result<(), NativeError> {
     maintenance::terminal_lock_inherited(&account)?;
     let control = account.lock()?;
     let tx = maintenance::transaction(&account)?.ok_or_else(invalid)?;
-    let dir = directory(&account, &tx)?;
-    pair(&account, &tx)?;
-    let (boot, now) = identity()?;
     let agent = Agent { uid: account.uid };
     agent.no_dev_agent()?;
-    let end = Instant::now() + LAUNCHCTL_BUDGET;
-    enabled_registration(registration(account.uid, end)?)?;
-    let stopped = loaded(&agent, end)?
-        .filter(|j| j.job == Job::Stopped)
-        .ok_or_else(invalid)?;
-    let typed = maintenance::startup_failure(&account)?.filter(|reason| reason != "repair_failed");
-    let mut r = match read(&account, &tx, &dir)? {
+    let mut io = Native::new(&account, Some(&control), &agent, &tx)?;
+    println!("{}", run_retire(&mut io, &tx)?);
+    Ok(())
+}
+
+fn run_retire(io: &mut impl Effects, tx: &Transaction) -> Result<String, NativeError> {
+    io.verify_pair()?;
+    let (boot, now) = io.identity()?;
+    let end = io.instant() + LAUNCHCTL_BUDGET;
+    enabled_registration(io.registration(end)?)?;
+    if !io.loaded(end)?.is_some_and(|j| j.job == Job::Stopped) {
+        return Err(invalid());
+    }
+    let typed = io
+        .startup_failure()?
+        .filter(|reason| reason != "repair_failed");
+    let mut r = match io.record()? {
         Some(r) => r,
-        None if typed.is_some() => Record::new(&tx, boot.clone(), now),
+        None if typed.is_some() => Record::new(tx, boot.clone(), now),
         None => return Err(invalid()),
     };
     if r.stage != Stage::Retiring {
@@ -902,45 +957,41 @@ pub(super) fn retire() -> Result<(), NativeError> {
         {
             return Err(invalid());
         }
-        // Hold blocks even a RunAtLoad arriving during archival. A checked
+        // Intent blocks even a RunAtLoad arriving during archival. A checked
         // restore takes this held folder as displaced data, not as a backup.
-        let guard =
-            typed.is_none()
-                && r.boot == boot
-                && matches!(r.stage, Stage::Observing | Stage::Removing)
-                && (r.fresh_refusal(&stopped)
-                    || stopped.mark.as_ref().zip(r.signing.as_ref()).is_some_and(
-                        |(seen, first)| seen.id == first.id && seen.runs >= first.runs,
-                    ));
+        if !matches!(io.intent()?, Intent::Enabled | Intent::MaintenanceHold) {
+            return Err(invalid());
+        }
+        io.quiescent(end)?;
+        enabled_registration(io.registration(end)?)?;
+        let stopped = io
+            .loaded(end)?
+            .filter(|j| j.job == Job::Stopped)
+            .ok_or_else(invalid)?;
+        let guard = typed.is_none()
+            && matches!(r.stage, Stage::Observing | Stage::Removing)
+            && r.fresh_refusal(&stopped, &boot);
         r.retirement = Some(Retirement {
             reason: typed.unwrap_or_else(|| "repair_failed".into()),
             restart_boot: guard.then_some(boot),
         });
         r.stage = Stage::Retiring;
-        if !matches!(control.read()?, Intent::Enabled | Intent::MaintenanceHold) {
-            return Err(invalid());
-        }
-        quiescent(end)?;
-        if !loaded(&agent, end)?.is_some_and(|j| j.job == Job::Stopped) {
-            return Err(invalid());
-        }
-        maintenance::write_record(&dir, RECORD, &r)?;
-        stage_log(&account, &tx, Stage::Retiring);
+        io.persist(&r)?;
+        io.log(Stage::Retiring);
     }
-    control.write(Intent::MaintenanceHold)?;
-    maintenance::invalidate(&account.maintenance_dir())?;
-    let end = Instant::now() + LAUNCHCTL_BUDGET;
-    quiescent(end)?;
-    enabled_registration(registration(account.uid, end)?)?;
-    if !loaded(&agent, end)?.is_some_and(|j| j.job == Job::Stopped) {
+    io.write_intent(Intent::MaintenanceHold)?;
+    io.invalidate()?;
+    let end = io.instant() + LAUNCHCTL_BUDGET;
+    io.quiescent(end)?;
+    enabled_registration(io.registration(end)?)?;
+    if !io.loaded(end)?.is_some_and(|j| j.job == Job::Stopped) {
         return Err(invalid());
     }
     let reason = &r.retirement.as_ref().ok_or_else(invalid)?.reason;
     if reason == "repair_failed" {
-        maintenance::remember_repair_failure(&account, &tx)?;
+        io.remember_repair_failure()?;
     }
-    println!("{reason}");
-    Ok(())
+    Ok(reason.clone())
 }
 
 pub(crate) struct Recovery {
@@ -1020,11 +1071,7 @@ fn checked_recovery(
     if !valid_id(&source) {
         return Err(invalid());
     }
-    let restart = r
-        .retirement
-        .as_ref()
-        .is_some_and(|r| r.restart_boot.is_some())
-        && identity().map_or(true, |(boot, _)| r.restart_guard(&boot));
+    let restart = r.restart_required(identity);
     let saved = format!("/Applications/.accomplice-{source}/bundle");
     let source_dir = fixed.join("transactions").join(&source);
     #[derive(Deserialize)]
@@ -1069,11 +1116,7 @@ pub(super) fn recovery_boot() -> Result<(), NativeError> {
         let dir = directory(&account, &tx)?;
         if let Some(record) = read(&account, &tx, &dir)?.filter(|r| r.stage == Stage::Retiring) {
             pair(&account, &tx)?;
-            let required = record
-                .retirement
-                .as_ref()
-                .is_some_and(|r| r.restart_boot.is_some())
-                && identity().map_or(true, |(boot, _)| record.restart_guard(&boot));
+            let required = record.restart_required(identity);
             println!("{}", if required { "restart" } else { "clear" });
             return Ok(());
         }
@@ -1087,117 +1130,4 @@ pub(super) fn recovery_boot() -> Result<(), NativeError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn job(runs: u64, detail: &str, exit: &str) -> Loaded {
-        parse(format!(
-            "gui/501/{LABEL} = {{\n\tstate = not running\n\tpath = {PLIST_PATH}\n\tprogram = {NODE}\n\tasid = 23\n\truns = {runs}\n\tjob state = {detail}\n\t{exit}\n}}",
-        ).as_bytes()).unwrap()
-    }
-
-    fn transaction() -> Transaction {
-        Transaction {
-            id: "33de39cd-5aaa-1111-bbbb-334455667788".into(),
-            command: "update".into(),
-            phase: "start".into(),
-            version: "1.0.2".into(),
-            old_hash: "a".repeat(40),
-            target_hash: "b".repeat(40),
-            source: "-".into(),
-            live_data: "folder".into(),
-            staged_data: "-".into(),
-        }
-    }
-
-    fn record() -> Record {
-        let mut r = Record::new(
-            &transaction(),
-            "eeeeeeee-aaaa-aaaa-aaaa-cccccccccccc".into(),
-            0,
-        );
-        r.baseline = job(14, "exited", "last exit code = 0").mark;
-        r.start_requested = true;
-        r
-    }
-
-    #[test]
-    fn needs_a_new_signing_refusal_and_a_later_config_failure() {
-        let mut r = record();
-        let code = "last exit code = 78: EX_CONFIG";
-        let signing = "last exit reason = OS_REASON_CODESIGNING";
-        assert!(!r.observing(&job(15, "spawn failed", code)));
-        assert!(!r.observing(&job(14, "exited", signing)));
-        assert!(r.signing.is_none());
-        assert!(!r.observing(&job(15, "exited", signing)));
-        assert!(r.signing.is_some());
-        assert!(!r.observing(&job(15, "spawn failed", code)));
-        assert!(!r.observing(&job(16, "exited", code)));
-        assert!(!r.observing(&job(16, "spawn failed", &format!("{code}\n\tpid = 123"))));
-        assert!(!r.observing(&job(16, "spawn failed", &format!("{code}\n\tjob id = 49"))));
-        assert!(r.observing(&job(16, "spawn failed", code)));
-    }
-
-    #[test]
-    fn same_boot_resume_uses_a_proven_first_failure_but_reboot_discards_it() {
-        let mut r = record();
-        let boot = r.boot.clone();
-        let next_boot = "bbbbbbbb-aaaa-aaaa-aaaa-cccccccccccc";
-        let sign = job(15, "exited", "last exit reason = OS_REASON_CODESIGNING");
-        let later = job(16, "spawn failed", "last exit code = 78: EX_CONFIG");
-        assert!(!r.observing(&sign));
-        assert!(r.resume_window(
-            &transaction(),
-            &boot,
-            31_000,
-            Registration::Enabled,
-            Some(&later)
-        ));
-        assert_eq!(r.deadline, 61_000);
-        assert!(r.observing(&later));
-        assert!(!r.resume_window(
-            &transaction(),
-            next_boot,
-            200,
-            Registration::Enabled,
-            Some(&later)
-        ));
-        assert!(r.baseline.is_none());
-        assert!(r.signing.is_none());
-        assert!(!r.observing(&later));
-    }
-
-    #[test]
-    fn a_reboot_between_mutations_preserves_registration_intent_not_launch_proof() {
-        let mut r = record();
-        r.stage = Stage::Removing;
-        let old = job(16, "spawn failed", "last exit code = 78: EX_CONFIG");
-        r.authorized = old.mark.clone();
-        let next_boot = "bbbbbbbb-aaaa-aaaa-aaaa-cccccccccccc";
-        assert!(r.resume_window(&transaction(), next_boot, 200, Registration::Absent, None));
-        assert_eq!(r.stage, Stage::Removing);
-        assert!(!r.stale_stopped(&old));
-        r.stage = Stage::Registering;
-        assert!(r.resume_window(
-            &transaction(),
-            next_boot,
-            450,
-            Registration::RequiresApproval,
-            None
-        ));
-        assert_eq!(r.stage, Stage::Registering);
-        assert!(r.authorized.is_none());
-    }
-
-    #[test]
-    fn a_restart_guard_only_blocks_the_failure_boot() {
-        let mut r = record();
-        r.stage = Stage::Retiring;
-        r.retirement = Some(Retirement {
-            reason: "repair_failed".into(),
-            restart_boot: Some(r.boot.clone()),
-        });
-        assert!(r.restart_guard(&r.boot));
-        assert!(!r.restart_guard("bbbbbbbb-aaaa-aaaa-aaaa-cccccccccccc"));
-    }
-}
+mod tests;

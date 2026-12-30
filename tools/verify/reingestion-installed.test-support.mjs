@@ -153,6 +153,15 @@ export function practice(folder) {
             '    rm "$HOME/../state/cut-retirement"; echo "cut after retirement pointer"; exit 1\n' +
             '  fi\n' +
             '}\npersist_record() {',
+        )
+        .replace(
+          '\nrecord() {',
+          '\nmv() {\n' +
+            '  command mv "$@" || return $?\n' +
+            '  if [[ "${2:-}" == */finished.json && -f "$HOME/../state/retiring" && -f "$HOME/../state/cut-retirement" && "$(cat "$HOME/../state/cut-retirement")" == finished.json ]]; then\n' +
+            '    rm "$HOME/../state/cut-retirement"; echo "cut after retirement archive"; exit 1\n' +
+            '  fi\n' +
+            '}\nrecord() {',
         );
     }
     for (const [variable, real] of folders) {

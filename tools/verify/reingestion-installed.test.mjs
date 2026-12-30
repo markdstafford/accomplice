@@ -972,9 +972,14 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     assert.equal(starts(mac), before + 1);
   });
 
-  for (const pointer of ['latest-update', 'failed-recovery']) {
+  for (const boundary of [
+    'outcome',
+    'latest-update',
+    'failed-recovery',
+    'finished.json',
+  ]) {
     test(
-      'failed restore replays retirement after writing ' + pointer,
+      'failed restore replays retirement after writing ' + boundary,
       async (t) => {
         const mac = setUp(t);
         await addA(mac, '1.0.1');
@@ -993,14 +998,25 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
         const maintain = join(mac.profiles, 'Accomplice-maintenance');
         const pending = join(maintain, 'pending.json');
         const failed = JSON.parse(readFileSync(pending, 'utf8')).id;
-        mac.put('state/cut-retirement', pointer);
+        mac.put('state/cut-retirement', boundary);
         await mac.refuse(
-          /cut after retirement pointer/,
+          /cut after retirement (pointer|archive)/,
           'restore-update',
           source,
           fixed,
         );
-        assert.ok(existsSync(pending));
+        const archived = boundary === 'finished.json';
+        assert.equal(existsSync(pending), !archived);
+        if (archived) {
+          mac.put('state/restart-before-recover');
+          await mac.refuse(
+            /Restart your Mac before running this recovery command/,
+            'restore-update',
+            source,
+            fixed,
+          );
+          remove(mac, 'restart-before-recover');
+        }
         await mac.refuse(
           /fixed newer build/,
           'restore-update',

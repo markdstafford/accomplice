@@ -181,7 +181,7 @@ numbered_begin() {
   verified_canonical "$old"
   verify_release "$APP"
   mkdir -p "$TRANSACTIONS"
-  if [[ -f "$LATEST" ]]; then archived_numbered_failure "$action" "${2:-}"; fi
+  if [[ -f "$LATEST" ]]; then archived_numbered_failure "$action" "${1:-}"; fi
   if [[ "$action" == update ]]; then
     if [[ -f "$LATEST" ]]; then
       local previous="$TRANSACTIONS/$(cat "$LATEST")"

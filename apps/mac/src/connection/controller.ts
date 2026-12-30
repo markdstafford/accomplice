@@ -275,6 +275,13 @@ export class ConnectionController {
           if (generation !== this.#generation || this.#asleep) return false;
           const changed = this.#background !== status;
           this.#background = status;
+          // A native maintenance hold supersedes a previously healthy session.
+          // Pause it before looking up the saving or replacement display.
+          if (status === 'maintenance-hold' && this.state.get().healthy) {
+            this.#cancel();
+            this.view.pause();
+            this.#publish(status);
+          }
           if (
             this.native.replacementDisplay &&
             status !== 'development' &&

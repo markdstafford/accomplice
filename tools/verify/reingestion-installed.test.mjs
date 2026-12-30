@@ -677,11 +677,11 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
 
   test('exchange replay distinguishes the old canonical app from an already swapped target', async (t) => {
     const mac = setUp(t);
-    await addA(mac);
+    await addA(mac, '1.0.1');
     const image = numberedImage(mac, '1.1.0');
     mac.put('state/fail-exchange-app');
     await mac.refuse(/exchange_failed/, 'update', image);
-    assert.equal(mac.version(), 'release-1.0.0');
+    assert.equal(mac.version(), 'release-1.0.1');
     await mac.refuse(/handoff is unfinished/, 'check');
     await mac.refuse(/old app and data are unchanged/, 'update');
     remove(mac, 'fail-exchange-app');
@@ -692,7 +692,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     await mac.refuse(/unfinished/, 'undo-update');
     await mac.pass('update');
     await mac.pass('undo-update');
-    assert.equal(mac.version(), 'release-1.0.0');
+    assert.equal(mac.version(), 'release-1.0.1');
   });
 
   const addInApp = async (mac) => {
@@ -734,7 +734,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
         cpSync(source, image);
         return run(expected, end, 'update');
       },
-      check: () => run(target, '1', '__settle-update'),
+      check: (end = '1') => run(target, end, '__settle-update'),
       resume: () => run(target, '1', '__resume-update'),
       target,
       maintenance,
@@ -746,7 +746,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
 
   test('in-app update binds both identities and aborts a refused exchange without Terminal', async (t) => {
     const mac = setUp(t);
-    const { launch, target, pending, result } = await addInApp(mac);
+    const { launch, check, target, pending, result } = await addInApp(mac);
     const before = readFileSync(statePath(mac, 'calls'), 'utf8');
     const mismatch = await launch('3'.repeat(40));
     assert.equal(mismatch.ok, false);
@@ -786,6 +786,11 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     assert.equal(JSON.parse(readFileSync(pending, 'utf8')).phase, 'start');
     remove(mac, 'health');
     await mac.pass('check');
+    assert.equal(existsSync(pending), true);
+    const settled = await check('2');
+    assert.equal(settled.ok, true, settled.text);
+    assert.equal(result().attemptId, '00000000-0000-4000-8000-000000000002');
+    assert.equal(result().reason, 'ready');
     assert.equal(starts(mac), beforeCheck);
     assert.equal(mac.version(), 'release-1.1.0');
     assert.equal(existsSync(pending), false);
@@ -1018,7 +1023,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
           remove(mac, 'restart-before-recover');
         }
         await mac.refuse(
-          /fixed newer build/,
+          archived ? /strictly newer/ : /fixed newer build/,
           'restore-update',
           source,
           initial,

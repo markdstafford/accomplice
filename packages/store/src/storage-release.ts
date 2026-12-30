@@ -6,6 +6,8 @@ const migrationsFolder = fileURLToPath(
   new URL('../migrations/', import.meta.url),
 );
 export const priorReleaseSchema = 52;
+/** The schema of the build in use when numbered releases began. It never moves. */
+export const oldestReleaseSchema = 51;
 const enrollmentIndex = 53;
 const versionPattern =
   /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?![\s\S])/;
@@ -92,7 +94,7 @@ function inspect(db: Sqlite.Database, version: string, migrations: Migrations) {
       ({ hash, folderMillis }) =>
         recorded?.hash === hash && recorded.createdAt === folderMillis,
     );
-    if (index < priorReleaseSchema)
+    if (index < oldestReleaseSchema)
       throw new StorageReleaseError('migration_failed');
   } else if (
     db
@@ -185,11 +187,12 @@ export function authorizeInstalledRelease(
           for (const statement of migration.sql) db.exec(statement);
         record.run(migration.hash, migration.folderMillis);
       }
-      // 0053 changes storage authority, not Browse inputs. Carry forward the
-      // proved certificate with the new hash in the same enrollment commit.
+      // Neither 0052 nor 0053 changes what the certificate proved: 0052 only
+      // adds a change counter. Carry it forward in the same enrollment commit.
       if (browseCertificate !== undefined) {
         if (
-          index !== priorReleaseSchema ||
+          index < oldestReleaseSchema ||
+          index >= enrollmentIndex ||
           db
             .prepare(
               `

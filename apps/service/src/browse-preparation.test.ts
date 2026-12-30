@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -51,7 +52,8 @@ afterEach(() => {
 });
 
 function legacyStore(migration = 34, withHistory = true) {
-  const home = mkdtempSync(join(tmpdir(), 'browse-preparation-'));
+  // On macOS tmpdir can be a symlink.
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'browse-preparation-')));
   roots.push(home);
   const account = canonicalDirectory(home);
   mkdirSync(account, { recursive: true, mode: 0o700 });
@@ -729,8 +731,8 @@ test('a damaged current pair does not prune the aside or mutate the database', a
   expect(protectedState(path)).toEqual(before);
 });
 
-function numberedStorageFixture() {
-  const { home, account, path, hold } = legacyStore(52, false);
+function numberedStorageFixture(schema = 52) {
+  const { home, account, path, hold } = legacyStore(schema, false);
   const database = new ApplicationDatabase(path);
   try {
     database.transaction(certifyBrowseRouting);
@@ -766,6 +768,23 @@ test('numbered startup retains the legacy floor when the checked snapshot fails'
   ).rejects.toThrow('backup_failed');
   expect(inspectInstalledRelease(path, '1.0.0').minimum).toBeUndefined();
 });
+
+test.each([51, 52])(
+  'numbered startup upgrades an unnumbered store at schema %i and keeps its Browse certificate',
+  async (schema) => {
+    const { path, run } = numberedStorageFixture(schema);
+    await run('1.0.0');
+    const database = new ApplicationDatabase(path);
+    try {
+      database.migrate();
+      expect(database.assertCompatibleSchema().current).toBe(true);
+      expect(database.readCommitted(browseRoutingCertified)).toBe(true);
+    } finally {
+      database.close();
+    }
+    expect(inspectInstalledRelease(path, '1.0.0').minimum).toBe('1.0.0');
+  },
+);
 
 test('numbered startup archives only a plain stale legacy refusal after successful enrollment', async () => {
   const { account, maintenance, path, run } = numberedStorageFixture();

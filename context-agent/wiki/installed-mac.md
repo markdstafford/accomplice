@@ -361,7 +361,7 @@ published predecessor blocks the next release; don't fall back to the seed.
 
 Hosted jobs can queue or expire. Rerun **all jobs** for the same protected tag
 once capacity is available, or choose a higher version after an unsuccessful
-unpublished attempt. Don't rerun only failed jobs or move signing to the PR Mac.
+unpublished attempt. The first release can't do that: it must be 1.0.0. Don't rerun only failed jobs or move signing to the PR Mac.
 An exact, already-published match is read back and left alone.
 
 After publishing, follow the [verified public bootstrap and owner trial](installed-setup.md#first-public-release-and-in-app-updates).

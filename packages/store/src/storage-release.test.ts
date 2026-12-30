@@ -8,16 +8,17 @@ import {
   authorizeInstalledRelease,
   compareReleaseVersions,
   inspectInstalledRelease,
+  oldestReleaseSchema,
   priorReleaseSchema,
 } from './storage-release.js';
 
 let root: string | undefined;
-function fixture() {
+function fixture(schema: number = priorReleaseSchema) {
   root = mkdtempSync(join(tmpdir(), 'release-floor-'));
   const file = join(root, 'test.sqlite');
   const store = new ApplicationDatabase(file);
   try {
-    store.migrate(undefined, priorReleaseSchema);
+    store.migrate(undefined, schema);
   } finally {
     store.close();
   }
@@ -68,6 +69,42 @@ test('enrollment publishes the schema fence and floor together', () => {
   } finally {
     db.close();
   }
+});
+
+test('the build that was installed before numbered releases can enroll', () => {
+  // This is the last migration in that build. It is history, so keep it fixed.
+  expect(oldestReleaseSchema).toBe(51);
+  const schema = (filename: string) => {
+    const db = new Sqlite(filename, { readonly: true });
+    try {
+      return db
+        .prepare('SELECT type, name, sql FROM sqlite_schema ORDER BY name')
+        .all();
+    } finally {
+      db.close();
+    }
+  };
+  const filename = fixture(oldestReleaseSchema);
+  authorizeInstalledRelease(filename, '1.0.0');
+  expect(inspectInstalledRelease(filename, '1.0.0')).toEqual({
+    index: priorReleaseSchema + 1,
+    minimum: '1.0.0',
+  });
+  const direct = join(root!, 'direct.sqlite');
+  const store = new ApplicationDatabase(direct);
+  try {
+    store.migrate(undefined, priorReleaseSchema + 1);
+  } finally {
+    store.close();
+  }
+  expect(schema(filename)).toEqual(schema(direct));
+});
+
+test('an older build still cannot enroll', () => {
+  const filename = fixture(oldestReleaseSchema - 1);
+  expect(() => authorizeInstalledRelease(filename, '1.0.0')).toThrow(
+    'migration_failed',
+  );
 });
 
 test('the separate floor commit survives a later failed migration', () => {

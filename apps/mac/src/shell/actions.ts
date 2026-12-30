@@ -10,6 +10,7 @@ export const shellActions = {
   fullChangelog: { label: 'Full changelog', icon: shellIcons.externalLink },
   deferUpdate: { label: 'Not now' },
   restartUpdate: { label: 'Restart to update' },
+  resumeUpdate: { label: 'Resume Update' },
   retryUpdate: { label: 'Try again' },
   retry: { label: 'Retry' },
 } as const;

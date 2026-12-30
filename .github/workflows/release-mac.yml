@@ -103,6 +103,7 @@ jobs:
       contents: read
     outputs:
       evidence: ${{ steps.sign.outputs.evidence }}
+      artifact: ${{ steps.sign.outputs.artifact }}
     env:
       QUALIFIED: ${{ needs.qualify.outputs.evidence }}
       REHEARSED: ${{ needs.rehearse.outputs.evidence }}
@@ -142,7 +143,7 @@ jobs:
             ${{ runner.temp }}/signed/update.json
             ${{ runner.temp }}/signed/notes.md
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 7
 
   publish:
     name: Publish
@@ -150,12 +151,14 @@ jobs:
     if: needs.qualify.outputs.evidence == format('{0}:{1}:{2}:{3}', github.run_id, github.run_attempt, inputs.tag, needs.qualify.outputs.commit) && needs.rehearse.outputs.evidence == needs.qualify.outputs.evidence && needs.sign.outputs.evidence == needs.qualify.outputs.evidence
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    environment: mac-publish
     permissions:
       contents: write
     env:
       QUALIFIED: ${{ needs.qualify.outputs.evidence }}
       REHEARSED: ${{ needs.rehearse.outputs.evidence }}
       SIGNED: ${{ needs.sign.outputs.evidence }}
+      SIGNED_ARTIFACT: ${{ needs.sign.outputs.artifact }}
       COMMIT: ${{ needs.qualify.outputs.commit }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

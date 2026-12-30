@@ -116,7 +116,9 @@ export function contentState(
     return {
       kind: 'replacement',
       status: 'loading',
-      title: `Updating to Accomplice ${state.replacement.version}`,
+      title: state.replacement.version
+        ? `Updating to Accomplice ${state.replacement.version}`
+        : 'Updating Accomplice',
       detail:
         state.replacement.state === 'saving-copy'
           ? 'Saving a copy of your data…'
@@ -129,6 +131,38 @@ export function contentState(
       title: 'An older copy of Accomplice opened',
       detail:
         'The update is installed and your data is safe. Quit Accomplice, restart your Mac, then open it from Applications.',
+    } as const;
+  if (state.replacement?.state === 'pending') {
+    const { approval, resume, command } = state.replacement;
+    return {
+      kind: 'update-start',
+      title: approval
+        ? 'Allow Accomplice in Login Items to finish.'
+        : 'Accomplice hasn’t finished starting its background service.',
+      detail: resume
+        ? approval
+          ? 'Return here after you allow it.'
+          : 'Resume Update to continue.'
+        : `${approval ? 'After you allow it, run' : 'Run'} ${command} in Terminal.`,
+      action: approval ? 'approval' : resume ? 'resume' : null,
+    } as const;
+  }
+  if (state.replacement?.state === 'retired')
+    return {
+      kind: 'update-start',
+      title: state.replacement.restored
+        ? 'Accomplice couldn’t start after restoring your data.'
+        : 'Accomplice couldn’t start after updating.',
+      detail: [
+        state.replacement.restored &&
+          'Use a fixed newer build with your saved copy.',
+        state.replacement.restart &&
+          'Restart your Mac before running this recovery command.',
+        `Run ${state.replacement.command} in Terminal.`,
+      ]
+        .filter(Boolean)
+        .join(' '),
+      action: null,
     } as const;
   if (state.replacement?.state === 'migration-failed')
     return {
@@ -215,6 +249,7 @@ export function ContentFallback({
   retry,
   openBackground,
   openLoginItems,
+  resumeUpdate,
   showAll,
   showInApplications,
 }: {
@@ -225,10 +260,29 @@ export function ContentFallback({
   retry: MouseEventHandler<HTMLButtonElement>;
   openBackground?: () => void;
   openLoginItems?: () => void;
+  resumeUpdate?: () => void;
   showAll?: () => void;
   showInApplications?: () => void;
 }) {
   const [recoveryHelp, setRecoveryHelp] = useState(false);
+  if (state.kind === 'update-start') {
+    const action =
+      state.action === 'approval' && openLoginItems
+        ? { label: 'Open Login Items', onClick: openLoginItems }
+        : state.action === 'resume' && resumeUpdate
+          ? { label: shellActions.resumeUpdate.label, onClick: resumeUpdate }
+          : undefined;
+    return (
+      <CenterPane>
+        <StatePane
+          kind="error"
+          title={state.title}
+          detail={state.detail}
+          {...(action && { action })}
+        />
+      </CenterPane>
+    );
+  }
   if (state.kind === 'replacement') {
     const action =
       state.status === 'wrong-copy' && showInApplications

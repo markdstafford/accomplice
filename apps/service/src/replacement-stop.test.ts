@@ -195,3 +195,23 @@ function startupFixture() {
       ),
   };
 }
+
+test('retirement intent blocks even a matching process approval before pointer writes', async () => {
+  const { directory, record, id, allowed } = startupFixture();
+  mkdirSync(join(directory, 'transactions', id), {
+    recursive: true,
+    mode: 0o700,
+  });
+  record('pending.json', { phase: 'start', id });
+  record('start-approved.json', {
+    transaction: id,
+    release: '1.0.0',
+    pid: process.pid,
+    started: '4200:40',
+  });
+  const repair = 'transactions/' + id + '/start-repair.json';
+  record(repair, { stage: 'repaired' });
+  await expect(allowed()).resolves.toBe(true);
+  record(repair, { stage: 'retiring' });
+  await expect(allowed()).resolves.toBe(false);
+});

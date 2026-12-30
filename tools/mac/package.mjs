@@ -10,6 +10,7 @@ import {
   rmSync,
   symlinkSync,
 } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -153,7 +154,63 @@ function verifySignatures(app, code) {
   });
 }
 
+function displayCode(program, args) {
+  const { status, stdout, stderr } = spawnSync(program, args, {
+    encoding: 'utf8',
+  });
+  if (status !== 0)
+    throw new Error('Cannot inspect bundled arm64 Node signature.');
+  return stdout + stderr;
+}
+
+const nodeIdentifier = 'com.accomplice.service.node';
+
+export function verifyNodeDirectory(
+  app,
+  pin,
+  pages = 4096,
+  inspect = displayCode,
+) {
+  const output = inspect('/usr/bin/codesign', [
+    '--display',
+    '--arch',
+    'arm64',
+    '--verbose=4',
+    join(app, nodeInApp),
+  ]);
+  return requireNodeDirectory(output, pin, pages);
+}
+
+export function requireNodeDirectory(output, pin, pages = 4096) {
+  const lines = output.split(/\r?\n/);
+  const directories = lines.filter((line) => line.startsWith('CodeDirectory '));
+  const hashes = lines.filter((line) => line.startsWith('CDHash='));
+  const sizes = lines.filter((line) => line.startsWith('Page size='));
+  const signatureCounts = lines.filter((line) =>
+    line.startsWith('Total signatures='),
+  );
+  if (
+    directories.length !== 1 ||
+    signatureCounts.length > 1 ||
+    (signatureCounts.length === 1 &&
+      signatureCounts[0] !== 'Total signatures=1') ||
+    sizes.length !== 1 ||
+    sizes[0] !== 'Page size=' + pages ||
+    hashes.length !== 1 ||
+    !/^CDHash=[a-f0-9]{40}$/.test(hashes[0]) ||
+    (pin !== undefined && hashes[0] !== 'CDHash=' + pin)
+  )
+    throw new Error(
+      'Bundled arm64 Node CodeDirectory does not match reviewed signing inputs.',
+    );
+  return hashes[0].slice(7);
+}
+
 export function signCode(signing, file, id, entitlements) {
+  signCodeInternal(signing, file, id, entitlements, 4096);
+}
+
+function signCodeInternal(signing, file, id, entitlements, nodePages) {
   const args = [
     '--force',
     '--sign',
@@ -178,6 +235,7 @@ export function signCode(signing, file, id, entitlements) {
         '"',
     );
   if (entitlements) args.push('--entitlements', entitlements);
+  if (id === nodeIdentifier) args.push('--pagesize', String(nodePages));
   // codesign reports progress on stderr. Keep the log quiet, but show what
   // it said when it fails.
   try {
@@ -191,6 +249,19 @@ export function signCode(signing, file, id, entitlements) {
 }
 
 export function packageMac(release) {
+  const nodePages = release?.trialPages ?? 4096;
+  if (
+    release?.trialPages !== undefined &&
+    (![4096, 16384].includes(nodePages) ||
+      release.trust.nodeCdhash !== undefined ||
+      process.env.GITHUB_ACTIONS !== 'true' ||
+      process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
+      process.env.GITHUB_WORKFLOW_REF !==
+        'markdstafford/accomplice/.github/workflows/rehearse-mac-update.yml@refs/heads/main')
+  )
+    throw new Error(
+      'Nonproduction Node signing is restricted to the disposable pair workflow.',
+    );
   const version = releaseVersion();
   const signing = signingIdentity();
   const options = release
@@ -270,7 +341,7 @@ export function packageMac(release) {
       code,
     );
     function identifier(file) {
-      if (file === node) return 'com.accomplice.service.node';
+      if (file === node) return nodeIdentifier;
       if (file === helper) return helperIdentifier(generation);
       const name = relative(app, file).replace(
         /^Contents\/Resources\/service\/deps\/\d+\//,
@@ -282,13 +353,14 @@ export function packageMac(release) {
     }
     for (const file of code) {
       if (file !== main && !(reused && file === helper))
-        signCode(
+        signCodeInternal(
           signing,
           file,
           identifier(file),
           file === node
             ? join(root, 'tools/mac/node.entitlements.plist')
             : undefined,
+          nodePages,
         );
     }
     for (const container of nested)
@@ -314,6 +386,7 @@ export function packageMac(release) {
     ]);
     mountedImage(image, (mounted) => {
       verifyApp(mounted);
+      verifyNodeDirectory(mounted, release?.trust.nodeCdhash, nodePages);
       verifyReusedHelper(continuity, mounted);
     });
     renameSync(image, join(output, imageFilename(signing)));

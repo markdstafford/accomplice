@@ -21,7 +21,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { releaseVersion } from '../mac/release-version.mjs';
 import { syncPath, syncTree } from './release-files.mjs';
 
@@ -212,7 +212,11 @@ const keys = [
 function journal(file) {
   const j = json(file);
   if (
-    Object.keys(j).length !== keys.length ||
+    Object.keys(j).length !==
+      keys.length + Number(Object.hasOwn(j, 'restoreImage')) ||
+    (j.restoreImage !== undefined &&
+      (j.command !== 'restore-update' ||
+        !/^[a-f0-9]{64}$/.test(j.restoreImage))) ||
     !keys.every((p) => typeof j[p] === 'string') ||
     !id.test(j.id) ||
     !['update', 'undo-update', 'restore-update'].includes(j.command) ||
@@ -236,6 +240,9 @@ try {
     case 'id':
       console.log(randomUUID());
       break;
+    case 'restore-image':
+      console.log(createHash('sha256').update(resolve(a[0])).digest('hex'));
+      break;
     case 'valid-id':
       if (!id.test(a[0])) throw new Error('Invalid recovery ID');
       break;
@@ -245,7 +252,9 @@ try {
       break;
     case 'pending': {
       const [file, ...values] = a;
-      record(file, Object.fromEntries(keys.map((p, i) => [p, values[i]])));
+      const pending = Object.fromEntries(keys.map((p, i) => [p, values[i]]));
+      if (values[keys.length]) pending.restoreImage = values[keys.length];
+      record(file, pending);
       break;
     }
     case 'phase': {
@@ -256,7 +265,7 @@ try {
       break;
     }
     case 'read':
-      console.log(journal(a[0])[a[1]]);
+      console.log(journal(a[0])[a[1]] ?? '');
       break;
     case 'product-copy':
       productCopy(...a);
@@ -314,8 +323,10 @@ try {
           'window',
           'exchange',
           'ready',
+          'repair_failed',
         ].includes(reason) ||
-        unchanged !== (reason === 'ready' ? 'false' : 'true') ||
+        unchanged !==
+          (['ready', 'repair_failed'].includes(reason) ? 'false' : 'true') ||
         (requiredFreeBytes !== null &&
           (reason !== 'space' ||
             !Number.isSafeInteger(requiredFreeBytes) ||

@@ -13,6 +13,7 @@ macro_rules! app_commands {
             crate::connection::installed_health,
             crate::connection::replacement_display,
             crate::connection::update::release_update,
+            crate::connection::update::resume_update,
             crate::connection::update::open_release_changelog,
             crate::connection::show_in_applications,
             crate::markdown_link::open_markdown_link,
@@ -217,13 +218,21 @@ fn main() {
             eprintln!("Background service maintenance did not complete: {error:?}");
             std::process::exit(1);
         }
-        if !args
-            .get(1)
-            .is_some_and(|command| command == "probe-replacement")
-            && !args.first().is_some_and(|command| {
-                command == "maintenance-process-start" || command == "maintenance-data-identity"
-            })
-        {
+        if !args.get(1).is_some_and(|command| {
+            matches!(
+                command.to_str(),
+                Some(
+                    "probe-replacement"
+                        | "request-start-after-replacement"
+                        | "resume-start-after-replacement"
+                        | "observe-start-after-replacement"
+                        | "retire-replacement"
+                        | "recovery-boot"
+                )
+            )
+        }) && !args.first().is_some_and(|command| {
+            command == "maintenance-process-start" || command == "maintenance-data-identity"
+        }) {
             println!("Background service maintenance completed.");
         }
         return;

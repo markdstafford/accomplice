@@ -12,6 +12,7 @@ import {
   type ConnectionInfo,
   type NativeClient,
   type PowerEvent,
+  type ReplacementStart,
 } from './native.js';
 import { State } from './state.js';
 
@@ -40,7 +41,8 @@ export interface ConnectionState {
   replacement?:
     | { state: 'getting-ready' | 'saving-copy'; version: string }
     | { state: 'wrong-copy' }
-    | { state: 'migration-failed'; backupVerified?: boolean };
+    | { state: 'migration-failed'; backupVerified?: boolean }
+    | Exclude<ReplacementStart, { state: 'active' }>;
 }
 
 interface Attempt {
@@ -125,6 +127,7 @@ export class ConnectionController {
   #lifecycleTimer: ReturnType<typeof setInterval> | undefined;
   #generation = 0;
   #starting = false;
+  #resuming = false;
   #installedRelease: string | undefined;
   #replacementPending = false;
   #recoveredUpdate = false;
@@ -207,17 +210,51 @@ export class ConnectionController {
     });
   };
 
+  resumeUpdate = () => {
+    const replacement = this.state.get().replacement;
+    if (
+      this.#closed ||
+      this.#asleep ||
+      this.#resuming ||
+      !this.native.resumeUpdate ||
+      replacement?.state !== 'pending' ||
+      !replacement.resume ||
+      replacement.approval
+    )
+      return;
+    this.#resuming = true;
+    // Remove the action before invoking native; a second click cannot queue.
+    this.state.set({
+      ...this.state.get(),
+      replacement: {
+        state: 'getting-ready',
+        version: this.#installedRelease ?? '',
+      },
+    });
+    void this.native
+      .resumeUpdate()
+      .catch(() => undefined)
+      .finally(() => {
+        this.#resuming = false;
+        this.focus();
+      });
+  };
+
   focus = () => {
     if (this.#closed || this.#asleep || !this.native.backgroundStatus) return;
     const previous = this.#background;
+    const replacement = this.state.get().replacement?.state;
     void this.#readBackground().then((allowed) => {
       if (
         allowed &&
-        blocked(previous) &&
+        (blocked(previous) ||
+          replacement === 'pending' ||
+          replacement === 'retired' ||
+          replacement === 'getting-ready') &&
         !this.#starting &&
         !this.#attempt &&
         !this.state.get().healthy &&
-        blocked(this.state.get().phase)
+        !this.#closed
       ) {
         this.#connect();
       }
@@ -238,37 +275,67 @@ export class ConnectionController {
           if (generation !== this.#generation || this.#asleep) return false;
           const changed = this.#background !== status;
           this.#background = status;
+          if (
+            this.native.replacementDisplay &&
+            status !== 'development' &&
+            !this.state.get().healthy
+          ) {
+            const display = await bounded(
+              new AbortController().signal,
+              callMs,
+              () => this.native.replacementDisplay!(),
+            ).catch((error: unknown) =>
+              error === 'wrong-copy' || error === 'incompatible-health'
+                ? error
+                : undefined,
+            );
+            if (generation !== this.#generation || this.#asleep) return false;
+            if (this.#resuming) return false;
+            if (display === 'wrong-copy' || display === 'incompatible-health') {
+              this.#fail(display);
+              return false;
+            }
+            const start = display?.start;
+            if (start) {
+              this.#cancel();
+              this.view.pause();
+              this.#publish(
+                start.state === 'active'
+                  ? 'starting'
+                  : start.state === 'pending' && start.approval
+                    ? 'approval-required'
+                    : 'unavailable',
+              );
+              this.state.set({
+                ...this.state.get(),
+                replacement:
+                  start.state === 'active'
+                    ? { state: 'getting-ready', version: start.version }
+                    : start,
+              });
+              return false;
+            }
+            if (status === 'maintenance-hold' && display?.savingVersion) {
+              this.#cancel();
+              this.view.pause();
+              this.#publish(status);
+              this.state.set({
+                ...this.state.get(),
+                replacement: {
+                  state: 'saving-copy',
+                  version: display.savingVersion,
+                },
+              });
+              return false;
+            }
+          }
           if (blocked(status)) {
             if (this.state.get().phase !== status) {
               this.#cancel();
               this.view.pause();
               this.#publish(status);
             }
-            if (
-              status === 'maintenance-hold' &&
-              this.native.replacementDisplay
-            ) {
-              const display = await bounded(
-                new AbortController().signal,
-                callMs,
-                () => this.native.replacementDisplay!(),
-              ).catch(() => undefined);
-              if (
-                generation === this.#generation &&
-                this.state.get().phase === status
-              ) {
-                const state = this.state.get();
-                if (display?.savingVersion)
-                  this.state.set({
-                    ...state,
-                    replacement: {
-                      state: 'saving-copy',
-                      version: display.savingVersion,
-                    },
-                  });
-                else if (state.replacement) this.#publish(status);
-              }
-            }
+            if (this.state.get().replacement) this.#publish(status);
             return false;
           }
           if (changed && !blocked(this.state.get().phase))

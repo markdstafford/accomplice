@@ -135,6 +135,54 @@ pub async fn connection_info<R: tauri::Runtime>(
 pub struct ReplacementDisplay {
     saving_version: Option<String>,
     backup_verified: bool,
+    start: Option<ReplacementStart>,
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+enum ReplacementStart {
+    Active {
+        version: String,
+    },
+    Pending {
+        approval: bool,
+        resume: bool,
+        command: String,
+    },
+    Retired {
+        restart: bool,
+        restored: bool,
+        command: String,
+    },
+}
+
+fn terminal_command(action: &str, source: &str) -> String {
+    let prefix = "tools/reingestion/installed.sh";
+    if action == "restore-update" {
+        format!("{prefix} restore-update {source} <original-image-path>")
+    } else {
+        format!("{prefix} {action}")
+    }
+}
+
+fn recovery_display(checked: installed::repair::Recovery) -> ReplacementStart {
+    let restore = format!(
+        "tools/reingestion/installed.sh restore-update {} /absolute/path/to/fixed.dmg",
+        checked.source
+    );
+    ReplacementStart::Retired {
+        restart: checked.restart,
+        restored: checked.restored,
+        command: if checked.allow_undo {
+            format!("tools/reingestion/installed.sh undo-update or {restore}")
+        } else {
+            restore
+        },
+    }
 }
 
 #[tauri::command]
@@ -157,6 +205,45 @@ pub async fn replacement_display<R: tauri::Runtime>(
                 .join(&tx.id)
                 .join("verified.json");
             display.backup_verified = tx.phase == "start" && verified.is_file();
+            if tx.phase == "start" && tx.version == release_version() {
+                installed_health::require_canonical()?;
+                let active =
+                    maintenance::terminal_active(&account) || update::handoff_active(&account, &tx);
+                display.start = Some(if active {
+                    ReplacementStart::Active {
+                        version: tx.version.clone(),
+                    }
+                } else {
+                    let status = installed::pending_start_status(&account, &tx)?;
+                    if status == installed::PendingStart::Continue {
+                        match tauri::async_runtime::block_on(installed_health::probe(account.uid)) {
+                            Ok(health) if !matches!(health.state(), "starting" | "updating") => {
+                                return Ok(display)
+                            }
+                            Err(
+                                error @ (NativeError::WrongCopy | NativeError::IncompatibleHealth),
+                            ) => return Err(error),
+                            _ => {}
+                        }
+                    }
+                    if status == installed::PendingStart::Retiring {
+                        if let Some(checked) = installed::repair::pending_recovery(&account, &tx)? {
+                            display.start = Some(recovery_display(checked));
+                            return Ok(display);
+                        }
+                    }
+                    ReplacementStart::Pending {
+                        approval: status == installed::PendingStart::Approval,
+                        resume: status != installed::PendingStart::Retiring
+                            && update::resumable(&account, &tx),
+                        command: if status == installed::PendingStart::Retiring {
+                            terminal_command("check", "")
+                        } else {
+                            terminal_command(&tx.command, &tx.source)
+                        },
+                    }
+                });
+            }
             if tx.phase == "drain"
                 && tx.command == "update"
                 && account.read()? == intent::Intent::MaintenanceHold
@@ -168,6 +255,9 @@ pub async fn replacement_display<R: tauri::Runtime>(
             // After a typed failure Terminal retires the pending journal but
             // preserves the checked recovery record for this canonical target.
             let fixed = account.maintenance_dir();
+            if let Ok(Some(checked)) = installed::repair::recovery(&account) {
+                display.start = Some(recovery_display(checked));
+            }
             if let Ok(id) = std::fs::read_to_string(fixed.join("latest-update")) {
                 let id = id.trim();
                 if id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {

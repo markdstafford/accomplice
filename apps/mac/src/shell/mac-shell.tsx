@@ -134,6 +134,7 @@ export function MacShell({
   openPage,
   openBackground,
   openLoginItems,
+  resumeUpdate,
   showInApplications,
   retry,
   shortcuts,
@@ -169,6 +170,7 @@ export function MacShell({
   openPage: (page: ProblemPage) => void;
   openBackground?: () => void;
   openLoginItems?: () => void;
+  resumeUpdate?: () => void;
   showInApplications?: () => void;
   retry: () => void;
   shortcuts: ShortcutOverrides;
@@ -349,6 +351,7 @@ export function MacShell({
   const serviceDown =
     state.kind === 'notice' ||
     state.kind === 'replacement' ||
+    state.kind === 'update-start' ||
     (state.kind === 'error' && state.serviceDown);
   const showWarning = !settingsActive && !serviceDown && problems.length > 0;
   const showBanner = showWarning && !!banner;
@@ -893,6 +896,7 @@ export function MacShell({
                 connection.background &&
                 connection.background !== 'development' && { openBackground })}
               {...(openLoginItems && { openLoginItems })}
+              {...(resumeUpdate && { resumeUpdate })}
               {...(showInApplications && { showInApplications })}
               retry={(event) => {
                 if (document.activeElement === event.currentTarget)

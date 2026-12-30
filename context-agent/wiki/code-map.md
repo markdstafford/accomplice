@@ -89,6 +89,26 @@
   slots. `tools/verify/mac-qualification.mjs` rejects a green manual native job that
   did not execute the required suites. See [published releases](installed-mac.md#published-releases).
 
+## Numbered startup repair (#270)
+
+- `connection/installed/repair.rs` owns boot-scoped launch evidence, bounded
+  SMAppService reconciliation and exact-process approval for numbered `start`.
+  Its private `start-repair.json` lives beside the saved transaction. The
+  repair state is read before the enabled-registration gates; legacy start
+  and pre-swap abort keep their existing path.
+- `numbered.sh` verifies both app/data identities before the canonical native
+  command, and retires a stopped failed pair in intent → pointers → archive
+  order. Public `check` observes numbered startup; the separately leased
+  `__settle-update` can close a verified ready in-app journal.
+- `connection/update.rs` starts `__resume-update` only for the existing bound
+  receipt and same pending app. The replacement display drives the existing
+  shell fallback and keeps Setup/Start/Remove from becoming alternate routes.
+  `replacement-stop.ts` also checks retirement before accepting startup approval.
+- `package.mjs` pins the arm64 Node page size and checks the mounted CodeDirectory.
+  `release-pipeline.mjs` binds the three candidate file digests to the attempt
+  and checks draft asset bytes. The separate `rehearse-mac-update.yml` uses only
+  disposable trust; `release-fixture.mjs` serves fixed routes inside a VM.
+
 ## Workspace verification
 
 - During #115, `tools/verify/mac-shadow.mjs` reports a PR-only prediction from both

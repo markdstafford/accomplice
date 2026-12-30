@@ -8,6 +8,7 @@ fn fixture() -> (minisign::KeyPair, Trust, Manifest) {
         helper_url: "https://example.invalid/helper".to_owned(),
         helper_sha256: "b".repeat(64),
         helper_generation: 1,
+        node_cdhash: None,
     };
     let m = Manifest {
         format: 1,

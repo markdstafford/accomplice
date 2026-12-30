@@ -1,0 +1,46 @@
+name: Build the disposable Mac update trial
+
+on:
+  workflow_dispatch:
+    inputs:
+      authorize_disposable_trust:
+        description: Authorize disposable signing and updater keys for an isolated VM trial
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  pair:
+    if: github.repository == 'markdstafford/accomplice' && github.ref == 'refs/heads/main' && github.actor == 'markdstafford' && inputs.authorize_disposable_trust
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Prepare locked tools
+        run: |
+          test "$(uname -m)" = arm64
+          pnpm install --frozen-lockfile
+          cd apps/mac/src-tauri
+          cargo build --locked -p accomplice-release-feed
+          cargo install --locked tauri-cli --version "$(node ../../../tools/build-mac-bundle.mjs --cli-version)"
+      - name: Build the disposable pair and fixed recovery image
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          AUTHORIZED_DISPOSABLE_TRUST: ${{ inputs.authorize_disposable_trust }}
+          NX_DAEMON: 'false'
+        run: /bin/bash tools/mac/release-hosted.sh trial none "$GITHUB_SHA" "$RUNNER_TEMP/disposable"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mac-update-trial-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/disposable/
+          if-no-files-found: error
+          retention-days: 7

@@ -170,7 +170,7 @@ fn exchange(a: &Path, b: &Path) -> Result<(), NativeError> {
 
 /// st_dev identifies a mount for same-volume checks now; APFS volume UUID
 /// and inode identify a directory across remounts and exchanges.
-fn directory_identity(path: &Path) -> Result<String, NativeError> {
+pub(super) fn directory_identity(path: &Path) -> Result<String, NativeError> {
     let directory = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
@@ -338,13 +338,18 @@ pub(super) fn process_start(pid: i32, uid: u32) -> Result<(u64, u64), NativeErro
     Ok((info.pbi_start_tvsec, info.pbi_start_tvusec))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Transaction {
     pub id: String,
     pub command: String,
     pub phase: String,
     pub version: String,
+    pub old_hash: String,
+    pub target_hash: String,
+    pub source: String,
+    pub live_data: String,
+    pub staged_data: String,
 }
 pub(super) fn transaction(account: &Account) -> Result<Option<Transaction>, NativeError> {
     let transaction: Option<Transaction> =
@@ -391,10 +396,46 @@ pub(super) struct ApprovedStart<'a> {
     pub started: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct StartReceipt {
+    pub transaction: String,
+    pub release: String,
+    pub pid: i32,
+    pub started: String,
+}
+
 pub(super) fn approve_start(
     directory: &Path,
     approval: ApprovedStart<'_>,
 ) -> Result<(), NativeError> {
+    write_record(directory, "start-approved.json", &approval)
+}
+
+pub(super) fn remember_repair_failure(
+    account: &Account,
+    tx: &Transaction,
+) -> Result<(), NativeError> {
+    write_record(
+        &account.maintenance_dir(),
+        "startup-failure.json",
+        &StartupFailure {
+            transaction: tx.id.clone(),
+            release: tx.version.clone(),
+            reason: "repair_failed".into(),
+        },
+    )
+}
+
+pub(super) fn write_record(
+    directory: &Path,
+    name: &str,
+    record: &impl Serialize,
+) -> Result<(), NativeError> {
+    let bytes = serde_json::to_vec(record).map_err(|_| invalid())?;
+    if bytes.len() > 8192 {
+        return Err(invalid());
+    }
     let temp = directory.join(format!(".start-{}", nonce()?));
     let file = OpenOptions::new()
         .write(true)
@@ -402,12 +443,14 @@ pub(super) fn approve_start(
         .mode(0o600)
         .open(&temp)
         .map_err(|_| invalid())?;
-    let bytes = serde_json::to_vec(&approval).map_err(|_| invalid())?;
-    (&file)
+    let result = (&file)
         .write_all(&bytes)
         .and_then(|_| file.sync_all())
-        .map_err(|_| invalid())?;
-    fs::rename(&temp, directory.join("start-approved.json")).map_err(|_| invalid())?;
+        .and_then(|_| fs::rename(&temp, directory.join(name)));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+        return Err(invalid());
+    }
     sync_directory(directory)
 }
 
@@ -430,6 +473,7 @@ pub(super) fn pending_start_identity(account: &Account) -> Result<String, Native
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct StartupFailure {
     transaction: String,
     release: String,
@@ -467,6 +511,7 @@ pub(super) fn startup_failure(account: &Account) -> Result<Option<String>, Nativ
             | "downgrade_blocked"
             | "storage_floor_invalid"
             | "startup_failed"
+            | "repair_failed"
     ) {
         return Err(invalid());
     }
@@ -488,10 +533,27 @@ fn nonce() -> Result<String, NativeError> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+pub(super) fn read_pointer(path: &Path, uid: u32) -> Result<Option<String>, NativeError> {
+    let Some(bytes) = record_bytes(path, uid, 128)? else {
+        return Ok(None);
+    };
+    let id = std::str::from_utf8(&bytes).map_err(|_| invalid())?.trim();
+    if id.len() != 36 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return Err(invalid());
+    }
+    Ok(Some(id.to_owned()))
+}
+
 pub(super) fn read<T: serde::de::DeserializeOwned>(
     path: &Path,
     uid: u32,
 ) -> Result<Option<T>, NativeError> {
+    record_bytes(path, uid, 8192)?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(|_| invalid()))
+        .transpose()
+}
+
+fn record_bytes(path: &Path, uid: u32, limit: u64) -> Result<Option<Vec<u8>>, NativeError> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -506,15 +568,13 @@ pub(super) fn read<T: serde::de::DeserializeOwned>(
         return Err(invalid());
     }
     let mut bytes = Vec::new();
-    file.take(8193)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| invalid())?;
-    if bytes.len() > 8192 {
+    if bytes.len() as u64 > limit {
         return Err(invalid());
     }
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|_| invalid())
+    Ok(Some(bytes))
 }
 fn sync_directory(directory: &Path) -> Result<(), NativeError> {
     File::open(directory)

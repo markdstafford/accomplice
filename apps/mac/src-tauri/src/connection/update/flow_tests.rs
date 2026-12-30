@@ -49,6 +49,7 @@ impl FakeMac<'_> {
             helper_url: "https://example.invalid/helper".into(),
             helper_sha256: "c".repeat(64),
             helper_generation: 1,
+            node_cdhash: None,
         };
         let mac = Self {
             base,
@@ -186,15 +187,7 @@ impl UpdateHost for FakeMac<'_> {
         self.terminal.get()
     }
     fn transaction(&self) -> Option<maintenance::Transaction> {
-        self.journal
-            .borrow()
-            .as_ref()
-            .map(|tx| maintenance::Transaction {
-                id: tx.id.clone(),
-                command: tx.command.clone(),
-                phase: tx.phase.clone(),
-                version: tx.version.clone(),
-            })
+        self.journal.borrow().clone()
     }
     fn installed_hash(&self) -> Option<String> {
         Some(self.identity.get().into())
@@ -513,6 +506,11 @@ fn only_a_leased_attempt_reports_progress_after_a_window_reload() {
         command: "update".into(),
         phase: "drain".into(),
         version: FIRST.into(),
+        old_hash: OLD.into(),
+        target_hash: NEW.into(),
+        source: "-".into(),
+        live_data: "folder".into(),
+        staged_data: "-".into(),
     }));
     assert!(matches!(mac.poll(&window, None), Display::Preparing));
     drop(lease);
@@ -533,6 +531,11 @@ fn a_late_check_runs_once_only_for_the_matching_healthy_new_version() {
         command: "update".into(),
         phase: phase.into(),
         version: FIRST.into(),
+        old_hash: OLD.into(),
+        target_hash: NEW.into(),
+        source: "-".into(),
+        live_data: "folder".into(),
+        staged_data: "-".into(),
     };
     mac.journal
         .replace(Some(journal(&attempt.attempt_id, "start")));
@@ -579,6 +582,11 @@ fn a_late_abort_checks_only_the_matching_ready_old_pair_without_a_coordinator() 
         command: "update".into(),
         phase: "abort".into(),
         version: FIRST.into(),
+        old_hash: OLD.into(),
+        target_hash: NEW.into(),
+        source: "-".into(),
+        live_data: "folder".into(),
+        staged_data: "-".into(),
     }));
     let lease = lock(&mac.dir().join("lease"), mac.uid).unwrap().unwrap();
     assert!(matches!(mac.poll(&updater, None), Display::Preparing));

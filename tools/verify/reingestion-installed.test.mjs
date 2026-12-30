@@ -489,9 +489,9 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
       join(mac.profiles, 'Accomplice-maintenance/latest-update'),
       'utf8',
     ).trim();
-  const addA = async (mac) => {
+  const addA = async (mac, version = '1.0.0') => {
     await mac.install();
-    await mac.pass('update', numberedImage(mac, '1.0.0'));
+    await mac.pass('update', numberedImage(mac, version));
   };
   const loginPath = 'claude-sign-ins/fixture-login';
   const pipePath = join(loginPath, 'running');
@@ -527,7 +527,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     const mac = setUp(t);
     await mac.install();
     signIn(mac);
-    await mac.pass('update', numberedImage(mac, '1.0.0'));
+    await mac.pass('update', numberedImage(mac, '1.0.1'));
     const legacy = readFileSync(
       join(mac.home, 'accomplice-installed/last-update'),
       'utf8',
@@ -544,7 +544,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     await mac.refuse(
       /strictly newer/,
       'update',
-      numberedImage(mac, '1.0.0+other'),
+      numberedImage(mac, '1.0.1+other'),
     );
     await mac.pass('update', numberedImage(mac, '1.1.0'));
     const saved = join(
@@ -562,7 +562,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
       await mac.pass('undo-update'),
       /Saved data:.*\nDisplaced app:.*\nDisplaced data:/,
     );
-    assert.equal(mac.version(), 'release-1.0.0');
+    assert.equal(mac.version(), 'release-1.0.1');
     assert.deepEqual(notes(mac.data), ['imported', 'made with A']);
     assertAI(mac.data, 0);
     assert.ok(!existsSync(join(mac.data, pipePath)));
@@ -734,7 +734,8 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
         cpSync(source, image);
         return run(expected, end, 'update');
       },
-      check: () => run(target, '1', 'check'),
+      check: () => run(target, '1', '__settle-update'),
+      resume: () => run(target, '1', '__resume-update'),
       target,
       maintenance,
       pending: join(maintenance, 'pending.json'),
@@ -812,7 +813,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     });
   }
 
-  test('in-app abort reopens while the old service is slow and a later check only records readiness', async (t) => {
+  test('in-app abort reopens while the old service is slow and bound settlement records readiness', async (t) => {
     const mac = setUp(t);
     const { launch, check, pending, resultPath, result } = await addInApp(mac);
     mac.put('state/open');
@@ -897,7 +898,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
 
   test('numbered undo also resumes when data was swapped but the app was not', async (t) => {
     const mac = setUp(t);
-    await addA(mac);
+    await addA(mac, '1.0.1');
     await mac.pass('update', numberedImage(mac, '2.0.0'));
     database(mac.data, 'newer only');
     mac.put('state/fail-exchange-app');
@@ -909,7 +910,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     assert.equal(starts(mac), count);
     remove(mac, 'fail-exchange-app');
     await mac.pass('undo-update');
-    assert.equal(mac.version(), 'release-1.0.0');
+    assert.equal(mac.version(), 'release-1.0.1');
     assert.deepEqual(notes(mac.data), ['imported']);
   });
 
@@ -936,6 +937,108 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
       existsSync(join(mac.profiles, 'Accomplice-maintenance/latest-update')),
       false,
     );
+  });
+
+  test('an expired start retires before enforcing the recovery-only restart guard', async (t) => {
+    const mac = setUp(t);
+    await addA(mac);
+    mac.put('state/repair-expired');
+    mac.put('state/restart-before-recover');
+    await mac.refuse(
+      /hasn’t finished starting/,
+      'update',
+      numberedImage(mac, '1.1.0'),
+    );
+    const id = recovery(mac);
+    const fixed = numberedImage(mac, '1.2.0');
+    const before = starts(mac);
+    await mac.refuse(
+      /Restart your Mac before running this recovery command/,
+      'restore-update',
+      id,
+      fixed,
+    );
+    await mac.refuse(
+      /Restart your Mac before running this recovery command/,
+      'check',
+    );
+    assert.equal(mac.version(), 'release-1.1.0');
+    assert.equal(starts(mac), before);
+    remove(mac, 'repair-expired');
+    remove(mac, 'restart-before-recover');
+    remove(mac, 'retiring');
+    await mac.pass('restore-update', id, fixed);
+    assert.equal(mac.version(), 'release-1.2.0');
+    assert.equal(starts(mac), before + 1);
+  });
+
+  for (const pointer of ['latest-update', 'failed-recovery']) {
+    test(
+      'failed restore replays retirement after writing ' + pointer,
+      async (t) => {
+        const mac = setUp(t);
+        await addA(mac, '1.0.1');
+        await mac.pass('update', numberedImage(mac, '1.1.0'));
+        const source = recovery(mac);
+        const initial = numberedImage(mac, '1.2.0');
+        const fixed = numberedImage(mac, '1.3.0');
+        mac.put('state/repair-expired');
+        await mac.refuse(
+          /hasn’t finished starting/,
+          'restore-update',
+          source,
+          initial,
+        );
+        const before = starts(mac);
+        const maintain = join(mac.profiles, 'Accomplice-maintenance');
+        const pending = join(maintain, 'pending.json');
+        const failed = JSON.parse(readFileSync(pending, 'utf8')).id;
+        mac.put('state/cut-retirement', pointer);
+        await mac.refuse(
+          /cut after retirement pointer/,
+          'restore-update',
+          source,
+          fixed,
+        );
+        assert.ok(existsSync(pending));
+        await mac.refuse(
+          /fixed newer build/,
+          'restore-update',
+          source,
+          initial,
+        );
+        assert.equal(starts(mac), before);
+        assert.equal(mac.version(), 'release-1.2.0');
+        assert.equal(recovery(mac), source);
+        assert.equal(
+          readFileSync(join(maintain, 'failed-recovery'), 'utf8').trim(),
+          failed,
+        );
+        assert.ok(
+          existsSync(join(maintain, 'transactions', failed, 'finished.json')),
+        );
+        assert.ok(!existsSync(pending));
+        await mac.refuse(/restore-update/, 'undo-update');
+      },
+    );
+  }
+
+  test('an approval pause stays pending and resumes the same in-app update', async (t) => {
+    const mac = setUp(t);
+    const { launch, resume, pending, result } = await addInApp(mac);
+    mac.put('state/approval-required');
+    const waiting = await launch();
+    assert.equal(waiting.ok, false);
+    assert.match(waiting.text, /Allow Accomplice in Login Items/);
+    assert.equal(JSON.parse(readFileSync(pending, 'utf8')).phase, 'start');
+    const before = starts(mac);
+    remove(mac, 'approval-required');
+    const resumed = await resume();
+    assert.equal(resumed.ok, true, resumed.text);
+    assert.equal(result().reason, 'ready');
+    assert.equal(result().unchangedAndUsable, false);
+    assert.equal(starts(mac), before + 1);
+    assert.equal(existsSync(pending), false);
   });
 
   test('a running unverified job is never restarted by update or check', async (t) => {

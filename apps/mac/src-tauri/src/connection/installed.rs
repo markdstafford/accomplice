@@ -1,3 +1,5 @@
+pub(super) mod repair;
+
 use std::{
     ffi::OsString,
     os::unix::process::CommandExt,
@@ -283,6 +285,13 @@ fn status_with(
     registration: impl FnOnce() -> Result<Registration, NativeError>,
 ) -> Result<Lifecycle, NativeError> {
     let intent = account.read()?;
+    if release_version() != "0.0.0"
+        && super::maintenance::transaction(account)?.is_some_and(|tx| tx.phase == "start")
+    {
+        // The replacement display owns approval and recovery instructions.
+        // Do not turn an absent registration into a Setup/Start action.
+        return Ok(Lifecycle::Enabled);
+    }
     if let Some(off) = view(intent) {
         if intent == Intent::MaintenanceHold
             && !account.update_pending()?
@@ -468,7 +477,11 @@ pub fn cli(args: &[OsString]) -> Option<Result<(), NativeError>> {
         Some("stop-for-replacement") => maintain(false, false),
         Some("stop-for-restore") if release_version() != "0.0.0" => maintain(false, true),
         Some("start-after-replacement") => maintain(true, false),
-        Some("request-start-after-replacement") => request_start(),
+        Some("request-start-after-replacement") => request_start(false, false),
+        Some("resume-start-after-replacement") => request_start(true, false),
+        Some("observe-start-after-replacement") => request_start(false, true),
+        Some("retire-replacement") => repair::retire(),
+        Some("recovery-boot") => repair::recovery_boot(),
         Some("probe-replacement") => probe_replacement(),
         Some("prepare-browse-routing") => prepare_browse_routing(false),
         Some("restore-browse-routing-backup") => prepare_browse_routing(true),
@@ -480,6 +493,20 @@ pub fn release_version() -> &'static str {
     option_env!("ACCOMPLICE_RELEASE_VERSION").unwrap_or("0.0.0")
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum PendingStart {
+    Continue,
+    Approval,
+    Retiring,
+}
+
+pub(super) fn pending_start_status(
+    account: &Account,
+    tx: &super::maintenance::Transaction,
+) -> Result<PendingStart, NativeError> {
+    repair::pending_status(account, tx)
+}
+
 fn probe_replacement() -> Result<(), NativeError> {
     if release_version() == "0.0.0" {
         return Err(NativeError::InvalidMaintenanceCommand);
@@ -488,6 +515,12 @@ fn probe_replacement() -> Result<(), NativeError> {
     let account = Account::current()?;
     let agent = Agent { uid: account.uid };
     agent.no_dev_agent()?;
+    if let Some(tx) = super::maintenance::transaction(&account)?.filter(|tx| tx.phase == "start") {
+        if let Some(state) = repair::probe(&account, &agent, &tx)? {
+            println!("{state}");
+            return Ok(());
+        }
+    }
     enabled_registration(agent.registration()?)?;
     if agent_pid(account.uid, Instant::now() + LAUNCHCTL_BUDGET)?.is_none() {
         println!(
@@ -511,7 +544,7 @@ fn probe_replacement() -> Result<(), NativeError> {
     Ok(())
 }
 
-fn request_start() -> Result<(), NativeError> {
+fn request_start(resume: bool, observe: bool) -> Result<(), NativeError> {
     if release_version() == "0.0.0" {
         return Err(NativeError::InvalidMaintenanceCommand);
     }
@@ -524,6 +557,12 @@ fn request_start() -> Result<(), NativeError> {
     }
     let agent = Agent { uid: account.uid };
     agent.no_dev_agent()?;
+    if let Some(tx) = super::maintenance::transaction(&account)?.filter(|tx| tx.phase == "start") {
+        return repair::start(&account, &control, &agent, &tx, resume, observe);
+    }
+    if resume || observe {
+        return Err(NativeError::InvalidMaintenanceCommand);
+    }
     enabled_registration(agent.registration()?)?;
     if agent_pid(account.uid, Instant::now() + LAUNCHCTL_BUDGET)?.is_some() {
         return Err(NativeError::SupervisorUnavailable);

@@ -27,7 +27,7 @@ use tauri_plugin_http::reqwest::Url;
 const APP: &str = "/Applications/Accomplice.app";
 const SCRIPT: &str = "/Applications/Accomplice.app/Contents/Resources/service/maintenance/tools/reingestion/installed.sh";
 const HELPER: &str = "Contents/Resources/service/bin/keychain-helper";
-const TRUST: &[u8] = include_bytes!("../../../../../tools/mac/release-trust.json");
+const TRUST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/release-trust.json"));
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const CHECK_RETRY: Duration = Duration::from_secs(15 * 60);
 
@@ -42,6 +42,7 @@ pub enum Reason {
     Stop,
     Window,
     Exchange,
+    RepairFailed,
     Ready,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -786,7 +787,7 @@ impl UpdateHost for Account {
     fn late_check(&self, dir: &Path, attempt: &Attempt, lease: &Lease) {
         if let Ok(home) = settings::account_home(self.uid) {
             let _ = coordinator(&home, dir, attempt, &lease.file)
-                .arg("check")
+                .arg("__settle-update")
                 .status();
         }
     }
@@ -1068,6 +1069,92 @@ fn poll_with(
         }
     }
     Some(state.render(installed))
+}
+
+fn bound_start(account: &Account, tx: &maintenance::Transaction) -> Option<Attempt> {
+    if tx.command != "update" || tx.phase != "start" || tx.version != super::release_version() {
+        return None;
+    }
+    let dir = account.maintenance_dir().join("in-app-update");
+    let attempt: Attempt = read(&dir, "attempt.json", account.uid)?;
+    (attempt.valid()
+        && attempt.attempt_id == tx.id
+        && attempt.version == tx.version
+        && attempt.installed_hash == tx.old_hash
+        && attempt.candidate_hash == tx.target_hash)
+        .then_some(attempt)
+}
+
+pub(super) fn handoff_active(account: &Account, tx: &maintenance::Transaction) -> bool {
+    if bound_start(account, tx).is_none() {
+        return false;
+    }
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(account.maintenance_dir().join("in-app-update/lease"))
+    else {
+        return false;
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.uid() == account.uid && meta.mode() & 0o077 == 0)
+    {
+        return false;
+    }
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0)
+        && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
+}
+
+pub(super) fn resumable(account: &Account, tx: &maintenance::Transaction) -> bool {
+    bound_start(account, tx).is_some()
+}
+
+#[tauri::command]
+pub async fn resume_update<R: Runtime>(window: WebviewWindow<R>) -> Result<(), &'static str> {
+    if window.label() != "main" || !cfg!(all(feature = "installed", target_arch = "aarch64")) {
+        return Err("invalid-update-request");
+    }
+    spawn_blocking(move || -> Result<(), Reason> {
+        installed_health::require_canonical().map_err(|_| Reason::Refused)?;
+        let account = Account::current().map_err(|_| Reason::Refused)?;
+        let base = account.maintenance_dir();
+        let dir = base.join("in-app-update");
+        // Do not manufacture a resume receipt or create a new attempt.
+        if !dir.is_dir() || dir.canonicalize().ok().as_ref() != Some(&dir) {
+            return Err(Reason::Refused);
+        }
+        let mut lease = lock(&dir.join("lease"), account.uid)
+            .map_err(|_| Reason::Refused)?
+            .ok_or(Reason::Refused)?;
+        let tx = maintenance::transaction(&account)
+            .map_err(|_| Reason::Refused)?
+            .ok_or(Reason::Refused)?;
+        let attempt = bound_start(&account, &tx).ok_or(Reason::Refused)?;
+        let trust = Trust::parse(TRUST).ok_or(Reason::Verification)?;
+        if maintenance::terminal_active(&account)
+            || super::installed::pending_start_status(&account, &tx).map_err(|_| Reason::Refused)?
+                != super::installed::PendingStart::Continue
+            || !verify_signing(Path::new(APP), &trust)
+            || bundle_hash(Path::new(APP)).as_deref() != Some(attempt.candidate_hash.as_str())
+        {
+            return Err(Reason::Refused);
+        }
+        let home = settings::account_home(account.uid).map_err(|_| Reason::Refused)?;
+        let mut child = coordinator(&home, &dir, &attempt, &lease.file)
+            .arg("__resume-update")
+            .spawn()
+            .map_err(|_| Reason::Refused)?;
+        lease.transferred = true;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    })
+    .await
+    .map_err(|_| "update-unavailable")?
+    .map_err(|_| "update-unavailable")
 }
 
 #[tauri::command]

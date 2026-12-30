@@ -48,6 +48,36 @@ smoke test each failed silently on first run (a 66-character certificate CN; a
 continuity checks are the exception: they report fixed messages without paths or identities.
 The Linux fixtures cover selection, staging and policy but not real signing or mounting.
 
+### Bundled Node signature and publication gate
+
+The self-signed identity binds the login item to Node's CodeDirectory hash,
+not just to the leaf certificate. The release pin is the reviewed 1.0.0
+arm64 CDHash in `tools/mac/release-trust.json`. Package Node with 4096-byte
+pages everywhere except the disposable changed-pair trial. Inspect the mounted
+image under the existing strict signature checks; preflight checks 4096 too,
+but only protected signing compares the real pin.
+
+For a deliberate pin change, first reproduce the old one on an isolated Mac:
+use the reviewed upstream arm64 Node bytes, Node entitlements, exact executable
+identifier and designated requirement, leaf certificate, hardened-runtime
+flags, timestamp policy and the same Mach-O signature reservation. Record the
+Node binary digest, CodeDirectory page size and hash, signing inputs and
+reservation from the Mach-O load command before and after signing. Compare
+the mounted candidate to the reviewed predecessor, then repeat with only the
+intended change. Never learn a pin from a build. A leaf rotation also requires
+independent app, updater and signed-helper trust review; changing the pin
+does not authorize rotation.
+
+The owner maintains `mac-release` and `mac-publish`: only main, owner review,
+no bypass. Keep immutable releases and the existing P12/password and Tauri
+signing key/password secrets; no new production secret or certificate is
+needed. The owner approves the notes, protects the candidate tag, dispatches
+the exact qualified commit and reviews the disposable VM results before
+approving signing. The operator then downloads the seven-day artifact and
+matches the SHA-256 of each file to the signing summary's run, attempt, tag
+and commit. The owner approves **Publish** only on the report for those bytes.
+Expired files or a fresh attempt require a new trial and approval.
+
 ### Verification
 
 - On arm64 macOS 27.2, `service:bundle` staged Node 26.13.1 (ABI 147) and passed the
@@ -69,6 +99,29 @@ The Linux fixtures cover selection, staging and policy but not real signing or m
   packaging evidence. The operator reported the pre-#228 CI smoke passed on 2026-12-25.
   The changed signing lane has not been run in the implementation workspace. A pass on 15
   does not establish runtime support on Sonoma; check the oldest supported OS separately.
+
+### #270 implementation verification
+
+- On this isolated workspace, the focused release/signing suite passed (18
+  tests, under one second on the measured run), as did the portable installed
+  script load test, shell syntax checks, default Clippy, 42 native connection
+  tests and 3 release-feed tests. The focused native rerun excluded the
+  listener and disposable image tests after loopback and disk-image permission
+  failures. No signed image was built.
+- `pnpm verify --all` could not run static-unit or native-mac as groups:
+  pnpm 12.23.0 could not open its store operation lock (`EPERM`). Browser and
+  integration could not bind a disposable loopback port. The local runner does
+  not run the protected packaging group. Focused fake-Mac transactions hit
+  `sandbox-exec: sandbox_apply: Operation not permitted`; do not drop that
+  confinement to run them. UI and service Vitest cases still need the
+  workspace dependency setup.
+- Hosted CI cost and the changed-pair, guarded restore, and exact signed
+  candidate VM results are not measured yet. There is no extra PR job or
+  test sleep; mounted Node inspection runs only in existing packaging.
+- Human overview follow-up for approval: update the installed-service and
+  release sections of `context-human/spec.md` to cover bounded post-swap
+  registration repair, a recovery-only reboot guard, and the separate
+  artifact-bound Publish gate. No human-owned document changed in this step.
 
 ### #228 isolated verification
 

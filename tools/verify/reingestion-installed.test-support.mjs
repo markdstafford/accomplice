@@ -139,11 +139,21 @@ export function practice(folder) {
   const copy = (name, folders) => {
     let text = readFileSync(join(repo, 'tools/reingestion', name), 'utf8');
     if (name === 'installed.sh') {
-      text = text.replace(
-        'PORT=43127',
-        'PORT=43127\n' +
-          'sleep() { if [[ -e "$HOME/../state/clock" ]]; then SECONDS=$((SECONDS + 5)); else command sleep "$@"; fi; }',
-      );
+      text = text
+        .replace(
+          'PORT=43127',
+          'PORT=43127\n' +
+            'sleep() { if [[ -e "$HOME/../state/clock" ]]; then SECONDS=$((SECONDS + 5)); else command sleep "$@"; fi; }',
+        )
+        .replace(
+          '\nrecord() {',
+          '\nrecord() {\n' +
+            '  persist_record "$@" || return $?\n' +
+            '  if [[ -f "$HOME/../state/cut-retirement" && -f "$HOME/../state/retiring" && "$(basename "$1")" == "$(cat "$HOME/../state/cut-retirement")" ]]; then\n' +
+            '    rm "$HOME/../state/cut-retirement"; echo "cut after retirement pointer"; exit 1\n' +
+            '  fi\n' +
+            '}\npersist_record() {',
+        );
     }
     for (const [variable, real] of folders) {
       const line = `\n${variable}=${real}\n`;
@@ -423,16 +433,38 @@ case "$2" in
   prepare-browse-routing) grep -q hold "$I" || exit 1
     cp "$APP/schema" "$D/schema"; rm -f "$D/browse-preparation.json" ;;
   probe-replacement)
-    if [[ ! -s "$S/job" ]]; then echo stopped
+    if [[ -f "$M/pending.json" && -f "$S/retiring" && "$(cat "$S/retiring")" == "$(cat "$APP/version")" ]]; then echo retiring
+    elif [[ -e "$S/approval-required" ]] && grep -q '"phase":"start"' "$M/pending.json" 2>/dev/null; then echo approval_required
+    elif [[ -e "$S/repair-expired" ]] && grep -q '"phase":"start"' "$M/pending.json" 2>/dev/null; then echo repair_expired
+    elif [[ ! -s "$S/job" ]]; then echo stopped
     elif [[ -e "$S/health" ]]; then cat "$S/health"
     elif [[ "$(place "$(cat "$S/ran")")" != "$APP" ]]; then echo wrong_copy
     else echo ready; fi ;;
-  request-start-after-replacement)
-    [[ ! -s "$S/job" ]] || exit 1
-    echo '{"version":1,"intent":"enabled"}' >"$I"
-    [[ ! -e "$S/fail-after-release" ]] || exit 1
-    echo dispatched >>"$S/calls"
-    if [[ -e "$S/exit-after-request" ]]; then : >"$S/job"; else "$S/serve"; fi ;;
+  request-start-after-replacement|resume-start-after-replacement|observe-start-after-replacement)
+    if grep -q '"phase":"start"' "$M/pending.json" 2>/dev/null; then
+      if [[ -e "$S/approval-required" ]]; then echo approval_required; exit; fi
+      if [[ -e "$S/repair-expired" ]]; then echo repair_expired; exit; fi
+    fi
+    if [[ ! -s "$S/job" ]]; then
+      echo '{"version":1,"intent":"enabled"}' >"$I"
+      [[ ! -e "$S/fail-after-release" ]] || exit 1
+      echo dispatched >>"$S/calls"
+      if [[ -e "$S/exit-after-request" ]]; then : >"$S/job"; else "$S/serve"; fi
+    fi
+    case "$(cat "$S/health" 2>/dev/null)" in
+      migration_failed|backup_failed|startup_failed) cat "$S/health" ;;
+      uncertain) echo repair_expired ;;
+      *) if [[ -s "$S/job" ]]; then echo approved; else echo repair_expired; fi ;;
+    esac ;;
+  retire-replacement)
+    [[ ! -e "$S/approval-required" && ! -e "$S/writer-lock-busy" ]] || exit 1
+    echo '{"version":1,"intent":"maintenance-hold"}' >"$I"
+    : >"$S/job"; cat "$APP/version" >"$S/retiring"
+    T="$("$HOME/../fixture-node" "$HOME/../checkout/tools/reingestion/numbered-files.mjs" read "$M/pending.json" id)"
+    echo '{}' >"$M/transactions/$T/start-repair.json"
+    if [[ -f "$S/health" ]]; then cat "$S/health"; else echo repair_failed; fi ;;
+  recovery-boot)
+    if [[ -e "$S/restart-before-recover" ]]; then echo restart; else echo clear; fi ;;
   start-after-replacement) grep -q hold "$I" || exit 1
     [[ ! -e "$D/browse-preparation.json" ]] || exit 1
     echo '{"intent":"enabled"}' >"$I"; "$S/serve"

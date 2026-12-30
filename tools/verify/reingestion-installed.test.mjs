@@ -34,6 +34,33 @@ const options = {
   skip: process.platform !== 'darwin' && 'uses macOS file tools',
 };
 
+test('installed.sh loads both update and undo before dispatch', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'installed-load-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = fileURLToPath(
+    new URL('../reingestion/installed.sh', import.meta.url),
+  );
+  const script = join(root, 'tools', 'reingestion', 'installed.sh');
+  mkdirSync(join(root, 'tools', 'reingestion'), { recursive: true });
+  const env = { HOME: root, PATH: '/usr/bin:/bin' };
+  const syntax = spawnSync('/bin/bash', ['-n', source], { env });
+  assert.equal(syntax.status, 0, String(syntax.stderr));
+  // Load the definitions in a fake home, but do not source helpers or dispatch.
+  const text = readFileSync(source, 'utf8');
+  const dispatch = text.indexOf('\nsource ');
+  assert.ok(dispatch > 0);
+  writeFileSync(
+    script,
+    text
+      .slice(0, dispatch)
+      .replace('\nAPPS=/Applications\n', '\nAPPS="$HOME/Applications"\n') +
+      '\ndeclare -F update undo_update\n',
+  );
+  const loaded = spawnSync('/bin/bash', [script], { cwd: root, env });
+  assert.equal(loaded.status, 0, String(loaded.stderr));
+  assert.equal(String(loaded.stdout), 'update\nundo_update\n');
+});
+
 function setUp(t) {
   const root = mkdtempSync(join(tmpdir(), 'installed-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

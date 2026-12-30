@@ -7,6 +7,7 @@ import { groups } from './groups.mjs';
 
 const workflow = () => parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
 const runPrefix = 'node tools/verify/ci.mjs run ';
+const qualification = 'node tools/verify/mac-qualification.mjs';
 const orchestration = {
   comparison: new Map([
     ['node tools/verify/ci-comparison.mjs fallback', 'fallback'],
@@ -16,7 +17,10 @@ const orchestration = {
   browser: new Map(),
   integration: new Map(),
   'native-plan': new Map([['node tools/verify/ci.mjs native-plan', 'select']]),
-  native: new Map([['node tools/verify/ci.mjs prepare packaging', undefined]]),
+  native: new Map([
+    ['node tools/verify/ci.mjs prepare packaging', undefined],
+    [qualification, undefined],
+  ]),
 };
 const actions = {
   comparison: [
@@ -176,6 +180,14 @@ function checkWorkflow({ jobs }) {
       }
       if (orchestration[job].has(step.run)) {
         assert.equal(step.id, orchestration[job].get(step.run));
+        if (step.run === qualification) {
+          assert.equal(
+            step.if,
+            "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'",
+          );
+          assert.equal(step['continue-on-error'], undefined);
+          assert.ok(seen.includes('native-mac') && seen.includes('packaging'));
+        }
         orchestrationSeen.push(step.run);
         continue;
       }

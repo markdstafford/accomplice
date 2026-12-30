@@ -234,8 +234,7 @@ function exactRelease(release, manifest) {
 }
 
 async function published(release, trust, dir, image) {
-  if (!release.immutable)
-    throw new Error('Published releases must be immutable.');
+  requireImmutableRelease(release);
   const base = releases + '/download/' + release.tag_name + '/';
   await download(
     new URL(base + manifestName),
@@ -377,7 +376,22 @@ function requireProtectedEnvironment() {
       'mac-release must allow only main and require named approval with no bypass.',
     );
   }
-  gh('api', '/repos/' + repo + '/immutable-releases');
+}
+
+export function requireImmutableSetup(confirmed) {
+  // The repository settings endpoint requires Administration: read, which
+  // GITHUB_TOKEN cannot receive. The owner verifies the setting before dispatch.
+  if (confirmed !== 'true')
+    throw new Error(
+      'Enable immutable releases in repository settings and confirm the setting when dispatching this workflow.',
+    );
+}
+
+function requireImmutableRelease(release) {
+  if (release.immutable !== true)
+    throw new Error(
+      'The published release is not immutable. Stop rollout and have the repository owner review the release and settings. The workflow will not rewrite it.',
+    );
 }
 
 async function qualify(tag, ci) {
@@ -388,7 +402,10 @@ async function qualify(tag, ci) {
   requireTag(tag, commit);
   git('merge-base', '--is-ancestor', commit, process.env.GITHUB_SHA);
   const b = await basis(tag, commit, scratch(), true);
-  if (!b.existing) requireProtectedEnvironment();
+  if (!b.existing) {
+    requireImmutableSetup(process.env.IMMUTABLE_RELEASES_ENABLED);
+    requireProtectedEnvironment();
+  }
   const path = '/repos/' + repo + '/actions/runs/' + ci;
   const meta = api(path);
   const jobs = JSON.parse(
@@ -568,11 +585,10 @@ async function publish(tag, commit, artifact) {
   for (const evidence of ['QUALIFIED', 'REHEARSED', 'SIGNED'])
     gate(process.env[evidence], run, tag, commit);
   requireTag(tag, commit);
-  // The repository must make the assets immutable at draft promotion.
-  gh('api', '/repos/' + repo + '/immutable-releases');
   const dir = scratch();
   const b = await basis(tag, commit, dir);
   if (b.existing) return;
+  requireImmutableSetup(process.env.IMMUTABLE_RELEASES_ENABLED);
   const signed = verified(artifact, b.file, tag);
   const { notes, omittedThrough, ...fields } = signed;
   const expected = withHistory(fields, b.entries, b.prior);
@@ -665,13 +681,29 @@ async function publish(tag, commit, artifact) {
         join(artifact, notesName),
       );
     },
+    readPublished: () => api('/repos/' + repo + '/releases/tags/' + tag),
   });
 }
 
-export async function verifiedPublication({ stage, readback, promote }) {
+export async function verifiedPublication({
+  stage,
+  readback,
+  promote,
+  readPublished,
+}) {
   await stage();
   await readback();
   await promote();
+  let release;
+  try {
+    release = await readPublished();
+  } catch (cause) {
+    throw new Error(
+      'The release was promoted, but its immutability could not be verified. Check that the workflow token can read releases and have the owner verify the release before rollout.',
+      { cause },
+    );
+  }
+  requireImmutableRelease(release);
 }
 
 async function draft(ref = 'HEAD') {

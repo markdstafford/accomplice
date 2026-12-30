@@ -12,6 +12,7 @@ import {
 import {
   gate,
   requireCI,
+  requireImmutableSetup,
   tagVersion,
   verifiedPublication,
 } from './release-pipeline.mjs';
@@ -166,11 +167,46 @@ describe('release workflow gates', () => {
         promote: () => {
           calls.push('public');
         },
+        readPublished: () => {
+          calls.push('checked immutability');
+          return { immutable: true };
+        },
       });
     await assert.rejects(tryPublish(true), /Missing asset/);
     assert.deepEqual(calls, ['draft']);
     await tryPublish(false);
-    assert.deepEqual(calls, ['draft', 'draft', 'verified', 'public']);
+    assert.deepEqual(calls, [
+      'draft',
+      'draft',
+      'verified',
+      'public',
+      'checked immutability',
+    ]);
+  });
+  test('requires owner confirmation and fails clearly for mutable or unreadable releases', async () => {
+    for (const input of [undefined, 'false'])
+      assert.throws(
+        () => requireImmutableSetup(input),
+        /Enable immutable releases in repository settings/,
+      );
+    requireImmutableSetup('true');
+    const check = (readPublished) =>
+      verifiedPublication({
+        stage() {},
+        readback() {},
+        promote() {},
+        readPublished,
+      });
+    await assert.rejects(
+      check(() => ({ immutable: false })),
+      /not immutable.*Stop rollout.*will not rewrite/,
+    );
+    await assert.rejects(
+      check(() => {
+        throw new Error('HTTP 403: Resource not accessible by integration');
+      }),
+      /immutability could not be verified.*workflow token can read releases/,
+    );
   });
   const repo = { full_name: 'markdstafford/accomplice' };
   const digest = 'a'.repeat(40);

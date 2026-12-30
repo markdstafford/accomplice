@@ -345,13 +345,18 @@ published entries. The native offer uses plain text; GitHub receives the same
 bullets escaped for Markdown.
 
 Dispatch **Release Accomplice for Mac** on protected main with the tag and
-successful manual CI run ID. Qualify checks the latest completed attempt for
+successful manual CI run ID. Confirm the immutable releases setting at dispatch
+after checking it in repository settings. The workflow token has no repository
+administration access. Qualify checks the latest completed attempt for
 the exact ref/SHA and confirms nonzero native service, Rust, fake-Mac, and
 disposable packaging execution. Hosted preflight then uses throwaway credentials
 and builds and verifies seed and successor images. Review the run URL, workflow,
 tag, SHA, and that run attempt’s preflight before approving signing. Final publish
 rechecks the assets and notes and reads back the draft before making it the
-latest immutable stable release. Retain published assets. An altered or missing
+latest stable release. It then reads the public release and requires
+`immutable: true`. If that check fails, stop rollout and have the owner review
+the release and repository settings. The workflow does not edit or delete a
+published release. Retain published assets. An altered or missing
 published predecessor blocks the next release; don't fall back to the seed.
 
 Hosted jobs can queue or expire. Rerun **all jobs** for the same protected tag

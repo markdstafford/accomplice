@@ -27,7 +27,7 @@ const HELPER: &str = "Contents/Resources/service/bin/keychain-helper";
 const TRUST: &[u8] = include_bytes!("../../../../../tools/mac/release-trust.json");
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
     Download,
@@ -64,7 +64,7 @@ struct Offer {
     id: String,
     installed_hash: String,
 }
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(
     tag = "state",
     rename_all = "camelCase",
@@ -289,7 +289,22 @@ fn private_dir(path: &Path, uid: u32) -> Option<()> {
     (meta.is_dir() && meta.uid() == uid && meta.mode() & 0o777 == 0o700).then_some(())
 }
 
-fn lock(path: &Path, uid: u32) -> Option<File> {
+struct Lease {
+    file: File,
+    transferred: bool,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // Do not wait for a concurrently forked child to exec and close its
+        // CLOEXEC copy. Once handed off, only the coordinator may release it.
+        if !self.transferred {
+            unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+}
+
+fn lock(path: &Path, uid: u32) -> Option<Lease> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -303,7 +318,10 @@ fn lock(path: &Path, uid: u32) -> Option<File> {
         return None;
     }
     // The detached child inherits this open description across exec.
-    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then(|| Lease {
+        file,
+        transferred: false,
+    })
 }
 
 fn record<T: Serialize>(dir: &Path, name: &str, value: &T) -> Option<()> {
@@ -340,16 +358,16 @@ fn installed_os_supported() -> bool {
         .is_some_and(|major| major >= 14)
 }
 
-fn feed(trust: &Trust, dir: &Path, hash: &str) -> Result<Offer, Reason> {
+fn feed(host: &impl UpdateHost, trust: &Trust, dir: &Path, hash: &str) -> Result<Offer, Reason> {
     let mut bytes = Vec::new();
-    request(
+    host.request(
         &Url::parse(&format!("{REPOSITORY}/latest/download/update.json")).unwrap(),
         ENVELOPE_LIMIT as u64,
         &dir.join("headers"),
         &mut bytes,
     )?;
     let (manifest, id) = verify(&bytes, trust).ok_or(Reason::Verification)?;
-    if !installed_os_supported() {
+    if !host.os_supported() {
         return Err(Reason::Verification);
     }
     Ok(Offer {
@@ -457,7 +475,12 @@ fn verify_bundle(app: &Path, offer: &Offer, trust: &Trust) -> Option<String> {
     bundle_hash(app)
 }
 
-fn candidate(dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Reason> {
+fn candidate(
+    host: &impl UpdateHost,
+    dir: &Path,
+    offer: &Offer,
+    trust: &Trust,
+) -> Result<String, Reason> {
     let image = dir.join(IMAGE);
     let mut file = OpenOptions::new()
         .write(true)
@@ -466,7 +489,7 @@ fn candidate(dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Reason>
         .open(&image)
         .map_err(write_failure)?;
     let url = format!("{REPOSITORY}/download/{}/{}", offer.manifest.tag, IMAGE);
-    request(
+    host.request(
         &Url::parse(&url).unwrap(),
         offer.manifest.image.length,
         &dir.join("headers"),
@@ -482,6 +505,10 @@ fn candidate(dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Reason>
             &trust.updater_public_key,
         )
         .ok_or(Reason::Verification)?;
+    host.inspect_image(dir, offer, trust)
+}
+
+fn inspect_image(dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Reason> {
     let mount = dir.join("mount");
     fs::create_dir(&mount).map_err(write_failure)?;
     output(
@@ -494,7 +521,7 @@ fn candidate(dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Reason>
                 "-mountpoint",
             ])
             .arg(&mount)
-            .arg(&image),
+            .arg(dir.join(IMAGE)),
     )
     .ok_or(Reason::Verification)?;
     let hash = verify_bundle(&mount.join("Accomplice.app"), offer, trust);
@@ -576,12 +603,12 @@ fn due(last: Option<SystemTime>, now: SystemTime) -> bool {
 }
 
 impl Inner {
-    fn render(&mut self) -> Display {
+    fn render(&self, installed: &str) -> Display {
         match (&self.offer, &self.failure) {
             (Some(offer), Some(failure)) => Display::Failed {
                 id: offer.id.clone(),
                 attempt_id: failure.attempt_id.clone(),
-                installed_version: super::release_version().to_owned(),
+                installed_version: installed.to_owned(),
                 reason: failure.reason,
                 required_free_bytes: failure.required_free_bytes,
             },
@@ -592,20 +619,20 @@ impl Inner {
                     .manifest
                     .notes
                     .iter()
-                    .filter(|n| newer(&n.version, super::release_version()))
+                    .filter(|n| newer(&n.version, installed))
                     .cloned()
                     .collect(),
                 missing_history: offer
                     .manifest
                     .omitted_through
                     .as_ref()
-                    .is_some_and(|v| newer(v, super::release_version())),
+                    .is_some_and(|v| newer(v, installed)),
             },
             _ => Display::None,
         }
     }
-    fn adopt(&mut self, offer: Offer) {
-        if newer(&offer.manifest.version, super::release_version())
+    fn adopt(&mut self, offer: Offer, installed: &str) {
+        if newer(&offer.manifest.version, installed)
             && self
                 .offer
                 .as_ref()
@@ -613,6 +640,93 @@ impl Inner {
         {
             self.offer = Some(offer);
             self.failure = None;
+        }
+    }
+}
+
+// Only the installed host is constructed by the command. Test builds use a
+// separate implementation with disposable signed bytes and fake Mac effects.
+trait UpdateHost {
+    fn request(
+        &self,
+        url: &Url,
+        limit: u64,
+        headers: &Path,
+        body: &mut dyn Write,
+    ) -> Result<(), Reason>;
+    fn os_supported(&self) -> bool;
+    fn pending(&self) -> Option<bool>;
+    fn terminal_active(&self) -> bool;
+    fn transaction(&self) -> Option<maintenance::Transaction>;
+    fn installed_hash(&self) -> Option<String>;
+    fn verify_installed(&self, trust: &Trust) -> bool;
+    fn ready(&self) -> bool;
+    fn inspect_image(&self, dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Reason>;
+    fn handoff(&self, dir: &Path, attempt: &Attempt, lease: &mut Lease) -> Result<(), Reason>;
+    fn late_check(&self);
+}
+
+impl UpdateHost for Account {
+    fn request(
+        &self,
+        url: &Url,
+        limit: u64,
+        headers: &Path,
+        body: &mut dyn Write,
+    ) -> Result<(), Reason> {
+        request(url, limit, headers, body)
+    }
+
+    fn os_supported(&self) -> bool {
+        installed_os_supported()
+    }
+
+    fn pending(&self) -> Option<bool> {
+        self.update_pending().ok()
+    }
+
+    fn terminal_active(&self) -> bool {
+        maintenance::terminal_active(self)
+    }
+
+    fn transaction(&self) -> Option<maintenance::Transaction> {
+        maintenance::transaction(self).ok().flatten()
+    }
+
+    fn installed_hash(&self) -> Option<String> {
+        bundle_hash(Path::new(APP))
+    }
+
+    fn verify_installed(&self, trust: &Trust) -> bool {
+        verify_signing(Path::new(APP), trust)
+    }
+
+    fn ready(&self) -> bool {
+        ready(self)
+    }
+
+    fn inspect_image(&self, dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Reason> {
+        inspect_image(dir, offer, trust)
+    }
+
+    fn handoff(&self, dir: &Path, attempt: &Attempt, lease: &mut Lease) -> Result<(), Reason> {
+        let home = settings::account_home(self.uid).map_err(|_| Reason::Refused)?;
+        let mut child = detached(&home, dir, attempt, &lease.file).map_err(|_| Reason::Refused)?;
+        lease.transferred = true;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+
+    fn late_check(&self) {
+        if let Ok(home) = settings::account_home(self.uid) {
+            let _ = command("/bin/bash")
+                .env("HOME", home)
+                .args([SCRIPT, "check"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
         }
     }
 }
@@ -626,6 +740,38 @@ fn poll(state: &Updater, consent: Option<&str>) -> Option<Display> {
     let trust = Trust::parse(TRUST)?;
     installed_health::require_canonical().ok()?;
     let account = Account::current().ok()?;
+    poll_with(
+        state,
+        consent,
+        &account,
+        &trust,
+        Installation {
+            base: &account.maintenance_dir(),
+            uid: account.uid,
+            version: super::release_version(),
+        },
+        SystemTime::now,
+    )
+}
+
+struct Installation<'a> {
+    base: &'a Path,
+    uid: u32,
+    version: &'a str,
+}
+
+fn poll_with(
+    state: &Updater,
+    consent: Option<&str>,
+    host: &impl UpdateHost,
+    trust: &Trust,
+    Installation {
+        base,
+        uid,
+        version: installed,
+    }: Installation<'_>,
+    now: impl FnOnce() -> SystemTime,
+) -> Option<Display> {
     let mut state = if consent.is_some() {
         state.0.lock().ok()?
     } else {
@@ -634,67 +780,57 @@ fn poll(state: &Updater, consent: Option<&str>) -> Option<Display> {
             Err(_) => return Some(Display::Busy),
         }
     };
-    let base = account.maintenance_dir();
     let dir = base.join("in-app-update");
-    let pending = account.update_pending().ok()?;
+    let pending = host.pending()?;
     if pending {
-        if let Some(attempt) =
-            read::<Attempt>(&dir, "attempt.json", account.uid).filter(Attempt::valid)
-        {
+        if let Some(attempt) = read::<Attempt>(&dir, "attempt.json", uid).filter(Attempt::valid) {
             if state.reconciled.as_ref() != Some(&attempt.attempt_id)
-                && attempt.version == super::release_version()
-                && !maintenance::terminal_active(&account)
-                && maintenance::transaction(&account)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|tx| {
-                        tx.command == "update"
-                            && tx.phase == "start"
-                            && tx.id == attempt.attempt_id
-                            && tx.version == attempt.version
-                    })
-                && bundle_hash(Path::new(APP)).as_ref() == Some(&attempt.candidate_hash)
-                && ready(&account)
-                && verify_signing(Path::new(APP), &trust)
+                && attempt.version == installed
+                && !host.terminal_active()
+                && host.transaction().is_some_and(|tx| {
+                    tx.command == "update"
+                        && tx.phase == "start"
+                        && tx.id == attempt.attempt_id
+                        && tx.version == attempt.version
+                })
+                && host.installed_hash().as_ref() == Some(&attempt.candidate_hash)
+                && host.ready()
+                && host.verify_installed(trust)
             {
                 state.reconciled = Some(attempt.attempt_id);
-                let _ = command("/bin/bash")
-                    .env("HOME", settings::account_home(account.uid).ok()?)
-                    .args([SCRIPT, "check"])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+                host.late_check();
             }
         }
         return Some(Display::HandedOff);
     }
-    private_dir(&base, account.uid)?;
-    private_dir(&dir, account.uid)?;
-    let Some(lease) = lock(&dir.join("lease"), account.uid) else {
+    private_dir(base, uid)?;
+    private_dir(&dir, uid)?;
+    let Some(mut lease) = lock(&dir.join("lease"), uid) else {
         return Some(Display::HandedOff);
     };
-    let installed = super::release_version();
     let mut restored = None;
     if dir.join("attempt.json").symlink_metadata().is_ok() {
-        let Some(attempt) =
-            read::<Attempt>(&dir, "attempt.json", account.uid).filter(Attempt::valid)
+        let Some(attempt) = read::<Attempt>(&dir, "attempt.json", uid).filter(Attempt::valid)
         else {
             return Some(Display::HandedOff);
         };
-        let result = read::<ResultRecord>(&dir, "result.json", account.uid);
-        if attempt.version == installed && bundle_hash(Path::new(APP))? == attempt.candidate_hash {
+        let result = read::<ResultRecord>(&dir, "result.json", uid);
+        if attempt.version == installed && host.installed_hash()? == attempt.candidate_hash {
             // A successful late check may have retired the journal without a result record.
-            if !ready(&account) {
+            if !host.ready() {
                 return Some(Display::HandedOff);
             }
             cleanup(&dir);
+            state.offer = None;
+            state.failure = None;
+            state.checked = None;
         } else if let Some(result) = result.filter(|r| {
             r.attempt_id == attempt.attempt_id
                 && r.version == attempt.version
                 && r.unchanged_and_usable
                 && !matches!(r.reason, Reason::Ready)
         }) {
-            if bundle_hash(Path::new(APP))? != attempt.installed_hash || !ready(&account) {
+            if host.installed_hash()? != attempt.installed_hash || !host.ready() {
                 state.failure = None;
                 return Some(Display::HandedOff);
             }
@@ -706,16 +842,14 @@ fn poll(state: &Updater, consent: Option<&str>) -> Option<Display> {
             // abort plus the original ready identity permits a fresh offer, but
             // does not fabricate an in-app refusal record.
             let transaction = base.join("transactions").join(&attempt.attempt_id);
-            let aborted =
-                read::<maintenance::Transaction>(&transaction, "finished.json", account.uid)
-                    .is_some_and(|tx| {
-                        tx.command == "update"
-                            && tx.phase == "abort"
-                            && tx.id == attempt.attempt_id
-                            && tx.version == attempt.version
-                    });
-            if aborted && bundle_hash(Path::new(APP))? == attempt.installed_hash && ready(&account)
-            {
+            let aborted = read::<maintenance::Transaction>(&transaction, "finished.json", uid)
+                .is_some_and(|tx| {
+                    tx.command == "update"
+                        && tx.phase == "abort"
+                        && tx.id == attempt.attempt_id
+                        && tx.version == attempt.version
+                });
+            if aborted && host.installed_hash()? == attempt.installed_hash && host.ready() {
                 cleanup(&dir);
             } else {
                 return Some(Display::HandedOff);
@@ -729,31 +863,28 @@ fn poll(state: &Updater, consent: Option<&str>) -> Option<Display> {
     }
     if let Some(id) = consent {
         let Some(offer) = state.offer.clone().filter(|offer| offer.id == id) else {
-            return Some(state.render());
+            return Some(state.render(installed));
         };
-        if !ready(&account)
-            || maintenance::terminal_active(&account)
-            || bundle_hash(Path::new(APP))? != offer.installed_hash
+        if !host.ready() || host.terminal_active() || host.installed_hash()? != offer.installed_hash
         {
             return Some(Display::HandedOff);
         }
         cleanup(&dir);
         state.failure = None;
         let attempt_id = uuid();
-        let home = settings::account_home(account.uid).ok()?;
         let attempt_result = (|| {
-            let current = feed(&trust, &dir, &offer.installed_hash)?;
+            let current = feed(host, trust, &dir, &offer.installed_hash)?;
             if current.id != offer.id {
                 if newer(&current.manifest.version, &offer.manifest.version) {
-                    state.adopt(current);
+                    state.adopt(current, installed);
                     return Ok(false);
                 }
                 return Err(Reason::Verification);
             }
-            let hash = candidate(&dir, &offer, &trust)?;
-            if account.update_pending().ok() != Some(false)
-                || bundle_hash(Path::new(APP)).as_ref() != Some(&offer.installed_hash)
-                || !verify_signing(Path::new(APP), &trust)
+            let hash = candidate(host, &dir, &offer, trust)?;
+            if host.pending() != Some(false)
+                || host.installed_hash().as_ref() != Some(&offer.installed_hash)
+                || !host.verify_installed(trust)
             {
                 return Ok(true);
             }
@@ -768,10 +899,7 @@ fn poll(state: &Updater, consent: Option<&str>) -> Option<Display> {
                 return Err(Reason::Refused);
             }
             record(&dir, "attempt.json", &attempt).ok_or(Reason::Refused)?;
-            let mut child = detached(&home, &dir, &attempt, &lease).map_err(|_| Reason::Refused)?;
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
+            host.handoff(&dir, &attempt, &mut lease)?;
             Ok(true)
         })();
         match attempt_result {
@@ -779,9 +907,9 @@ fn poll(state: &Updater, consent: Option<&str>) -> Option<Display> {
             Ok(false) => cleanup(&dir),
             Err(reason) => {
                 cleanup(&dir);
-                if ready(&account)
-                    && account.update_pending().ok() == Some(false)
-                    && bundle_hash(Path::new(APP)).as_ref() == Some(&offer.installed_hash)
+                if host.ready()
+                    && host.pending() == Some(false)
+                    && host.installed_hash().as_ref() == Some(&offer.installed_hash)
                 {
                     let failure = ResultRecord {
                         attempt_id: attempt_id.clone(),
@@ -807,15 +935,15 @@ fn poll(state: &Updater, consent: Option<&str>) -> Option<Display> {
             }
         }
     } else {
-        let now = SystemTime::now();
+        let now = now();
         if due(state.checked, now) {
             state.checked = Some(now);
-            let hash = bundle_hash(Path::new(APP))?;
-            if let Ok(offer) = feed(&trust, &dir, &hash) {
+            let hash = host.installed_hash()?;
+            if let Ok(offer) = feed(host, trust, &dir, &hash) {
                 if restored.as_ref().is_none_or(|(attempt, _)| {
                     newer(&offer.manifest.version, &attempt.version) || offer.id == attempt.offer_id
                 }) {
-                    state.adopt(offer);
+                    state.adopt(offer, installed);
                 }
             }
         }
@@ -835,7 +963,7 @@ fn poll(state: &Updater, consent: Option<&str>) -> Option<Display> {
             }
         }
     }
-    Some(state.render())
+    Some(state.render(installed))
 }
 
 #[tauri::command]
@@ -869,6 +997,9 @@ pub async fn open_release_changelog<R: Runtime>(
     .await
     .map_err(|_| "browser-unavailable")?
 }
+
+#[cfg(test)]
+mod flow_tests;
 
 #[cfg(test)]
 mod tests {

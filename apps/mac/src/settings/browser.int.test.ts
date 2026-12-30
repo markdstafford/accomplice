@@ -8,11 +8,13 @@ import {
 } from 'playwright-core';
 import { build } from 'vite';
 import { afterAll, beforeAll, expect, test } from 'vitest';
+import type { createSettingsFixture } from './fixture.test-support.js';
 import type { createLiveViewsFixture } from './live-views.test-support.js';
 
 declare global {
   interface Window {
     viewFixture: ReturnType<typeof createLiveViewsFixture>;
+    updateFixture: ReturnType<typeof createSettingsFixture>['updateFixture'];
   }
 }
 
@@ -189,6 +191,169 @@ test.each([
     }
   },
 );
+
+test('in-app toolbar omits missing offers and links a single release to the fixed changelog action', async () => {
+  const page = await browser.newPage();
+  try {
+    await open(page, 'light', 'regular', 'inter');
+    const trigger = page.getByRole('button', { name: 'Update', exact: true });
+    await page.waitForFunction(() => window.updateFixture.checks() > 0);
+    expect(await trigger.count()).toBe(0);
+    await open(page, 'light', 'regular', 'inter', { update: 'single' });
+    await keyboardClick(trigger);
+    const panel = page.getByRole('dialog', {
+      name: 'Accomplice 1.0.2 is available',
+    });
+    const notes = panel.getByRole('region', { name: 'Release notes' });
+    await notes.getByText('2000-01-03').waitFor();
+    expect(
+      await notes.getByText('Accomplice 1.0.2', { exact: true }).count(),
+    ).toBe(0);
+    const changelog = panel.getByRole('button', { name: 'Full changelog' });
+    expect(await changelog.locator('svg.lucide-external-link').count()).toBe(1);
+    await keyboardClick(changelog);
+    expect(
+      await page.evaluate(() => window.updateFixture.changelogCalls()),
+    ).toEqual([[]]);
+    expect(await page.evaluate(() => window.updateFixture.attempts())).toBe(0);
+  } finally {
+    await page.close();
+  }
+});
+
+test.each(['menu', 'dialog'] as const)(
+  'in-app failure waits for a %s and preserves the list without reopening on reload',
+  async (overlay) => {
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 720 },
+      reducedMotion: 'reduce',
+    });
+    try {
+      await page.clock.install();
+      await open(page, 'light', 'compact', 'inter', {
+        update: 'single',
+        longAll: '1',
+      });
+      await button(page, 'All conversations').click();
+      const list = page.getByRole('listbox', { name: 'Conversations' });
+      const selected = list.getByRole('option').filter({
+        has: page.getByText('Extra review 12', { exact: true }),
+      });
+      await selected.evaluate((node) =>
+        node.scrollIntoView({ block: 'center', behavior: 'instant' }),
+      );
+      await selected.click();
+      const preview = page.getByText('Preview for Extra review 12', {
+        exact: true,
+      });
+      await preview.waitFor();
+      const mounted = await list.elementHandle();
+      const offset = await list.evaluate((node) => node.scrollTop);
+      expect(offset).toBeGreaterThan(0);
+
+      if (overlay === 'menu') await button(page, 'More').click();
+      else
+        await page.evaluate(() =>
+          (
+            window as unknown as { openNativeShortcuts(): void }
+          ).openNativeShortcuts(),
+        );
+      const other =
+        overlay === 'menu'
+          ? page.getByRole('menu', { name: 'More', exact: true })
+          : page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+      const panel = page.getByRole('dialog', {
+        name: 'Accomplice wasn’t updated',
+      });
+      const failed = page.getByRole('button', {
+        name: 'Update failed',
+        exact: true,
+        includeHidden: true,
+      });
+      await other.waitFor();
+      await page.evaluate(() => window.updateFixture.failure());
+      await page.clock.fastForward(30_000);
+      await failed.waitFor();
+      await page.evaluate(
+        () =>
+          new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          ),
+      );
+      expect(await panel.count()).toBe(0);
+      await page.keyboard.press('Escape');
+      await other.waitFor({ state: 'hidden' });
+      await panel.waitFor();
+      expect(await list.evaluate((node, old) => node === old, mounted)).toBe(
+        true,
+      );
+      expect(await list.evaluate((node) => node.scrollTop)).toBe(offset);
+      expect(await selected.getAttribute('aria-selected')).toBe('true');
+      expect(await preview.count()).toBe(1);
+      await keyboardClick(panel.getByRole('button', { name: 'Not now' }));
+      await page.evaluate(() => {
+        const url = new URL(location.href);
+        url.searchParams.set('update', 'failed');
+        history.replaceState(null, '', url);
+      });
+      await page.reload();
+      await failed.waitFor();
+      await page.evaluate(
+        () =>
+          new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          ),
+      );
+      expect(await panel.count()).toBe(0);
+      await keyboardClick(failed);
+      await panel.waitFor();
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+test('in-app failure clears on retry, success and replacement by a newer offer', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.clock.install();
+    await open(page, 'light', 'regular', 'inter', { update: 'failed' });
+    const failed = page.getByRole('button', {
+      name: 'Update failed',
+      exact: true,
+    });
+    const trigger = page.getByRole('button', { name: 'Update', exact: true });
+    const failure = page.getByRole('dialog', {
+      name: 'Accomplice wasn’t updated',
+    });
+    await failure.waitFor();
+    await keyboardClick(failure.getByRole('button', { name: 'Try again' }));
+    await page
+      .getByRole('status')
+      .filter({ hasText: 'Preparing update…' })
+      .waitFor();
+    expect(await failed.count()).toBe(0);
+    await trigger.waitFor();
+    await page.evaluate(() => window.updateFixture.finishRetry());
+    await trigger.waitFor({ state: 'hidden' });
+    expect(await failed.count()).toBe(0);
+
+    await page.evaluate(() => window.updateFixture.failure(2));
+    await page.clock.fastForward(30_000);
+    await failure.waitFor();
+    await page.evaluate(() => window.updateFixture.newer());
+    await page.clock.fastForward(30_000);
+    await trigger.waitFor();
+    expect(await failed.count()).toBe(0);
+    const offer = page.getByRole('dialog', {
+      name: 'Accomplice 1.0.3 is available',
+    });
+    await offer.getByText('A newer improvement.').waitFor();
+    expect(await page.evaluate(() => window.updateFixture.attempts())).toBe(1);
+  } finally {
+    await page.close();
+  }
+});
 
 test.each([1280, 900, 680, 360])(
   'first run and Profile are keyboard accessible without horizontal scroll at %s px',

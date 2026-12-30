@@ -20,6 +20,9 @@ existing numbered coordinator.
   signed offer again on consent, and #259 still owns drain, exchange and recovery.
 - The child inherits a private lease across its detached session and the pinned
   coordinator exec. A lost process or IPC reply is not an unchanged result.
+- The owner checks the immutable releases setting before dispatch. Publish verifies
+  immutability on the promoted release through the releases API; no workflow job gets
+  a repository administration token.
 
 **Constraints:** No runtime pin or feed overrides; incomplete reviewed trust
 disables discovery. No new daemon, service endpoint, or migration. Manual CI

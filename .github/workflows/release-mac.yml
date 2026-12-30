@@ -11,6 +11,11 @@ on:
         description: Successful full CI run ID for this tag's commit on main
         required: true
         type: string
+      immutable_releases_enabled:
+        description: I verified that immutable releases are enabled in repository settings
+        required: true
+        type: boolean
+        default: false
 
 permissions: {}
 concurrency:
@@ -19,6 +24,7 @@ concurrency:
 
 env:
   RELEASE_TAG: ${{ inputs.tag }}
+  IMMUTABLE_RELEASES_ENABLED: ${{ inputs.immutable_releases_enabled }}
   NX_DAEMON: 'false'
 
 jobs:

@@ -49,8 +49,10 @@
 
 - `tools/mac/release-pipeline.mjs` qualifies a protected tag against exact-attempt full
   main CI, verifies published history and drafts, and orchestrates signing and draft
-  promotion. `release-notes.mjs` owns stable version order, changelog parsing, and the
-  bounded history; `release-hosted.sh` owns disposable hosted Keychain setup.
+  promotion. The owner confirms immutable releases at dispatch; Publish checks the
+  promoted release with the normal releases API. `release-notes.mjs` owns stable
+  version order, changelog parsing, and the bounded history; `release-hosted.sh`
+  owns disposable hosted Keychain setup.
 - `tools/mac/release-trust.json` is the reviewed public pin set. The standalone signed
   helper is only the first-release seed; `helper-continuity.mjs` checks the exact signed
   bytes before reuse and from the mounted result. Later releases use the immediately
@@ -58,9 +60,16 @@
 - `apps/mac/src-tauri/release-feed` authenticates the exact envelope bytes before decoding
   the manifest. Its CLI is the offline verifier; `connection/update.rs` is the installed
   single-flight client and is the only IPC owner of asset downloads and staging.
+  `connection/update/flow_tests.rs` supplies a fake host and disposable signed feed
+  to the same poll and staging logic. Production still uses only the compiled pins,
+  fixed GitHub URLs, and canonical bundle.
 - `tools/reingestion/{installed,numbered}.sh` binds in-app attempts before opening its
   existing journal and records fixed outcomes. The private `in-app-update` lease survives
   the window exit; the journal, not a GUI presentation record, owns replacement.
+  Native explicitly unlocks an untransferred lease so a concurrent fork cannot
+  delay its release until exec.
+  The installed-script suite checks definition loading even on Linux, without running
+  any command from the installer.
 - `apps/mac/src/shell/release-update.tsx` presents native results in the shell toolbar;
   `PopoverBody` and `PopoverFooter` add shared scrolling-body and wrapping-footer
   slots. `tools/verify/mac-qualification.mjs` rejects a green manual native job that

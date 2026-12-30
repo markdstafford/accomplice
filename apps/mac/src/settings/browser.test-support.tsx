@@ -15,6 +15,7 @@ const {
   openNativeShortcuts,
   fixtureReads,
   topicReads,
+  updateFixture,
   viewFixture,
 } = createSettingsFixture(
   query,
@@ -35,6 +36,7 @@ Object.assign(window, {
   openNativeShortcuts,
   fixtureReads,
   topicReads,
+  updateFixture,
   viewFixture,
 });
 

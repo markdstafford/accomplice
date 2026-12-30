@@ -152,7 +152,7 @@ export function ReleaseUpdate({
       cancelAnimationFrame(frame);
       // Let Radix's previous surface release focus before opening this one.
       frame = requestAnimationFrame(() => {
-        if (!failure || (!open && interactiveOverlay())) return;
+        if (!failure || interactiveOverlay(content.current)) return;
         shown.current = failure.attemptId;
         try {
           localStorage.setItem(openedKey, failure.attemptId);
@@ -174,7 +174,7 @@ export function ReleaseUpdate({
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [failure, open, visible]);
+  }, [failure, visible]);
   if (!visible || (value.state !== 'available' && value.state !== 'failed'))
     return null;
   const offer = value.state === 'available' ? value : undefined;

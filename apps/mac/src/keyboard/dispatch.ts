@@ -30,10 +30,15 @@ export type Command = {
 };
 export type Commands = Partial<Record<CommandId, Command>>;
 
-export const interactiveOverlay = () =>
-  !!document.querySelector(
-    '[data-state="open"][role="dialog"]:not([data-preview]), [data-state="open"][role="menu"], [data-state="open"][role="listbox"]',
-  );
+export function interactiveOverlay(except?: HTMLElement | null) {
+  const selector =
+    '[data-state="open"][role="dialog"]:not([data-preview]), [data-state="open"][role="menu"], [data-state="open"][role="listbox"]';
+  return except
+    ? Array.from(document.querySelectorAll(selector)).some(
+        (el) => el !== except,
+      )
+    : document.querySelector(selector) !== null;
+}
 
 const editableTarget = (target: EventTarget | null) =>
   target instanceof HTMLElement &&

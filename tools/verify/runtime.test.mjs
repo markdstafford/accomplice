@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { Blocked } from './comparison.mjs';
 import { fixture, temporary, write } from './fixtures.mjs';
+import { verifyMacQualification } from './mac-qualification.mjs';
 import { runtime } from './runtime.mjs';
 
 function executable(dir, name, lines) {
@@ -324,3 +325,46 @@ test('concurrent checkouts install into separate private stores, not an inherite
     'leave the provider untouched',
   );
 });
+
+// The full run on main starts its Nx commands one at a time; pull requests run
+// them together. Both have to leave the counts that a release requires.
+for (const concurrent of [false, true])
+  test(
+    'the full Mac run qualifies from recorded counts, ' +
+      (concurrent ? 'concurrent' : 'one at a time'),
+    async (t) => {
+      const f = fixture(t);
+      f.write(
+        'node_modules/nx/dist/bin/nx.js',
+        `console.log(process.argv[3] === 'rust'
+          ? 'test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured\\n'.repeat(3)
+          : '\\x1b[2m      Tests \\x1b[22m \\x1b[32m267 passed\\x1b[39m | 1 skipped (268)');`,
+      );
+      f.write('script.mjs', "console.log('# pass 43\\n# skipped 0');");
+      const rt = runtime(f.cwd);
+      try {
+        rt.node('Installed-app script, on a made-up Mac', ['script.mjs']);
+        const runs = [
+          ['Full native service integration', ['run', 'service']],
+          ['Build web assets and run locked Rust checks', ['run', 'rust']],
+        ];
+        if (concurrent)
+          await rt.nxConcurrent(runs.map(([name, args]) => ({ name, args })));
+        else for (const run of runs) rt.nx(...run);
+        verifyMacQualification('sha', (group) => ({
+          comparisons: [{ head: 'sha' }],
+          groups: { [group]: { status: 'passed' } },
+          commands:
+            group === 'native-mac'
+              ? rt.evidence.commands
+              : [
+                  {
+                    name: 'Signed arm64 disk image and packaged service smoke',
+                  },
+                ],
+        }));
+      } finally {
+        rt.close();
+      }
+    },
+  );

@@ -1,5 +1,5 @@
 {
-  "updaterPublicKey": null,
+  "updaterPublicKey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUzRkExODVGQTJGNzExMkIKUldRckVmZWlYeGo2VTAyZFh3ZjVseGpmc3pGUS9TL2I5dTlXOGRwcElZdktVU2REMURHTHNHVmIK",
   "signingLeaf": "cb4bc789dd01ccc28a74e1c5c1b287b900a61a5d",
   "helperUrl": "https://raw.githubusercontent.com/markdstafford/accomplice/main/tools/mac/keychain-helper-v1",
   "helperSha256": "8e73dc4975c2ef10eb24a861a8930a23f584ca8e5c0d33d3118de184f45e2329",

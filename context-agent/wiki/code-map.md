@@ -253,6 +253,11 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `sources.test-support.ts` owns per-test processes, protocol fixtures and copies of a closed
   empty migrated database. The legacy migration and fresh import cases opt out. The large
   import test also reports time and enforces zero queued model work without setup.
+  Fixtures that call `buildApp` directly and probe `/health` (including
+  `sources.test-support.ts`, `history-process.test-support.mjs` and
+  `ai-process.test-support.mjs`) pass the dev version `0.0.0`. The versioned response
+  validator rejects labels like `test` or `fixture` and returns `500 internal_error`
+  even when the database is ready.
   The opt-in `view-read-import-profile.test-support.mjs` preload samples writer CPU
   for committed import pages without changing admission; see the
   [populated read proof](populated-view-read-proof.md#import-page-budget).
@@ -297,6 +302,26 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `apps/service/src/background-intent.ts` checks the same record at installed boot only;
   development ignores the intent but shares the account lock. `apps/mac/src/connection/controller.ts` handles the native lifecycle
   before HTTP, and `settings/background-service.tsx` provides the offline controls.
+  A maintenance hold shows the Terminal `installed.sh check` action in both the
+  window and Settings; only legacy offline preparation shows a start command.
+- `connection/maintenance.rs` supplies the pinned Terminal coordinator's checked
+  directory exchange, mount-root volume UUID plus folder inode identity for replay,
+  normal window quit, stop receipt and instance-bound start approval.
+- `tools/reingestion/numbered.sh` replays the journal under the fixed Terminal lock;
+  `numbered-files.mjs` handles durable records, recovery inventory and volume budgets.
+  Its product copy omits Claude sign-in pipes and sockets, and it copies and seals
+  symbolic links by their text without following them. The first update in
+  `installed.sh` keeps its legacy folder copy; `release-files.mjs` syncs its
+  contents without opening pipes. A copy failure before pointer publication
+  resumes the unchanged legacy app and confirms readiness.
+  `apps/service/src/replacement-stop.ts` gates replacement startup and publishes a receipt
+  only after boot's cleanup and writer checkpoint succeed.
+- `connection/installed_health.rs` qualifies numbered health against the registered
+  process birth time, executable mapping and loopback listener before and after the
+  authenticated request. The WebView uses this probe, not fallback SDK health, when
+  `connection_info` identifies a numbered release.
+- `tools/mac/release-version.mjs` validates the release build input. Bundle metadata,
+  the native `--release-version` command and the staged service manifest must agree.
 - `apps/service/src/launch-agent/` renders and registers the development job. The separate GUI
   test runs only when enabled in a disposable login account.
 - `tools/local-service-settings.json` is the source for the generated TypeScript and Rust
@@ -523,7 +548,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   [clean reingestion](clean-reingestion.md). `installed.sh` installs, updates and goes back for the
   signed app, and `spare-account.sh` tries it in a spare macOS account; both are tested in
   `tools/verify/reingestion-installed.test.mjs`, and the steps are in
-  [set up the installed app](installed-setup.md). `set-depth.mjs` uses a read-only
+  [set up the installed app](installed-setup.md). The fixture's fake remount
+  preloads a device-number override; its root `package.json` stops Node's
+  cwd-based preload lookup before it reads outside the fixture.
+  `set-depth.mjs` uses a read-only
   precheck and verified namespace readback; `service.mjs` adds a fixed authenticated
   installed mode through `tools/mac/read-installed-bearer.mjs`.
 
@@ -1530,14 +1558,21 @@ job and foreground replay reconcile generated work from that suffix. The separat
   resumable offline batches, finished-marker and whole-directory backup rotation,
   certification and guarded restore from the current pair only. Preparation
   and restore accept explicit prior migrations (`priorBrowseSchemas`); installed
-  boot still requires the current migration and its certificate. Restore
+  boot requires the expected migration and its certificate. Restore
   compares a verified scratch copy at the live migration index so newly recorded
-  lifecycle gates and Team evidence cannot be lost. The bundled `prepare-browse-routing.ts` entry point is
-  separate from service startup.
+  lifecycle gates and Team evidence cannot be lost. The bundled `prepare-browse-routing.ts`
+  entry point is separate from service startup. Its `prepare-numbered-offline.ts`
+  commands take both ownership locks, require the v1 hold and check the storage
+  floor before saving a snapshot or turning AI off in a staged restore.
   Native installed control checks the hold and stopped job before dispatch;
   `connection/intent.rs` reads the private status record without taking that
   control lock. The existing offline Background Service surface gives
   ordered commands. See [current verification limits](browse-routing.md).
+- `packages/store/src/storage-release.ts` owns the narrow installed writer transaction
+  for migration 0053 and later floor raises. Enrollment carries the verified Browse
+  certificate to the new schema hash in the same commit: 0053 does not change Browse
+  inputs. `prepareNumberedStorage` reuses the Browse restore check for a startup
+  snapshot before authorizing the floor.
 - `apps/service/src/sources/browse-scale-{seed,process,probe}.test-support.mjs`
   builds offline templates and separate full replay oracles, then launches
   fresh authenticated HTTP probes. The two integration files keep the cold

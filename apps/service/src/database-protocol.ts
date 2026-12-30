@@ -160,6 +160,8 @@ export interface SourceDatabase {
 
 export interface DatabaseStartup {
   filename: string;
+  throughMigration?: number;
+  checkpointOnClose?: boolean;
   slackHistoryPort?: MessagePort;
   slackPictureFixture?: true;
   slackLive?: { overlap?: number; testFaults?: true };

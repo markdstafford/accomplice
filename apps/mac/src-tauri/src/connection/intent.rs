@@ -119,6 +119,33 @@ impl Account {
         decode(&contents)
     }
 
+    pub(super) fn data_dir(&self) -> &std::path::Path {
+        &self.directory
+    }
+
+    pub(super) fn maintenance_dir(&self) -> PathBuf {
+        self.directory.with_file_name("Accomplice-maintenance")
+    }
+
+    pub fn update_pending(&self) -> Result<bool, NativeError> {
+        let home = super::settings::account_home(self.uid)?;
+        let markers = [
+            self.directory
+                .with_file_name("Accomplice-maintenance")
+                .join("pending.json"),
+            home.join("accomplice-installed/updating"),
+        ];
+        for marker in markers {
+            match marker.symlink_metadata() {
+                // Even an unreadable or malformed record is a stop sign.
+                Ok(_) => return Ok(true),
+                Err(error) if error.kind() == ErrorKind::NotFound => (),
+                Err(_) => return Err(NativeError::InvalidBackgroundIntent),
+            }
+        }
+        Ok(false)
+    }
+
     pub fn preparation_required(&self) -> Result<bool, NativeError> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -166,6 +193,23 @@ impl Account {
         if !self.check_directory()? {
             return Err(NativeError::BackgroundStateUnavailable);
         }
+        let lock_directory = if super::release_version() == "0.0.0" {
+            self.directory.clone()
+        } else {
+            let fixed = self.directory.with_file_name("Accomplice-maintenance");
+            match std::fs::DirBuilder::new().mode(0o700).create(&fixed) {
+                Ok(()) => (),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
+                Err(_) => return Err(NativeError::BackgroundStateUnavailable),
+            }
+            let meta = fixed
+                .symlink_metadata()
+                .map_err(|_| NativeError::BackgroundStateUnavailable)?;
+            if !meta.is_dir() || !self.private(&meta) {
+                return Err(NativeError::BackgroundStateUnavailable);
+            }
+            fixed
+        };
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -173,7 +217,7 @@ impl Account {
             .truncate(false)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(self.directory.join("background-service.lock"))
+            .open(lock_directory.join("background-service.lock"))
             .map_err(|_| NativeError::BackgroundStateUnavailable)?;
         self.check_file(&file)?;
         let deadline = Instant::now() + Duration::from_secs(3);

@@ -221,6 +221,34 @@ export function checkCompatibility(before: OpenApi, after: OpenApi): string[] {
               shape,
               `${at}: removed response media type ${status} ${media}`,
             );
+            // The install handoff deliberately changes the legacy capability
+            // probe. Only exempt that one transition, not versioned health
+            // responses or the 401/403 contract.
+            if (
+              at === 'GET /health' &&
+              media === 'application/json' &&
+              (status === '200' || status === '503') &&
+              !before.components.schemas.health_200?.properties
+                ?.contractVersion &&
+              after.components.schemas.health_200?.properties?.contractVersion
+                ?.const === 1
+            ) {
+              if (status === '503') {
+                const oldError = before.components.schemas.health_503_error;
+                const newError = after.components.schemas.health_503_error;
+                need(newError, `${at}: removed health error response`);
+                if (oldError)
+                  compareSchema(
+                    before,
+                    after,
+                    oldError,
+                    newError!,
+                    `${at} 503 error`,
+                    'response',
+                  );
+              }
+              return;
+            }
             compareSchema(
               before,
               after,

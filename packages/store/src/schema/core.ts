@@ -9,6 +9,15 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
 
+export const storageRelease = sqliteTable(
+  'storage_release',
+  {
+    id: integer().primaryKey(),
+    minimumWriterVersion: text('minimum_writer_version').notNull(),
+  },
+  (table) => [check('storage_release_singleton', sql`${table.id} = 1`)],
+);
+
 export const meta = sqliteTable(
   'meta',
   {

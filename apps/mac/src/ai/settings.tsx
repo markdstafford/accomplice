@@ -108,6 +108,7 @@ function Page({
   catalog,
   refresh,
   reportBusy,
+  recoveredUpdate,
   children,
 }: {
   client: RestClient;
@@ -115,6 +116,7 @@ function Page({
   catalog: Parameters<typeof ProviderList>[0]['catalog'];
   refresh: Refresh;
   reportBusy: ((busy: boolean) => void) | undefined;
+  recoveredUpdate?: boolean | undefined;
   children: ReactNode;
 }) {
   const { configuration, connections, profiles, endpoints } = data;
@@ -206,6 +208,12 @@ function Page({
           )
         );
       })}
+      {recoveredUpdate && !enabled && (
+        <Banner tone="warn">
+          Some checks may run again, and you may be charged again. Your daily
+          limit still applies.
+        </Banner>
+      )}
       <Switch
         label="Use AI"
         checked={enabled}
@@ -315,11 +323,13 @@ export function AiSettings({
   accessEpoch = 0,
   timeline,
   reportBusy,
+  recoveredUpdate,
 }: {
   session: Session | undefined;
   healthy: boolean;
   cache: QueryClient;
   /** A choice is being saved. */
+  recoveredUpdate?: boolean | undefined;
   reportBusy?: (busy: boolean) => void;
   accessEpoch?: number;
   timeline?: TimelineEnvironment;
@@ -343,6 +353,7 @@ export function AiSettings({
       {session && settings.data && (
         <div inert={!healthy}>
           <Page
+            recoveredUpdate={recoveredUpdate}
             key={session.id}
             reportBusy={reportBusy}
             client={session.client}

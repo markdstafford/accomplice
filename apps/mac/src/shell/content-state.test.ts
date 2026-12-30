@@ -125,3 +125,53 @@ test.each([{ importing: undefined }, { ai: undefined }])(
     expect(emptyState({ ...todo, ...change })).toMatchObject({ pending: true });
   },
 );
+
+const state: ConnectionState = {
+  phase: 'unavailable',
+  healthy: false,
+  session: undefined,
+};
+const view = { status: 'held' } as const;
+
+test('update shows the phase-specific copy and guidance for a proved older copy', () => {
+  for (const [phase, detail] of [
+    ['saving-copy', 'Saving a copy of your data…'],
+    ['getting-ready', 'Getting your data ready…'],
+  ] as const) {
+    expect(
+      contentState(
+        { ...state, replacement: { state: phase, version: '1.2.0' } },
+        view,
+      ),
+    ).toMatchObject({ title: 'Updating to Accomplice 1.2.0', detail });
+  }
+  expect(
+    contentState({ ...state, replacement: { state: 'wrong-copy' } }, view),
+  ).toMatchObject({
+    detail:
+      'The update is installed and your data is safe. Quit Accomplice, restart your Mac, then open it from Applications.',
+  });
+});
+
+test('migration failure only calls the saved copy safe if verification was recorded', () => {
+  expect(
+    contentState(
+      { ...state, replacement: { state: 'migration-failed' } },
+      view,
+    ),
+  ).toMatchObject({
+    detail: 'Check the saved copy before going back to the previous version.',
+  });
+  expect(
+    contentState(
+      {
+        ...state,
+        replacement: { state: 'migration-failed', backupVerified: true },
+      },
+      view,
+    ),
+  ).toMatchObject({
+    detail:
+      'The copy saved before the update is safe. You can go back to the previous version and keep working.',
+  });
+});

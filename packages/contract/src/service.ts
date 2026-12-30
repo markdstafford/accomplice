@@ -14,11 +14,42 @@ export const secretParams = z.strictObject({ name: identifier });
 export const configBody = z.strictObject({ value: z.json() });
 export const secretBody = z.strictObject({ value: z.string().min(1) });
 
-export const healthResponse = z.object({
-  status: z.enum(['starting', 'ready']),
-  version: z.string().min(1),
-  database: z.enum(['ok', 'unavailable']),
+export const releaseVersionPattern =
+  /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?![\s\S])/;
+const healthVersion = {
+  version: z.string().regex(releaseVersionPattern),
+  contractVersion: z.literal(1),
+};
+export const healthFailureReason = z.enum([
+  'backup_failed',
+  'migration_failed',
+  'downgrade_blocked',
+  'storage_floor_invalid',
+  'startup_failed',
+]);
+export const readyHealthResponse = z.strictObject({
+  ...healthVersion,
+  status: z.literal('ready'),
+  database: z.literal('ok'),
 });
+export const unavailableHealthResponse = z.union([
+  z.strictObject({
+    ...healthVersion,
+    status: z.enum(['starting', 'updating']),
+    database: z.literal('unavailable'),
+  }),
+  z.strictObject({
+    ...healthVersion,
+    status: z.literal('error'),
+    database: z.literal('unavailable'),
+    reason: healthFailureReason,
+  }),
+]);
+export const healthResponse = z.union([
+  readyHealthResponse,
+  unavailableHealthResponse,
+]);
+export type HealthFailureReason = z.infer<typeof healthFailureReason>;
 export const configRecordResponse = z.object({
   namespace: identifier,
   key: identifier,

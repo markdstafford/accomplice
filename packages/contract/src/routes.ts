@@ -37,7 +37,8 @@ import {
   configNamespaceParams,
   configRecordResponse,
   errorResponse,
-  healthResponse,
+  readyHealthResponse,
+  unavailableHealthResponse,
   secretBody,
   secretParams,
   secretResponse,
@@ -178,7 +179,10 @@ export const routes = {
     operationId: 'health',
     method: 'GET',
     path: '/health',
-    responses: { 200: json(healthResponse), 503: json(healthResponse) },
+    responses: {
+      200: json(readyHealthResponse),
+      503: json(unavailableHealthResponse),
+    },
   }),
   listConfig: endpoint({
     operationId: 'listConfig',

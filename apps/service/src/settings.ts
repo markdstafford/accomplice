@@ -3,6 +3,7 @@ import {
   constants,
   fchmodSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   realpathSync,
@@ -18,6 +19,21 @@ import { DEFAULT_PORT } from './local-service-settings.generated.js';
 export { DEFAULT_PORT, LOOPBACK } from './local-service-settings.generated.js';
 export const canonicalDirectory = (home: string) =>
   join(home, 'Library/Application Support/Accomplice');
+export const maintenanceDirectory = (home: string) =>
+  join(home, 'Library/Application Support/Accomplice-maintenance');
+
+export function privateMaintenanceDirectory(home: string): string {
+  const directory = maintenanceDirectory(home);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(directory);
+  if (
+    !stat.isDirectory() ||
+    stat.uid !== process.getuid?.() ||
+    stat.mode & 0o077
+  )
+    throw new Error('Expected a private maintenance directory');
+  return directory;
+}
 
 const settingsSchema = z.object({
   ACCOMPLICE_DATA_DIR: z

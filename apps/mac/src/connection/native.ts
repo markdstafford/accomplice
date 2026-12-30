@@ -1,6 +1,11 @@
+import type { HealthResponse } from '@accomplice/contract';
+
 export interface ConnectionInfo {
   baseUrl: string;
   secret: string | null;
+  installedRelease?: string;
+  replacementPending?: boolean;
+  recoveredUpdate?: boolean;
 }
 
 export type PowerEvent = 'will-sleep' | 'did-wake';
@@ -31,9 +36,14 @@ export interface NativeClient {
   removeBackgroundService?(): Promise<void>;
   setupBackgroundService?(): Promise<void>;
   openLoginItems?(): Promise<void>;
-  copyStartCommand?(): Promise<void>;
   connectionInfo(): Promise<ConnectionInfo>;
   startService(): Promise<void>;
+  replacementDisplay?(): Promise<{
+    savingVersion?: string | null;
+    backupVerified: boolean;
+  }>;
+  installedHealth?(): Promise<HealthResponse | null>;
+  showInApplications?(): Promise<void>;
   openSource?(url: string): Promise<void>;
   openSourcePlace?(url: string): Promise<void>;
   openMarkdownLink?(url: string): Promise<void>;
@@ -83,14 +93,20 @@ export const nativeClient: NativeClient = {
   async openLoginItems() {
     await tauri().core.invoke('open_login_items');
   },
-  async copyStartCommand() {
-    await tauri().core.invoke('copy_start_command');
-  },
   async connectionInfo() {
     return tauri().core.invoke('connection_info');
   },
   async startService() {
     return tauri().core.invoke('start_service');
+  },
+  async replacementDisplay() {
+    return tauri().core.invoke('replacement_display');
+  },
+  async installedHealth() {
+    return tauri().core.invoke('installed_health');
+  },
+  async showInApplications() {
+    await tauri().core.invoke('show_in_applications');
   },
   async openSource(url) {
     await tauri().core.invoke('open_source', { url });

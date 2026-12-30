@@ -1,0 +1,132 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Sqlite from 'better-sqlite3';
+import { afterEach, expect, test } from 'vitest';
+import { ApplicationDatabase } from './database.js';
+import {
+  authorizeInstalledRelease,
+  compareReleaseVersions,
+  inspectInstalledRelease,
+  priorReleaseSchema,
+} from './storage-release.js';
+
+let root: string | undefined;
+function fixture() {
+  root = mkdtempSync(join(tmpdir(), 'release-floor-'));
+  const file = join(root, 'test.sqlite');
+  const store = new ApplicationDatabase(file);
+  try {
+    store.migrate(undefined, priorReleaseSchema);
+  } finally {
+    store.close();
+  }
+  return file;
+}
+
+afterEach(() => {
+  if (root) rmSync(root, { recursive: true, force: true });
+  root = undefined;
+});
+
+test('enrollment publishes the schema fence and floor together', () => {
+  const filename = fixture();
+  const db = new Sqlite(filename);
+  try {
+    db.exec(`
+      CREATE TRIGGER fail_enrollment BEFORE INSERT ON __drizzle_migrations
+      BEGIN SELECT RAISE(ABORT, 'injected schema publication failure'); END
+    `);
+    expect(() => authorizeInstalledRelease(filename, '1.0.0')).toThrow();
+    expect(inspectInstalledRelease(filename, '1.0.0')).toEqual({
+      index: priorReleaseSchema,
+      minimum: undefined,
+    });
+    expect(
+      db
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE name = 'storage_release'",
+        )
+        .get(),
+    ).toBeUndefined();
+    db.exec('DROP TRIGGER fail_enrollment');
+    authorizeInstalledRelease(filename, '1.0.0');
+    expect(inspectInstalledRelease(filename, '1.0.0')).toEqual({
+      index: priorReleaseSchema + 1,
+      minimum: '1.0.0',
+    });
+    const legacy = new ApplicationDatabase(filename, Date.now, {
+      readonly: true,
+    });
+    try {
+      expect(legacy.assertCompatibleSchema().index).not.toBe(
+        priorReleaseSchema,
+      );
+    } finally {
+      legacy.close();
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('the separate floor commit survives a later failed migration', () => {
+  const filename = fixture();
+  authorizeInstalledRelease(filename, '1.0.0');
+  authorizeInstalledRelease(filename, '2.0.0');
+  const db = new Sqlite(filename);
+  try {
+    expect(() =>
+      db
+        .transaction(() => {
+          db.exec('CREATE TABLE not_a_real_migration (id INTEGER)');
+          throw new Error('injected migration failure');
+        })
+        .immediate(),
+    ).toThrow('injected migration failure');
+    expect(() => inspectInstalledRelease(filename, '1.0.0')).toThrow(
+      'downgrade_blocked',
+    );
+    expect(() => authorizeInstalledRelease(filename, '1.0.0')).toThrow(
+      'downgrade_blocked',
+    );
+    expect(inspectInstalledRelease(filename, '2.0.0').minimum).toBe('2.0.0');
+    db.exec('DELETE FROM storage_release');
+    expect(() => inspectInstalledRelease(filename, '2.0.0')).toThrow(
+      'storage_floor_invalid',
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test('SemVer precedence is not lexical or affected by build metadata', () => {
+  expect(compareReleaseVersions('1.10.0', '1.9.9')).toBeGreaterThan(0);
+  expect(compareReleaseVersions('1.0.0-rc.9', '1.0.0-rc.10')).toBeLessThan(0);
+  expect(compareReleaseVersions('1.0.0', '1.0.0-rc.10')).toBeGreaterThan(0);
+  expect(compareReleaseVersions('1.0.0+one', '1.0.0+two')).toBe(0);
+  expect(() => compareReleaseVersions('1.0.0-01', '1.0.0')).toThrow(
+    'storage_floor_invalid',
+  );
+});
+
+test('writer shutdown cannot pass a busy checkpoint', () => {
+  const filename = fixture();
+  const writer = new ApplicationDatabase(filename);
+  const reader = new Sqlite(filename, { readonly: true });
+  const other = new Sqlite(filename);
+  try {
+    reader.exec('BEGIN');
+    reader.prepare('SELECT change_log_head FROM meta').get();
+    other.exec('UPDATE meta SET change_log_head = 1');
+    expect(() => writer.checkpointForReplacement()).toThrow(
+      'checkpoint did not finish',
+    );
+    reader.exec('ROLLBACK');
+    expect(() => writer.checkpointForReplacement()).not.toThrow();
+  } finally {
+    other.close();
+    reader.close();
+    writer.close();
+  }
+});

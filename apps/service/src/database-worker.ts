@@ -118,6 +118,8 @@ function send(message: Response): void {
 
 async function start({
   filename,
+  throughMigration,
+  checkpointOnClose,
   composition,
   jobFixture,
   aiFixtureCount,
@@ -242,7 +244,7 @@ async function start({
         conversationFixture && { fixtureRawWrite: true }),
     }));
     stage = 'migration';
-    db.migrate();
+    db.migrate(undefined, throughMigration);
     const coverage = db.readCommitted(browseCoverage);
     if (coverage?.through === 0 && !coverage.certification && !coverage.pending)
       db.transaction(certifyBrowseRouting);
@@ -1415,6 +1417,7 @@ async function start({
           .then(() => vectorWork.dispose())
           .then(() => {
             slackHistoryPort?.close();
+            if (checkpointOnClose) db.checkpointForReplacement();
             db.close();
             port!.close();
           })

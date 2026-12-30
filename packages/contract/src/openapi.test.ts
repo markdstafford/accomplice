@@ -1,8 +1,46 @@
 import { expect, test } from 'vitest';
 import { z } from 'zod';
-import { routes, type RouteDefinition } from './routes.js';
+import { routes, validateReply, type RouteDefinition } from './routes.js';
 import { checkCompatibility } from './compatibility.js';
 import { projectOpenApi } from './openapi.js';
+
+test('health rejects legacy, unversioned and status-mismatched replies', () => {
+  const ready = {
+    contractVersion: 1,
+    version: '1.2.3-rc.1',
+    status: 'ready',
+    database: 'ok',
+  };
+  expect(validateReply(routes.health, { status: 200, body: ready })).toEqual(
+    ready,
+  );
+  expect(() =>
+    validateReply(routes.health, { status: 503, body: ready }),
+  ).toThrow();
+  expect(() =>
+    validateReply(routes.health, {
+      status: 200,
+      body: { ...ready, contractVersion: undefined },
+    }),
+  ).toThrow();
+  expect(() =>
+    validateReply(routes.health, {
+      status: 200,
+      body: { ...ready, version: '1.02.3' },
+    }),
+  ).toThrow();
+  expect(
+    validateReply(routes.health, {
+      status: 503,
+      body: {
+        ...ready,
+        status: 'error',
+        database: 'unavailable',
+        reason: 'backup_failed',
+      },
+    }),
+  ).toMatchObject({ reason: 'backup_failed' });
+});
 
 test('the existing preview always includes timeline metadata and the exact account route is identity-only', () => {
   const document = projectOpenApi('released');
@@ -114,9 +152,8 @@ test('checks nested and resolved request/response schemas, variants and released
   incompatible.components.schemas.putConfig_body!.required!.push('extra');
   incompatible.components.schemas.putConfig_200!.properties!.updatedAtMs!.type =
     'string';
-  incompatible.components.schemas.health_200!.properties!.status!.enum = [
-    'ready',
-  ];
+  incompatible.components.schemas.getAccountParticipant_200!.properties!.kind!.enum =
+    ['person'];
   expect(checkCompatibility(baseline, incompatible)).toEqual(
     expect.arrayContaining([
       expect.stringContaining('new required parameter'),

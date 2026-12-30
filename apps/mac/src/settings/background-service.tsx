@@ -119,24 +119,12 @@ export function BackgroundServiceSettings({
         </SettingsField>
       )}
       {background === 'maintenance-hold' && (
-        <SettingsField label="Start command">
+        <SettingsField label="Check command">
           <p>
-            The service stays paused after a restart. Finish replacing the app,
-            then run this command in Terminal.
+            The service stays paused after a restart. Run this command in
+            Terminal to see what to do next.
           </p>
-          <CodeExcerpt>{startAfterReplacement}</CodeExcerpt>
-          <Button
-            onClick={() =>
-              void run(
-                native.copyStartCommand,
-                'Start command copied.',
-                'Copy failed. Select the command above to copy it.',
-              )
-            }
-            disabled={busy}
-          >
-            Copy start command
-          </Button>
+          <CodeExcerpt>tools/reingestion/installed.sh check</CodeExcerpt>
         </SettingsField>
       )}
       {background === 'removed' && (

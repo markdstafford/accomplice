@@ -179,7 +179,7 @@ process.once('message', async (input) => {
     now: Date.now,
     accessSecret: Buffer.from(bearer, 'base64url'),
     lifecycle: { status: 'ready' },
-    version: 'test',
+    version: '0.0.0',
     logger: {
       level: 'warn',
       stream: {

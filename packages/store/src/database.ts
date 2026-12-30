@@ -80,6 +80,8 @@ export class ApplicationDatabase {
       fixtureRawWrite?: true;
       readonly?: boolean;
       fileMustExist?: boolean;
+      /** Read a backup or a newly enrolled file before the writer selects WAL. */
+      acceptExistingJournal?: true;
     } = {},
   ) {
     this.#sqlite = new Sqlite(filename, {
@@ -94,7 +96,15 @@ export class ApplicationDatabase {
           simple: true,
         },
       );
-      if (filename !== ':memory:' && journal !== 'wal')
+      if (
+        filename !== ':memory:' &&
+        journal !== 'wal' &&
+        !(
+          options.readonly &&
+          options.acceptExistingJournal &&
+          journal === 'delete'
+        )
+      )
         throw new Error('Expected WAL journaling');
       if (!options.readonly) this.#sqlite.pragma('synchronous = FULL');
       this.#sqlite.pragma('foreign_keys = ON');
@@ -459,6 +469,24 @@ export class ApplicationDatabase {
 
   probe(): void {
     this.#db.get(sql`SELECT 1`);
+  }
+
+  /** After all product readers and jobs have closed, before releasing ownership. */
+  checkpointForReplacement(): void {
+    if (this.#scope || this.#reading || this.#closed || this.options.readonly)
+      throw new Error('Database busy');
+    this.#sqlite.pragma('busy_timeout = 0');
+    const [checkpoint] = this.#sqlite.pragma('wal_checkpoint(TRUNCATE)') as {
+      busy: number;
+      log: number;
+      checkpointed: number;
+    }[];
+    if (
+      !checkpoint ||
+      checkpoint.busy !== 0 ||
+      checkpoint.log !== checkpoint.checkpointed
+    )
+      throw new Error('Database checkpoint did not finish');
   }
 
   close(): void {

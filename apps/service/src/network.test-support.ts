@@ -79,7 +79,8 @@ export function waitForHealth(
         if (connectionRefused(error)) return undefined; // Not listening yet.
         throw error;
       });
-      return response?.status === 200 && response.json().status === status
+      return response?.status === (status === 'ready' ? 200 : 503) &&
+        response.json().status === status
         ? response
         : undefined;
     },

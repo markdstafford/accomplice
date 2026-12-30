@@ -627,7 +627,17 @@ fn cleanup(dir: &Path) {
     ] {
         let _ = fs::remove_file(dir.join(name));
     }
-    let _ = fs::remove_dir(dir.join("mount"));
+    // Quitting during the check can leave the image attached here. It would
+    // block every later attempt, and only this directory's owner mounts here.
+    let mount = dir.join("mount");
+    if fs::remove_dir(&mount).is_err() && mount.is_dir() {
+        output(
+            command("/usr/bin/hdiutil")
+                .args(["detach", "-force"])
+                .arg(&mount),
+        );
+        let _ = fs::remove_dir(mount);
+    }
 }
 
 fn retire_attempt(dir: &Path) -> io::Result<()> {
@@ -1098,6 +1108,33 @@ mod flow_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_detaches_an_image_left_by_an_interrupted_check() {
+        let dir = std::env::temp_dir().join(format!("accomplice-mount-{}", uuid()));
+        let (source, mount) = (dir.join("source"), dir.join("mount"));
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir(&mount).unwrap();
+        fs::write(source.join("made-up"), "x").unwrap();
+        output(
+            command("/usr/bin/hdiutil")
+                .args(["create", "-quiet", "-fs", "HFS+", "-srcfolder"])
+                .arg(&source)
+                .arg(dir.join(IMAGE)),
+        )
+        .expect("create a throwaway image");
+        output(
+            command("/usr/bin/hdiutil")
+                .args(["attach", "-readonly", "-nobrowse", "-mountpoint"])
+                .arg(&mount)
+                .arg(dir.join(IMAGE)),
+        )
+        .expect("attach the throwaway image");
+        assert!(mount.join("made-up").exists());
+        cleanup(&dir);
+        assert!(!mount.exists() && !dir.join(IMAGE).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn accepts_only_the_fixed_repo_and_asset_redirect_hosts() {

@@ -283,8 +283,18 @@ more as the data changes. Delete old ones by hand, but never the newest.
 The first numbered **public** release is 1.0.0. Follow the [release and owner setup
 runbook](installed-mac.md#published-releases) first. If the existing authorized
 storage floor is higher, stop the rollout; don't lower the floor or substitute a
-different first public version. Verify the downloaded signed `update.json` and
-`Accomplice.dmg` locally with the reviewed pins:
+different first public version.
+
+Download both files in Terminal, not a browser. A browser marks them as quarantined, and
+the script copies that mark onto the installed app. macOS can then block the app or run
+it from a temporary location, where it refuses to start and can't update itself:
+
+```sh
+gh release download v1.0.0 --repo markdstafford/accomplice \
+  --pattern update.json --pattern Accomplice.dmg --dir /absolute/path/to/new-folder
+```
+
+Verify them locally with the reviewed pins:
 
 ```sh
 (cd apps/mac/src-tauri && cargo build --locked -p accomplice-release-feed)

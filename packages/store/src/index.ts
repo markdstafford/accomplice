@@ -11,6 +11,7 @@ export {
   authorizeInstalledRelease,
   compareReleaseVersions,
   inspectInstalledRelease,
+  oldestReleaseSchema,
   priorReleaseSchema,
   rejectInstalledFloor,
   StorageReleaseError,

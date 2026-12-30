@@ -113,24 +113,23 @@ pub(super) fn writer_identity(
     })
 }
 
-fn identity(uid: libc::uid_t, deadline: Instant) -> Result<ProcessIdentity, NativeError> {
-    let writer = writer_identity(uid, deadline)?;
-    let pid = writer.pid;
-    let sockets = lsof(
-        &[
-            "-nP",
-            &format!("-iTCP:{DEFAULT_PORT}"),
-            "-sTCP:LISTEN",
-            "-Fp",
-        ],
+/// Every process listening on a local port. Terse output holds only process IDs: field
+/// output always adds a file descriptor line, even when only `p` is asked for.
+fn listeners(port: u16, deadline: Instant) -> Result<Vec<i32>, NativeError> {
+    let out = lsof(
+        &["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"],
         deadline,
     )?;
-    let owner = format!("p{pid}");
-    if std::str::from_utf8(&sockets)
+    std::str::from_utf8(&out)
         .map_err(|_| NativeError::SupervisorUnavailable)?
         .lines()
-        .ne([owner.as_str()])
-    {
+        .map(|line| line.parse().map_err(|_| NativeError::SupervisorUnavailable))
+        .collect()
+}
+
+fn identity(uid: libc::uid_t, deadline: Instant) -> Result<ProcessIdentity, NativeError> {
+    let writer = writer_identity(uid, deadline)?;
+    if listeners(DEFAULT_PORT, deadline)? != [writer.pid] {
         return Err(NativeError::SupervisorUnavailable);
     }
     Ok(writer)
@@ -258,6 +257,17 @@ mod tests {
         assert!(decode(200, ready, "1.2.4").is_err());
         let legacy = br#"{"status":"ready","database":"ok","version":"1.2.3"}"#;
         assert!(decode(200, legacy, "1.2.3").is_err());
+    }
+
+    #[test]
+    fn the_real_listener_is_the_only_process_reported() {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            listeners(port, deadline).unwrap(),
+            [std::process::id() as i32]
+        );
     }
 
     #[test]

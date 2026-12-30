@@ -372,3 +372,27 @@ The first release downloads the signed Keychain helper, so the file arrives with
 Packaging adds it, and `verifyApp` refuses an app whose main program, Node or helper can't run. The
 rehearsal copies its helper the same way. Keep the rehearsal's inputs like the real ones (dates, file
 permissions, passwords): on Dec 29, 2026 two problems were hidden because they differed.
+
+### Whole-update trial in a virtual Mac (Dec 30, 2026)
+
+The compiled 1.0.0 could never recognize its own service: the readiness probe compared
+`lsof -Fp` output with one line, and macOS always adds an `f` line. Every update would have reported
+failure and the app would have stopped at "Accomplice service is unavailable". Unit tests with stub
+output could not show it. `listeners()` now uses `lsof -t`, and its test reads a real listener.
+
+Before a release that changes updating, packaging or startup, run the real apps through install,
+update, undo and the Update button in a disposable virtual Mac (Tart, a macOS version near the
+owner's). What that needed:
+
+- Sign inside the virtual Mac with a throwaway certificate. Sign the oldest app first, put its helper's
+  hash, the certificate's hash and a throwaway updater key in `release-trust.json` for the build only,
+  and reuse those exact helper bytes in the later apps.
+- Run `installed.sh` from Terminal on its desktop. Over SSH the Keychain is locked, and the service
+  looks unready.
+- For the Update button, point `github.com` at a local HTTPS server in its `/etc/hosts` and add the
+  throwaway CA to its `/etc/ssl/cert.pem`. Nothing needs publishing.
+- `rehearse.mjs` makes the data with the older build. Without a Slack login in the Keychain, All is empty
+  even though the data is intact, so compare lists with two rehearsals.
+- macOS reopens Accomplice after a restart if it was open, so quit it again before `update` or `undo-update`.
+- Turn on `spctl` assessments, which ready-made images turn off.
+- Tart's `--vnc-experimental` listens on every network interface. Use Screen Sharing through an SSH tunnel.

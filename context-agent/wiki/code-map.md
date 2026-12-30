@@ -70,7 +70,11 @@
   delay its release until exec.
   The installed-script suite checks definition loading even on Linux, without running
   any command from the installer.
-- `apps/mac/src/shell/release-update.tsx` presents native results in the shell toolbar;
+- `apps/mac/src/shell/release-update.tsx` presents native results in the shell toolbar.
+  Its overlay observer waits for other overlays to close, then disconnects as soon as
+  it auto-opens the failure for that attempt ID.
+  The Settings browser fixture checks that Not now and Escape leave it closed, with focus
+  returned to Update failed before the next poll.
   `PopoverBody` and `PopoverFooter` add shared scrolling-body and wrapping-footer
   slots. `tools/verify/mac-qualification.mjs` rejects a green manual native job that
   did not execute the required suites. See [published releases](installed-mac.md#published-releases).

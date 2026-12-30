@@ -111,6 +111,14 @@ async function keyboardClick(target: Locator) {
   await target.press('Enter');
 }
 
+async function afterOverlayFrames(page: Page) {
+  await page.evaluate(async () => {
+    for (let i = 0; i < 3; i++) {
+      await new Promise<number>(requestAnimationFrame);
+    }
+  });
+}
+
 test.each([
   ['light', 'compact'],
   ['dark', 'regular'],
@@ -221,9 +229,12 @@ test('in-app toolbar omits missing offers and links a single release to the fixe
   }
 });
 
-test.each(['menu', 'dialog'] as const)(
-  'in-app failure waits for a %s and preserves the list without reopening on reload',
-  async (overlay) => {
+test.each([
+  ['menu', 'Not now'],
+  ['dialog', 'Escape'],
+] as const)(
+  'in-app failure waits for a %s, preserves the list, and stays closed after %s and reload',
+  async (overlay, dismiss) => {
     const page = await browser.newPage({
       viewport: { width: 1280, height: 720 },
       reducedMotion: 'reduce',
@@ -274,12 +285,7 @@ test.each(['menu', 'dialog'] as const)(
       await page.evaluate(() => window.updateFixture.failure());
       await page.clock.fastForward(30_000);
       await failed.waitFor();
-      await page.evaluate(
-        () =>
-          new Promise<void>((done) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => done())),
-          ),
-      );
+      await afterOverlayFrames(page);
       expect(await panel.count()).toBe(0);
       await page.keyboard.press('Escape');
       await other.waitFor({ state: 'hidden' });
@@ -290,7 +296,19 @@ test.each(['menu', 'dialog'] as const)(
       expect(await list.evaluate((node) => node.scrollTop)).toBe(offset);
       expect(await selected.getAttribute('aria-selected')).toBe('true');
       expect(await preview.count()).toBe(1);
-      await keyboardClick(panel.getByRole('button', { name: 'Not now' }));
+      const checks = await page.evaluate(() => window.updateFixture.checks());
+      const notNow = panel.getByRole('button', { name: 'Not now' });
+      await notNow.press(dismiss === 'Escape' ? 'Escape' : 'Enter');
+      // Let the observer and Radix's focus return run before checking dismissal.
+      await afterOverlayFrames(page);
+      expect(await panel.count()).toBe(0);
+      expect(
+        await failed.evaluate((node) => node === document.activeElement),
+      ).toBe(true);
+      expect(await page.evaluate(() => window.updateFixture.checks())).toBe(
+        checks,
+      );
+
       await page.evaluate(() => {
         const url = new URL(location.href);
         url.searchParams.set('update', 'failed');
@@ -298,12 +316,7 @@ test.each(['menu', 'dialog'] as const)(
       });
       await page.reload();
       await failed.waitFor();
-      await page.evaluate(
-        () =>
-          new Promise<void>((done) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => done())),
-          ),
-      );
+      await afterOverlayFrames(page);
       expect(await panel.count()).toBe(0);
       await keyboardClick(failed);
       await panel.waitFor();

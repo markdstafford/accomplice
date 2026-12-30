@@ -135,33 +135,37 @@ export function ReleaseUpdate({
   const [open, setOpen] = useState(false);
   const shown = useRef<string | undefined>(undefined);
   const failure = !preparing && value.state === 'failed' ? value : undefined;
+  const attemptId = failure?.attemptId;
   const content = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!visible || value.state === 'handedOff' || value.state === 'none')
       setOpen(false);
   }, [visible, value.state]);
   useEffect(() => {
-    if (!visible || !failure || shown.current === failure.attemptId) return;
+    if (!visible || attemptId === undefined || shown.current === attemptId)
+      return;
     try {
-      if (localStorage.getItem(openedKey) === failure.attemptId) return;
+      if (localStorage.getItem(openedKey) === attemptId) return;
     } catch {
       /* A missing presentation preference cannot affect consent. */
     }
     let frame = 0;
-    function maybeOpen() {
+    const maybeOpen = () => {
+      if (shown.current === attemptId) return;
       cancelAnimationFrame(frame);
       // Let Radix's previous surface release focus before opening this one.
       frame = requestAnimationFrame(() => {
-        if (!failure || interactiveOverlay(content.current)) return;
-        shown.current = failure.attemptId;
+        if (interactiveOverlay(content.current)) return;
+        shown.current = attemptId;
+        observer.disconnect();
         try {
-          localStorage.setItem(openedKey, failure.attemptId);
+          localStorage.setItem(openedKey, attemptId);
         } catch {
           /* memory fallback */
         }
         setOpen(true);
       });
-    }
+    };
     const observer = new MutationObserver(maybeOpen);
     observer.observe(document.body, {
       subtree: true,
@@ -174,7 +178,7 @@ export function ReleaseUpdate({
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [failure, visible]);
+  }, [attemptId, visible]);
   if (!visible || (value.state !== 'available' && value.state !== 'failed'))
     return null;
   const offer = value.state === 'available' ? value : undefined;

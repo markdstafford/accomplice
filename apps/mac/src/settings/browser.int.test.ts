@@ -173,10 +173,9 @@ test.each([
       expect(await restart.boundingBox()).toEqual(before);
       await keyboardClick(panel.getByRole('button', { name: 'Not now' }));
       await panel.waitFor({ state: 'hidden' });
-      expect(
-        await trigger.evaluate((element) => element === document.activeElement),
-      ).toBe(true);
-      await keyboardClick(trigger);
+      // Radix restores focus in a task after the panel unmounts.
+      await trigger.and(page.locator(':focus')).waitFor({ state: 'attached' });
+      await page.keyboard.press('Enter');
       await keyboardClick(restart);
       const failed = page.getByRole('dialog', {
         name: 'Accomplice wasn’t updated',

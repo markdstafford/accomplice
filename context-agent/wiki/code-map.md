@@ -73,6 +73,9 @@
 - `apps/mac/src/shell/release-update.tsx` presents native results in the shell toolbar.
   Its overlay observer waits for other overlays to close, then disconnects as soon as
   it auto-opens the failure for that attempt ID.
+  In the offer fixture, a hidden panel does not mean focus has returned: Radix's
+  FocusScope restores it in a later task. Wait for the focused Update button before
+  pressing Enter to reopen, without explicitly focusing it.
   The Settings browser fixture checks that Not now and Escape leave it closed, with focus
   returned to Update failed before the next poll.
   `PopoverBody` and `PopoverFooter` add shared scrolling-body and wrapping-footer
@@ -1148,7 +1151,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   and avatar contrast pairings can precede the text pair.
   `src/lab/lab.browser.test.ts` checks an
   independent inventory, live keyboard states, open overlays, axe, and clipped toast placement
-  across both theme columns. It scopes the Settings and first-run disclosures by their independent
+  across both theme columns. `required-specimens.test-support.ts` lists expected specimen IDs
+  (including `scrolling-popover`) independently of the rendered gallery.
+  The browser test scopes the Settings and first-run disclosures by their independent
   specimen IDs and drives the first-run navigation, validation, and Retry controls in both
   densities. The row-motion fixture tests overlap using browser hit testing,
   with later-final foreground processed first. `src/lab/font-bundle.test.ts` inspects built

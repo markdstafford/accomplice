@@ -77,6 +77,7 @@ export const requiredSpecimens = [
   'banner-danger',
   'banner-dismiss',
   'hover-popover',
+  'scrolling-popover',
   'row-read',
   'row-unread',
   'row-selected',

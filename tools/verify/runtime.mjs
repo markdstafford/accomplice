@@ -66,6 +66,12 @@ const vitestFile =
 const nxTestTask = /> nx run ([^\s:]+):test\b/;
 
 // Qualification needs actual case counts, not just a green command or a clock.
+// Nx commands can run alone or concurrently, so both paths record these.
+const countedCommands = new Set([
+  'Installed-app script, on a made-up Mac',
+  'Full native service integration',
+  'Build web assets and run locked Rust checks',
+]);
 function testCounts(output) {
   const plain = output.replace(/\x1b\[[0-9;]*m/g, '');
   const count = (matches, index) =>
@@ -298,7 +304,7 @@ export function runtime(root, { ci = false } = {}) {
       evidence.commands.push({
         name,
         durationMs,
-        ...(!capture && name === 'Installed-app script, on a made-up Mac'
+        ...(!capture && countedCommands.has(name)
           ? { testCounts: testCounts(readFileSync(output, 'utf8')) }
           : {}),
         ...(samples.length ? { slowestFiles: samples, testFiles } : {}),
@@ -569,10 +575,7 @@ export function runtime(root, { ci = false } = {}) {
       evidence.commands.push({
         name: result.name,
         durationMs: result.durationMs,
-        ...([
-          'Full native service integration',
-          'Build web assets and run locked Rust checks',
-        ].includes(result.name)
+        ...(countedCommands.has(result.name)
           ? { testCounts: testCounts(readFileSync(result.output, 'utf8')) }
           : {}),
         ...(samples.length ? { slowestFiles: samples, testFiles } : {}),

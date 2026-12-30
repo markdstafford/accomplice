@@ -121,6 +121,43 @@ sequenceDiagram
     Safe-->>Mac: Typed outcome with fixed reason
 ```
 
+#### Rechecked after #259 merged (main `a660f07`)
+
+These points settle the "confirm against merged #259" conditions. **Where they differ from the rest of this spec, they win.** Build on the merged main.
+
+**What #259 provides.** It has no native staging handle. Its safe path is `installed.sh update <image>`, driven by a coordinator that ships inside every signed app at `Contents/Resources/service/maintenance/tools/reingestion/`. The coordinator already takes an explicit disk image, verifies and stages the app, saves the data, exchanges the apps, reopens Accomplice and confirms the running copy. #72 starts that same coordinator. Do not write a second installer, and do not move its steps into the window.
+
+**One download.** The signed disk image is also the update archive. Do not publish a separate archive. This removes archive extraction, its limits and its tests. The manifest binds the image's name, length and SHA-256, and carries its detached updater signature. Later releases take the predecessor's helper from its verified image.
+
+**The adapter #72 adds:**
+
+- **Start:** After consent, download the image into a private directory and verify it. Then start the coordinator from the canonical installed bundle as a detached process in its own session. Give it no terminal input, a fixed system `PATH` and private log output. It must survive the app quitting. Only the native process builds this command. The webview passes an offer ID.
+- **Binding:** Pass the expected installed and candidate code hashes and the attempt ID. The coordinator refuses before its journal if either app differs. Existing Terminal use, without these values, keeps working.
+- **Result:** The coordinator writes one small private result record per attempt: attempt ID, version, fixed reason, byte counts when space is short, and whether the old app and data are unchanged and ready. Write it atomically. Never parse printed text. Record `unchanged_and_usable` only for a refusal before the journal, or after an abort has confirmed that the old service is ready. If there is no record and the coordinator is gone, the result is unknown.
+
+**Cases that Terminal handles by asking the owner to run a command.** A click must handle these without one:
+
+1. **The exchange fails while the old app is still in Applications,** for example because macOS refuses it. Take the existing abort path in the same run. Do not leave the service stopped.
+2. **An abort after the window has quit.** Reopen Accomplice, so that the user sees Update failed and not a closed app.
+3. **A slow first start.** The coordinator stops waiting after 120 seconds and leaves the journal at `start`. When the new version is running and healthy, run the coordinator's existing `check` once to record completion. `check` never starts a job or exchanges anything.
+4. **A pending journal from any earlier attempt.** Offer no update or retry until it is resolved. #259's window states own that case.
+
+A crash or power loss part way through still uses #259's documented Terminal command.
+
+**Building without the owner's setup.** The updater public key, the helper seed and the release environment do not exist yet. This change must build, pass CI and merge without them:
+
+- With any trust value missing, the app makes no feed request and shows no Update button, and the release workflow stops in Qualify and says what is missing. Never put a placeholder or test key in shipped configuration.
+- Tests supply disposable values through test-only configuration. A shipped build cannot take a trust value or feed address from the environment.
+- `CHANGELOG.md` may hold a draft 1.0.0 section, marked as not approved. Qualify refuses a draft.
+
+**Tests and time.** Extend #259's contained made-up-Mac suite. Do not build another one. Record times that depend on the runner, and don't assert them. Cover the four cases above, a coordinator that outlives its parent, a mismatched code hash, and Terminal use without the new values.
+
+**Database:** no migration. If one proves necessary, stop and ask. The next free number is 0054.
+
+**Only the owner's real update can prove** that macOS lets Accomplice, and not Terminal, replace the app without an App Management prompt. Say so in the runbook. Case 1 makes a refusal safe.
+
+**Prerequisite:** the pause at `spec.human_review` is over. The owner approved the button, panel, notes, changelog link and failure design, and delegated this approval to the operator.
+
 #### Versions, changelog and signed metadata
 
 - **Versions:** Publish stable SemVer as `vMAJOR.MINOR.PATCH`, compared by numeric components. No prereleases or build metadata in the update stream. Reject noncanonical versions, duplicates and versions not higher than the latest published release. First GitHub release is **1.0.0** when #72 ships. Stamp one version into app, service and manifest from the exact tag and verify the DMG and archive agree. Confirm the published 1.0.0 can be installed above the real installation's authorized floor using #259. A conflict blocks rollout; do not silently raise the first public version or bypass the floor.

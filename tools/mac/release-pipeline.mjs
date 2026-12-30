@@ -562,7 +562,8 @@ async function rehearse(tag, commit, seedImage) {
     signingLeaf: signingIdentity().name.toLowerCase(),
     helperUrl: 'https://example.invalid/disposable-helper',
     helperSha256: mountedImage(seedImage, (app) => {
-      copyFileSync(helperCode(app), helper);
+      // A real release downloads this file, so it has no permission to run.
+      writeFileSync(helper, readFileSync(helperCode(app)), { mode: 0o600 });
       return helperDigest(helper);
     }),
     helperGeneration: helperGeneration(),

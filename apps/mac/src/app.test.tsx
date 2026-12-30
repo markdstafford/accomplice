@@ -36,7 +36,7 @@ import { fakeFirstRun } from './onboarding/first-run.test-support.js';
 import { createClientCache } from './live/cache.js';
 import { attemptMs } from './connection/controller.js';
 import { sourceWarning } from './shell/source-health.js';
-import type { ConnectionInfo } from './connection/native.js';
+import type { ConnectionInfo, ReleaseState } from './connection/native.js';
 import { itemKey, type ViewState } from './live/reducer.js';
 
 const parseMarkdownBody = vi.hoisted(() => vi.fn());
@@ -183,6 +183,39 @@ async function send(
     service.streams.at(-1)!.send(...events);
   });
 }
+
+test('update consent is busy before native replies and stays busy through handoff', async () => {
+  const { native, fetch, updateFixture } = createSettingsFixture(
+    new URLSearchParams({ update: 'handoff' }),
+  );
+  const releaseUpdate = native.releaseUpdate!;
+  const consent = deferred<ReleaseState>();
+  const start = vi.fn(async (id: string) => {
+    const handoff = await consent.promise;
+    await releaseUpdate(id);
+    return handoff;
+  });
+  native.releaseUpdate = (id) => (id ? start(id) : releaseUpdate());
+  root = createRoot(host);
+  await act(async () => root?.render(<App native={native} fetch={fetch} />));
+  await tick();
+
+  await act(async () => button('Update').click());
+  await act(async () => button('Restart to update').click());
+  const progress = () => button('Preparing update…');
+  expect(progress().getAttribute('aria-busy')).toBe('true');
+  await act(async () => button('Restart to update').click());
+  expect(start).toHaveBeenCalledOnce();
+
+  await act(async () => consent.resolve({ state: 'preparing' }));
+  expect(progress().getAttribute('aria-busy')).toBe('true');
+  expect(button('Restart to update')).toBeUndefined();
+
+  updateFixture.saving();
+  await tick(2_000);
+  expect(host.textContent).toContain('Saving a copy of your data…');
+  expect(progress()).toBeUndefined();
+});
 
 test('a current built-in preview dwells only after settings arrive, lingers on open and purges on withdrawal', async () => {
   const service = new Fixture();

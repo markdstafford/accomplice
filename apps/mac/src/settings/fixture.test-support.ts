@@ -137,39 +137,43 @@ export function createSettingsFixture(
     reason: 'space',
     requiredFreeBytes: 4 * 1024 ** 3,
   });
+  const updateMode = query.get('update');
+  let savingUpdate = false;
   let update: ReleaseState =
-    query.get('update') === 'failed'
-      ? unchangedFailure()
-      : query.has('update')
-        ? {
-            state: 'available',
-            id: 'invented-offer',
-            version: '1.0.2',
-            missingHistory: true,
-            notes: [
-              {
-                version: '1.0.2',
-                date: '2000-01-03',
-                bullets: [
-                  '<a href="https://example.invalid">Just text</a>',
-                  ...Array.from(
-                    { length: 25 },
-                    (_, i) => 'An invented improvement ' + i,
-                  ),
-                ],
-              },
-              ...(query.get('update') === 'single'
-                ? []
-                : [
-                    {
-                      version: '1.0.1',
-                      date: '2000-01-02',
-                      bullets: ['An earlier improvement.'],
-                    },
-                  ]),
-            ],
-          }
-        : { state: 'none' };
+    updateMode === 'preparing'
+      ? { state: 'preparing' }
+      : updateMode === 'failed'
+        ? unchangedFailure()
+        : query.has('update')
+          ? {
+              state: 'available',
+              id: 'invented-offer',
+              version: '1.0.2',
+              missingHistory: true,
+              notes: [
+                {
+                  version: '1.0.2',
+                  date: '2000-01-03',
+                  bullets: [
+                    '<a href="https://example.invalid">Just text</a>',
+                    ...Array.from(
+                      { length: 25 },
+                      (_, i) => 'An invented improvement ' + i,
+                    ),
+                  ],
+                },
+                ...(query.get('update') === 'single'
+                  ? []
+                  : [
+                      {
+                        version: '1.0.1',
+                        date: '2000-01-02',
+                        bullets: ['An earlier improvement.'],
+                      },
+                    ]),
+              ],
+            }
+          : { state: 'none' };
   let updateAttempts = 0;
   let updateChecks = 0;
   const changelogCalls: unknown[][] = [];
@@ -181,6 +185,14 @@ export function createSettingsFixture(
       ...(query.has('recovered') && { recoveredUpdate: true }),
     }),
     startService: async () => {},
+    ...((updateMode === 'handoff' || updateMode === 'preparing') && {
+      backgroundStatus: async () =>
+        savingUpdate ? 'maintenance-hold' : 'enabled',
+      replacementDisplay: async () => ({
+        savingVersion: savingUpdate ? '1.0.2' : null,
+        backupVerified: false,
+      }),
+    }),
     releaseUpdate: async (id) => {
       if (id === 'invented-offer') {
         updateAttempts++;
@@ -189,7 +201,8 @@ export function createSettingsFixture(
             finishRetry = resolve;
           });
           update = { state: 'none' };
-        } else update = unchangedFailure();
+        } else if (updateMode === 'handoff') update = { state: 'preparing' };
+        else update = unchangedFailure();
       } else if (id === undefined) updateChecks++;
       return update;
     },
@@ -342,6 +355,9 @@ export function createSettingsFixture(
       changelogCalls: () => changelogCalls,
       failure: (attempt?: number) => {
         update = unchangedFailure(attempt);
+      },
+      saving: () => {
+        savingUpdate = true;
       },
       newer: () => {
         update = {

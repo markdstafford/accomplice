@@ -16,6 +16,7 @@ import { interactiveOverlay } from '../keyboard/dispatch.js';
 import { shellActions } from './actions.js';
 
 const openedKey = 'release-update-panel-v1';
+const preparingLabel = 'Preparing update…';
 
 function explanation(failure: UpdateFailure) {
   switch (failure.reason) {
@@ -52,6 +53,7 @@ export function useReleaseUpdate(native?: NativeClient) {
   const [value, setValue] = useState<ReleaseState>({ state: 'none' });
   const [preparing, setPreparing] = useState(false);
   const working = useRef(false);
+  const checkSoon = useRef<(() => void) | undefined>(undefined);
   const current = useRef(native);
   useEffect(() => {
     current.current = native;
@@ -59,6 +61,11 @@ export function useReleaseUpdate(native?: NativeClient) {
     let stopped = false;
     let checking = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    function schedule(delay: number) {
+      if (stopped) return;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => void check(), delay);
+    }
     async function check() {
       if (checking) return;
       if (timer !== undefined) clearTimeout(timer);
@@ -69,14 +76,16 @@ export function useReleaseUpdate(native?: NativeClient) {
           const next = await native?.releaseUpdate?.();
           if (next && next.state !== 'busy' && !stopped && !working.current)
             setValue(next);
-          soon = next?.state === 'handedOff' || next?.state === 'busy';
+          soon =
+            next?.state === 'preparing' ||
+            next?.state === 'handedOff' ||
+            next?.state === 'busy';
         } else soon = true;
       } catch {
         // Background errors do not obscure an existing verified offer.
       } finally {
         checking = false;
-        if (!stopped)
-          timer = setTimeout(() => void check(), soon ? 1500 : 30_000);
+        schedule(soon ? 1500 : 30_000);
       }
     }
     const wake = (event: string) => {
@@ -85,9 +94,12 @@ export function useReleaseUpdate(native?: NativeClient) {
     const unlisten = native
       .listen('service-power', wake)
       .catch(() => undefined);
+    const soon = () => schedule(1500);
+    checkSoon.current = soon;
     void check();
     return () => {
       stopped = true;
+      if (checkSoon.current === soon) checkSoon.current = undefined;
       if (timer !== undefined) clearTimeout(timer);
       void unlisten.then((stop) => stop?.());
     };
@@ -111,12 +123,13 @@ export function useReleaseUpdate(native?: NativeClient) {
     } finally {
       working.current = false;
       setPreparing(false);
+      checkSoon.current?.();
     }
   }
 
   return {
     value,
-    preparing,
+    preparing: preparing || value.state === 'preparing',
     start,
     changelog: () => {
       void native?.openReleaseChangelog?.().catch(() => undefined);
@@ -179,9 +192,13 @@ export function ReleaseUpdate({
       cancelAnimationFrame(frame);
     };
   }, [attemptId, visible]);
-  if (!visible || (value.state !== 'available' && value.state !== 'failed'))
+  if (
+    !visible ||
+    (!preparing && value.state !== 'available' && value.state !== 'failed')
+  )
     return null;
   const offer = value.state === 'available' ? value : undefined;
+  const id = offer?.id ?? (value.state === 'failed' ? value.id : undefined);
   const action = failure ? shellActions.updateFailed : shellActions.update;
   return (
     <Popover
@@ -197,13 +214,17 @@ export function ReleaseUpdate({
             : 'Accomplice update'
       }
       trigger={
-        <Button variant="ghost" tone={failure ? 'danger' : 'accent'}>
-          <Icon icon={action.icon} />
-          {action.label}
+        <Button
+          variant="ghost"
+          tone={failure ? 'danger' : 'accent'}
+          busy={preparing}
+        >
+          {!preparing && <Icon icon={action.icon} />}
+          {preparing ? preparingLabel : action.label}
         </Button>
       }
     >
-      {preparing && <p role="status">Preparing update…</p>}
+      {preparing && <p role="status">{preparingLabel}</p>}
       {failure ? (
         <>
           <p>{explanation(failure)}</p>
@@ -256,16 +277,20 @@ export function ReleaseUpdate({
         <Button variant="ghost" onClick={() => setOpen(false)}>
           {shellActions.deferUpdate.label}
         </Button>
-        <Button
-          variant="primary"
-          busy={preparing}
-          onClick={() => void start(value.id)}
-        >
-          {
-            (failure ? shellActions.retryUpdate : shellActions.restartUpdate)
-              .label
-          }
-        </Button>
+        {id !== undefined && (
+          <Button
+            variant="primary"
+            busy={preparing}
+            onClick={() => void start(id)}
+          >
+            {
+              (value.state === 'failed'
+                ? shellActions.retryUpdate
+                : shellActions.restartUpdate
+              ).label
+            }
+          </Button>
+        )}
       </PopoverFooter>
     </Popover>
   );

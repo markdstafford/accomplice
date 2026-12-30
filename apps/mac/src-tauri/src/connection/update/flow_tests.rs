@@ -19,6 +19,7 @@ struct FakeMac<'a> {
     trust: Trust,
     key: minisign::KeyPair,
     feed: RefCell<Vec<u8>>,
+    feed_available: Cell<bool>,
     bytes: Cell<&'static [u8]>,
     now: Cell<SystemTime>,
     version: Cell<&'static str>,
@@ -55,6 +56,7 @@ impl FakeMac<'_> {
             trust,
             key,
             feed: RefCell::default(),
+            feed_available: Cell::new(true),
             bytes: Cell::new(BYTES),
             now: Cell::new(SystemTime::UNIX_EPOCH),
             version: Cell::new("1.0.0"),
@@ -163,6 +165,9 @@ impl UpdateHost for FakeMac<'_> {
             if let Some(on_feed) = self.on_feed.take() {
                 on_feed();
             }
+            if !self.feed_available.get() {
+                return Err(Reason::Download);
+            }
             copy_bounded(self.feed.borrow().as_slice(), body, limit)?;
         } else {
             assert!(url.path().ends_with(&format!("/{IMAGE}")));
@@ -214,7 +219,8 @@ impl UpdateHost for FakeMac<'_> {
         assert_eq!(self.attempt().attempt_id, attempt.attempt_id);
         Ok(())
     }
-    fn late_check(&self) {
+    fn late_check(&self, dir: &Path, _: &Attempt, _: &Lease) {
+        assert!(lock(&dir.join("lease"), self.uid).unwrap().is_none());
         self.late_checks.set(self.late_checks.get() + 1);
     }
 }
@@ -223,11 +229,11 @@ impl UpdateHost for FakeMac<'_> {
 fn dropping_an_untransferred_lease_unlocks_even_with_an_inherited_descriptor() {
     let mac = FakeMac::new();
     let path = mac.base.join("lease");
-    let lease = lock(&path, mac.uid).unwrap();
+    let lease = lock(&path, mac.uid).unwrap().unwrap();
     let inherited = lease.file.try_clone().unwrap();
-    assert!(lock(&path, mac.uid).is_none());
+    assert!(lock(&path, mac.uid).unwrap().is_none());
     drop(lease);
-    assert!(lock(&path, mac.uid).is_some());
+    assert!(lock(&path, mac.uid).unwrap().is_some());
     drop(inherited);
 }
 
@@ -249,6 +255,35 @@ fn overlapping_background_check_is_busy_without_another_feed_request() {
 }
 
 #[test]
+fn network_failure_retries_in_fifteen_minutes_without_losing_an_offer() {
+    let updater = Updater::default();
+    let mac = FakeMac::new();
+    mac.feed_available.set(false);
+    assert!(matches!(mac.poll(&updater, None), Display::None));
+    let tick = Duration::from_secs(1);
+    mac.now.set(mac.now.get() + CHECK_RETRY - tick);
+    assert!(matches!(mac.poll(&updater, None), Display::None));
+    assert_eq!(mac.feeds.get(), 1);
+    mac.now.set(mac.now.get() + tick);
+    mac.feed_available.set(true);
+    let offer = mac.discover(&updater, FIRST);
+    assert_eq!(mac.feeds.get(), 2);
+
+    mac.feed_available.set(false);
+    mac.now.set(mac.now.get() + CHECK_INTERVAL - tick);
+    assert_eq!(mac.discover(&updater, FIRST), offer);
+    assert_eq!(mac.feeds.get(), 2);
+    mac.now.set(mac.now.get() + tick);
+    assert_eq!(mac.discover(&updater, FIRST), offer);
+    assert_eq!(mac.feeds.get(), 3);
+    mac.now.set(mac.now.get() + CHECK_RETRY);
+    mac.feed_available.set(true);
+    mac.offer("1.0.2", BYTES, BYTES);
+    mac.discover(&updater, "1.0.2");
+    assert_eq!(mac.feeds.get(), 4);
+}
+
+#[test]
 fn equal_versions_and_invalid_feed_signatures_do_not_create_offers() {
     let updater = Updater::default();
     let mac = FakeMac::new();
@@ -260,7 +295,7 @@ fn equal_versions_and_invalid_feed_signatures_do_not_create_offers() {
     envelope["signature"] = mac.sign(b"not this manifest").into();
     let signed = mac.feed.replace(serde_json::to_vec(&envelope).unwrap());
     assert!(matches!(mac.poll(&updater, None), Display::None));
-    mac.now.set(mac.now.get() + CHECK_INTERVAL);
+    mac.now.set(mac.now.get() + CHECK_RETRY);
     let invalid = mac.feed.replace(signed);
     let id = mac.discover(&updater, FIRST);
     mac.now.set(mac.now.get() + CHECK_INTERVAL);
@@ -330,11 +365,12 @@ fn consent_refuses_changed_asset_and_requires_new_choice_for_new_version() {
 
     assert!(matches!(
         mac.poll(&updater, Some(&newer)),
-        Display::HandedOff
+        Display::Preparing
     ));
+    let _coordinator = lock(&mac.dir().join("lease"), mac.uid).unwrap().unwrap();
     assert!(matches!(
         mac.poll(&updater, Some(&newer)),
-        Display::HandedOff
+        Display::Preparing
     ));
     assert_eq!(mac.downloads.get(), 1);
     assert_eq!(mac.inspected.get(), 1);
@@ -362,12 +398,6 @@ fn saved_failure_requires_the_exact_offer_and_ready_original_app() {
         Display::HandedOff
     ));
     mac.ready.set(true);
-    mac.identity.set(NEW);
-    assert!(matches!(
-        mac.poll(&Updater::default(), None),
-        Display::HandedOff
-    ));
-    mac.identity.set(OLD);
     mac.offer(FIRST, b"different image", b"different image");
     assert!(matches!(mac.poll(&Updater::default(), None), Display::None));
     mac.offer("1.0.2", BYTES, BYTES);
@@ -376,27 +406,118 @@ fn saved_failure_requires_the_exact_offer_and_ready_original_app() {
 }
 
 #[test]
-fn missing_result_remains_unknown_until_the_matching_new_version_is_ready() {
+fn missing_result_remains_unknown_but_a_ready_pair_can_discover_again() {
     let updater = Updater::default();
     let mac = FakeMac::new();
     let id = mac.discover(&updater, FIRST);
-    assert!(matches!(mac.poll(&updater, Some(&id)), Display::HandedOff));
+    assert!(matches!(mac.poll(&updater, Some(&id)), Display::Preparing));
     assert!(!mac.dir().join("result.json").exists());
-    assert!(matches!(
-        mac.poll(&Updater::default(), None),
-        Display::HandedOff
-    ));
-
-    mac.version.set(FIRST);
-    mac.identity.set(NEW);
+    // No result or journal: the coordinator quit before it could report.
+    mac.offer("1.0.2", BYTES, BYTES);
     mac.ready.set(false);
-    assert!(matches!(
-        mac.poll(&Updater::default(), None),
-        Display::HandedOff
-    ));
+    assert!(matches!(mac.poll(&updater, None), Display::HandedOff));
     mac.ready.set(true);
-    assert!(matches!(mac.poll(&updater, None), Display::None));
+    mac.terminal.set(true);
+    assert!(matches!(mac.poll(&updater, None), Display::HandedOff));
+    assert_eq!(mac.feeds.get(), 2);
+    mac.terminal.set(false);
+    mac.discover(&updater, "1.0.2");
     assert!(!mac.dir().join("attempt.json").exists());
+}
+
+#[test]
+fn a_terminal_install_supersedes_a_saved_download_failure() {
+    for version in [FIRST, "1.0.2"] {
+        let mac = FakeMac::new();
+        let updater = Updater::default();
+        let id = mac.discover(&updater, FIRST);
+        mac.bytes.set(b"tampered");
+        assert!(matches!(
+            mac.poll(&updater, Some(&id)),
+            Display::Failed { .. }
+        ));
+        assert!(mac.attempt().candidate_hash.is_empty());
+        mac.version.set(version);
+        mac.identity.set(NEW);
+        mac.offer("1.0.3", BYTES, BYTES);
+        mac.discover(&updater, "1.0.3");
+        assert!(!mac.dir().join("attempt.json").exists());
+        assert!(!mac.dir().join("result.json").exists());
+    }
+}
+
+#[test]
+fn a_finished_start_that_was_undone_does_not_keep_the_old_pair_blocked() {
+    let mac = FakeMac::new();
+    let updater = Updater::default();
+    let id = mac.discover(&updater, FIRST);
+    assert!(matches!(mac.poll(&updater, Some(&id)), Display::Preparing));
+    let finished = mac.base.join("transactions").join(mac.attempt().attempt_id);
+    fs::create_dir_all(&finished).unwrap();
+    record(
+        &finished,
+        "finished.json",
+        &serde_json::json!({
+            "id": mac.attempt().attempt_id,
+            "command": "update",
+            "phase": "start",
+            "version": FIRST,
+        }),
+    )
+    .unwrap();
+    mac.offer("1.0.2", BYTES, BYTES);
+    mac.discover(&Updater::default(), "1.0.2");
+    assert!(!mac.dir().join("attempt.json").exists());
+}
+
+#[test]
+fn unreadable_attempt_is_retired_without_claiming_an_outcome() {
+    for directory in [false, true] {
+        let mac = FakeMac::new();
+        let updater = Updater::default();
+        mac.discover(&updater, FIRST);
+        let path = mac.dir().join("attempt.json");
+        if directory {
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("unexpected"), b"not a receipt").unwrap();
+        } else {
+            fs::write(&path, b"not a receipt").unwrap();
+        }
+        mac.offer("1.0.2", BYTES, BYTES);
+        mac.discover(&updater, "1.0.2");
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn only_a_leased_attempt_reports_progress_after_a_window_reload() {
+    let second = FakeMac::new();
+    let updater = Updater::default();
+    let mac = FakeMac::new();
+    let id = mac.discover(&updater, FIRST);
+    let window = Updater::default();
+    mac.on_feed.replace(Some(Box::new(|| {
+        assert!(matches!(second.poll(&updater, None), Display::Preparing));
+        assert!(matches!(
+            second.poll(&updater, Some("second-consent")),
+            Display::Preparing
+        ));
+    })));
+    assert!(matches!(mac.poll(&updater, Some(&id)), Display::Preparing));
+    let attempt = mac.attempt();
+    let lease = lock(&mac.dir().join("lease"), mac.uid).unwrap().unwrap();
+    assert!(matches!(mac.poll(&window, None), Display::Preparing));
+    mac.pending.set(true);
+    mac.journal.replace(Some(maintenance::Transaction {
+        id: attempt.attempt_id,
+        command: "update".into(),
+        phase: "drain".into(),
+        version: FIRST.into(),
+    }));
+    assert!(matches!(mac.poll(&window, None), Display::Preparing));
+    drop(lease);
+    assert!(matches!(mac.poll(&window, None), Display::HandedOff));
+    assert_eq!(mac.handoffs.get(), 1);
 }
 
 #[test]
@@ -404,7 +525,7 @@ fn a_late_check_runs_once_only_for_the_matching_healthy_new_version() {
     let updater = Updater::default();
     let mac = FakeMac::new();
     let id = mac.discover(&updater, FIRST);
-    assert!(matches!(mac.poll(&updater, Some(&id)), Display::HandedOff));
+    assert!(matches!(mac.poll(&updater, Some(&id)), Display::Preparing));
     let attempt = mac.attempt();
     mac.pending.set(true);
     let journal = |id: &str, phase: &str| maintenance::Transaction {
@@ -440,4 +561,38 @@ fn a_late_check_runs_once_only_for_the_matching_healthy_new_version() {
     pending();
     pending();
     assert_eq!(mac.late_checks.get(), 1);
+    mac.pending.set(false);
+    mac.offer("1.0.2", BYTES, BYTES);
+    mac.discover(&updater, "1.0.2");
+    assert!(!mac.dir().join("attempt.json").exists());
+}
+
+#[test]
+fn a_late_abort_checks_only_the_matching_ready_old_pair_without_a_coordinator() {
+    let updater = Updater::default();
+    let mac = FakeMac::new();
+    let id = mac.discover(&updater, FIRST);
+    assert!(matches!(mac.poll(&updater, Some(&id)), Display::Preparing));
+    mac.pending.set(true);
+    mac.journal.replace(Some(maintenance::Transaction {
+        id: mac.attempt().attempt_id,
+        command: "update".into(),
+        phase: "abort".into(),
+        version: FIRST.into(),
+    }));
+    let lease = lock(&mac.dir().join("lease"), mac.uid).unwrap().unwrap();
+    assert!(matches!(mac.poll(&updater, None), Display::Preparing));
+    drop(lease);
+    let pending = || assert!(matches!(mac.poll(&updater, None), Display::HandedOff));
+    mac.ready.set(false);
+    pending();
+    mac.ready.set(true);
+    mac.identity.set(NEW);
+    pending();
+    assert_eq!(mac.late_checks.get(), 0);
+    mac.identity.set(OLD);
+    pending();
+    pending();
+    assert_eq!(mac.late_checks.get(), 1);
+    assert_eq!(mac.handoffs.get(), 1);
 }

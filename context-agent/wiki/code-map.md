@@ -62,15 +62,22 @@
   single-flight client and is the only IPC owner of asset downloads and staging.
   `connection/update/flow_tests.rs` supplies a fake host and disposable signed feed
   to the same poll and staging logic. Production still uses only the compiled pins,
-  fixed GitHub URLs, and canonical bundle.
+  fixed GitHub URLs, and canonical bundle. The poll retires unexplained receipts
+  only for a ready pair with no outstanding journal or operation, and makes a
+  fresh check due. Failed feed checks retry sooner than successful ones.
 - `tools/reingestion/{installed,numbered}.sh` binds in-app attempts before opening its
   existing journal and records fixed outcomes. The private `in-app-update` lease survives
   the window exit; the journal, not a GUI presentation record, owns replacement.
   Native explicitly unlocks an untransferred lease so a concurrent fork cannot
-  delay its release until exec.
+  delay its release until exec. In-app drain/exchange failures share one guarded
+  abort path, which reopens the verified old app even if service readiness is
+  still unknown. A later bound `check` can record readiness without starting
+  the service or exchanging either pair.
   The installed-script suite checks definition loading even on Linux, without running
   any command from the installer.
 - `apps/mac/src/shell/release-update.tsx` presents native results in the shell toolbar.
+  Native reports preparation from consent through the coordinator's lease, so
+  the busy control survives a reload and yields to the full-window saving state.
   Its overlay observer waits for other overlays to close, then disconnects as soon as
   it auto-opens the failure for that attempt ID.
   In the offer fixture, a hidden panel does not mean focus has returned: Radix's

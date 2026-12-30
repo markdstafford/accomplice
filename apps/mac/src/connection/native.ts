@@ -20,7 +20,7 @@ export type UpdateFailure = {
 };
 
 export type ReleaseState =
-  | { state: 'none' | 'busy' | 'handedOff' }
+  | { state: 'none' | 'busy' | 'preparing' | 'handedOff' }
   | {
       state: 'available';
       id: string;

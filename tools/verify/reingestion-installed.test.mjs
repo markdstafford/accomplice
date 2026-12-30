@@ -695,8 +695,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     assert.equal(mac.version(), 'release-1.0.0');
   });
 
-  test('in-app update binds both identities and aborts a refused exchange without Terminal', async (t) => {
-    const mac = setUp(t);
+  const addInApp = async (mac) => {
     await addA(mac);
     const old = '1'.repeat(40);
     const target = '2'.repeat(40);
@@ -709,8 +708,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     writeFileSync(lease, '', { mode: 0o600 });
     const image = join(dir, 'Accomplice.dmg');
     const source = numberedImage(mac, '1.1.0');
-    const launch = (expected, end = '1') => {
-      cpSync(source, image);
+    const run = (expected, end, command) => {
       return mac.run(
         '/bin/bash',
         [
@@ -719,8 +717,8 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
           'leased-update',
           lease,
           mac.script,
-          'update',
-          image,
+          command,
+          ...(command === 'update' ? [image] : []),
         ],
         {
           ACCOMPLICE_UPDATE_ATTEMPT:
@@ -731,6 +729,23 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
         },
       );
     };
+    return {
+      launch: (expected = target, end = '1') => {
+        cpSync(source, image);
+        return run(expected, end, 'update');
+      },
+      check: () => run(target, '1', 'check'),
+      target,
+      maintenance,
+      pending: join(maintenance, 'pending.json'),
+      resultPath: join(dir, 'result.json'),
+      result: () => JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')),
+    };
+  };
+
+  test('in-app update binds both identities and aborts a refused exchange without Terminal', async (t) => {
+    const mac = setUp(t);
+    const { launch, target, pending, result } = await addInApp(mac);
     const before = readFileSync(statePath(mac, 'calls'), 'utf8');
     const mismatch = await launch('3'.repeat(40));
     assert.equal(mismatch.ok, false);
@@ -739,9 +754,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
       readFileSync(statePath(mac, 'calls'), 'utf8').slice(before.length),
       /stop-for-replacement/,
     );
-    assert.equal(existsSync(join(maintenance, 'pending.json')), false);
-    const result = () =>
-      JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'));
+    assert.equal(existsSync(pending), false);
     assert.equal(result().reason, 'refused');
     mac.put('state/fail-exchange-app');
     mac.put('state/open');
@@ -758,7 +771,7 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     assert.equal(mac.version(), 'release-1.0.0');
     assert.equal(mac.running(), true);
     assert.match(refused.text, /made-up Accomplice window opens/);
-    assert.equal(existsSync(join(maintenance, 'pending.json')), false);
+    assert.equal(existsSync(pending), false);
     remove(mac, 'fail-exchange-app');
     mac.put('state/clock');
     mac.put('state/health', 'updating');
@@ -766,18 +779,67 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     assert.equal(slow.ok, false);
     assert.match(slow.text, /still getting your data ready/);
     const beforeCheck = starts(mac);
-    const pending = await launch(target, '3');
-    assert.equal(pending.ok, false);
-    assert.match(pending.text, /earlier update or recovery is unresolved/);
-    assert.equal(
-      JSON.parse(readFileSync(join(maintenance, 'pending.json'), 'utf8')).phase,
-      'start',
-    );
+    const overlapping = await launch(target, '3');
+    assert.equal(overlapping.ok, false);
+    assert.match(overlapping.text, /earlier update or recovery is unresolved/);
+    assert.equal(JSON.parse(readFileSync(pending, 'utf8')).phase, 'start');
     remove(mac, 'health');
     await mac.pass('check');
     assert.equal(starts(mac), beforeCheck);
     assert.equal(mac.version(), 'release-1.1.0');
-    assert.equal(existsSync(join(maintenance, 'pending.json')), false);
+    assert.equal(existsSync(pending), false);
+  });
+
+  for (const [fault, message] of [
+    ['fail-saved-copy-after-quit', /fixture saved copy no longer verifies/],
+    ['fail-quiescence', /hold or quiescence could not be verified/],
+  ]) {
+    test('in-app abort reopens the old app after ' + fault, async (t) => {
+      const mac = setUp(t);
+      const { launch, pending, result } = await addInApp(mac);
+      mac.put('state/open');
+      mac.put('state/' + fault);
+      const before = starts(mac);
+      const refused = await launch();
+      assert.equal(refused.ok, false, refused.text);
+      assert.match(refused.text, message);
+      assert.match(refused.text, /made-up Accomplice window opens/);
+      assert.equal(mac.version(), 'release-1.0.0');
+      assert.equal(mac.running(), true);
+      assert.equal(starts(mac), before + 1);
+      assert.equal(result().unchangedAndUsable, true);
+      assert.equal(existsSync(pending), false);
+    });
+  }
+
+  test('in-app abort reopens while the old service is slow and a later check only records readiness', async (t) => {
+    const mac = setUp(t);
+    const { launch, check, pending, resultPath, result } = await addInApp(mac);
+    mac.put('state/open');
+    mac.put('state/fail-exchange-app');
+    mac.put('state/clock');
+    mac.put('state/health', 'starting');
+    const before = starts(mac);
+    const slow = await launch();
+    assert.equal(slow.ok, false, slow.text);
+    assert.match(slow.text, /still getting your data ready/);
+    assert.match(slow.text, /made-up Accomplice window opens/);
+    assert.equal(mac.version(), 'release-1.0.0');
+    assert.equal(starts(mac), before + 1);
+    assert.equal(JSON.parse(readFileSync(pending, 'utf8')).phase, 'abort');
+    assert.equal(existsSync(resultPath), false);
+
+    const waiting = await check();
+    assert.equal(waiting.ok, false, waiting.text);
+    assert.equal(existsSync(resultPath), false);
+    remove(mac, 'health');
+    await mac.refuse(/handoff is unfinished/, 'check');
+    const ready = await check();
+    assert.equal(ready.ok, true, ready.text);
+    assert.equal(result().unchangedAndUsable, true);
+    assert.equal(existsSync(pending), false);
+    assert.equal(starts(mac), before + 1);
+    assert.equal(mac.version(), 'release-1.0.0');
   });
 
   test('fixed restore replays a data-only exchange after a remount changes dev numbers', async (t) => {

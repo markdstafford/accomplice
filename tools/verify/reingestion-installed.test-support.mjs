@@ -364,10 +364,15 @@ cp "$C/version" "$D/ran-version"
       bash(`echo "$*" >>"$S/calls"
 case "$*" in
   *"numbered-files.mjs "*)
+    if [[ "$2" == verify && -e "$S/fail-saved-copy-after-quit" && ! -e "$S/open" ]]; then
+      echo "The fixture saved copy no longer verifies." >&2
+      exit 1
+    fi
     if [[ -f "$S/device" ]]; then exec '${root}/fixture-node' --require "$S/device.cjs" "$@"; fi
     exec '${root}/fixture-node' "$@" ;;
   *"release-files.mjs check-release"*) exec '${root}/fixture-node' "$@" ;;
-  *"prepare-browse-routing.js verify-ownership"*) [[ ! -s "$S/job" && ! -e "$S/writer-lock-busy" ]] ;;
+  *"prepare-browse-routing.js verify-ownership"*)
+    [[ ! -s "$S/job" && ! -e "$S/writer-lock-busy" && ! -e "$S/fail-quiescence" ]] ;;
   *"prepare-browse-routing.js numbered-backup"*)
     [[ ! -e "$S/fail-backup" ]] || exit 1
     /usr/bin/sqlite3 "$D/accomplice.sqlite" ".backup '$4'" ;;

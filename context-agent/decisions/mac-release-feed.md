@@ -19,7 +19,17 @@ existing numbered coordinator.
 - The shell receives display notes and an opaque offer ID. Native checks the
   signed offer again on consent, and #259 still owns drain, exchange and recovery.
 - The child inherits a private lease across its detached session and the pinned
-  coordinator exec. A lost process or IPC reply is not an unchanged result.
+  coordinator exec. Only a live lease with a bound attempt reports handoff
+  progress after webview reload. A lost process or IPC reply is not an unchanged
+  result. An idle, healthy pair with no journal can discard an unexplained
+  receipt and check the feed again without inferring an outcome.
+- On in-app failure during drain or exchange, the coordinator's failure handler
+  uses the existing abort path once if the old app still verifies. It reopens
+  the window without waiting for readiness. The bound, probe-only `check` path
+  can finish either a late start or a late abort.
+- Retry unsuccessful background feed checks after 15 minutes; keep six hours
+  after a valid answer. Images use a 60-second stall window at 1 KiB/s, with
+  a six-hour backstop per transfer. The small feed keeps its short timeout.
 - The owner checks the immutable releases setting before dispatch. Publish verifies
   immutability on the promoted release through the releases API; no workflow job gets
   a repository administration token.

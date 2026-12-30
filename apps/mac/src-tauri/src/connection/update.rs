@@ -15,7 +15,10 @@ use std::{
     },
     path::Path,
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, SystemTime},
 };
 use tauri::{async_runtime::spawn_blocking, Runtime, WebviewWindow};
@@ -26,6 +29,7 @@ const SCRIPT: &str = "/Applications/Accomplice.app/Contents/Resources/service/ma
 const HELPER: &str = "Contents/Resources/service/bin/keychain-helper";
 const TRUST: &[u8] = include_bytes!("../../../../../tools/mac/release-trust.json");
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const CHECK_RETRY: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +83,7 @@ pub enum Display {
         notes: Vec<Notes>,
         missing_history: bool,
     },
+    Preparing,
     HandedOff,
     Busy,
     Failed {
@@ -111,14 +116,25 @@ impl Attempt {
 
 #[derive(Default)]
 struct Inner {
-    checked: Option<SystemTime>,
+    checked: Option<(SystemTime, Duration)>,
     offer: Option<Offer>,
     failure: Option<ResultRecord>,
     reconciled: Option<String>,
 }
 
 #[derive(Default)]
-pub struct Updater(Mutex<Inner>);
+pub struct Updater {
+    inner: Mutex<Inner>,
+    preparing: AtomicBool,
+}
+
+struct Preparing<'a>(&'a AtomicBool);
+
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
 
 fn command(program: &str) -> Command {
     let mut command = Command::new(program);
@@ -171,33 +187,44 @@ fn trusted_url(url: &Url) -> bool {
         }
 }
 
-fn request(url: &Url, limit: u64, headers: &Path, body: &mut dyn Write) -> Result<(), Reason> {
-    let mut url = url.clone();
-    let timeout = if limit <= ENVELOPE_LIMIT as u64 {
-        "15"
+fn transfer_command(feed: bool, limit: u64, headers: &Path) -> Command {
+    // No curlrc, proxy environment, credentials, redirects, or compression.
+    let mut child = command("/usr/bin/curl");
+    child.args([
+        "-q",
+        "--silent",
+        "--proto",
+        "=https",
+        "--connect-timeout",
+        "10",
+    ]);
+    if feed {
+        child.args(["--max-time", "15"]);
     } else {
-        "240"
-    };
+        // Stop a stalled transfer without imposing a normal broadband speed.
+        child.args([
+            "--speed-limit",
+            "1024",
+            "--speed-time",
+            "60",
+            "--max-time",
+            "21600",
+        ]);
+    }
+    child
+        .args(["--max-filesize", &limit.to_string(), "--dump-header"])
+        .arg(headers);
+    child
+}
+
+fn request(url: &Url, limit: u64, headers: &Path, body: &mut dyn Write) -> Result<(), Reason> {
+    let feed = url.path().ends_with("/update.json");
+    let mut url = url.clone();
     for _ in 0..5 {
         if !trusted_url(&url) {
             return Err(Reason::Download);
         }
-        // No curlrc, proxy environment, credentials, redirects, or compression.
-        let mut child = command("/usr/bin/curl")
-            .args([
-                "-q",
-                "--silent",
-                "--proto",
-                "=https",
-                "--connect-timeout",
-                "10",
-                "--max-time",
-                timeout,
-                "--max-filesize",
-                &limit.to_string(),
-                "--dump-header",
-            ])
-            .arg(headers)
+        let mut child = transfer_command(feed, limit, headers)
             .args(["--url", url.as_str()])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -304,24 +331,31 @@ impl Drop for Lease {
     }
 }
 
-fn lock(path: &Path, uid: u32) -> Option<Lease> {
+fn lock(path: &Path, uid: u32) -> io::Result<Option<Lease>> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    let meta = file.metadata().ok()?;
+        .open(path)?;
+    let meta = file.metadata()?;
     if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
-        return None;
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     // The detached child inherits this open description across exec.
-    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then(|| Lease {
-        file,
-        transferred: false,
-    })
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(Lease {
+            file,
+            transferred: false,
+        }));
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::WouldBlock {
+        Ok(None)
+    } else {
+        Err(error)
+    }
 }
 
 fn record<T: Serialize>(dir: &Path, name: &str, value: &T) -> Option<()> {
@@ -538,13 +572,7 @@ fn inspect_image(dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Rea
     hash.ok_or(Reason::Verification)
 }
 
-fn detached(home: &Path, dir: &Path, attempt: &Attempt, lease: &File) -> io::Result<Child> {
-    let mut log = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(dir.join("coordinator.log"))?;
-    writeln!(log, "version={} phase=handoff", attempt.version)?;
+fn coordinator(home: &Path, dir: &Path, attempt: &Attempt, lease: &File) -> Command {
     let mut child = command("/bin/bash");
     child
         .env("HOME", home)
@@ -554,12 +582,23 @@ fn detached(home: &Path, dir: &Path, attempt: &Attempt, lease: &File) -> io::Res
         .env("ACCOMPLICE_UPDATE_OLD", &attempt.installed_hash)
         .env("ACCOMPLICE_UPDATE_TARGET", &attempt.candidate_hash)
         .arg(SCRIPT)
-        .arg("update")
-        .arg(dir.join(IMAGE))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     isolate_coordinator(&mut child, lease);
-    child.spawn()
+    child
+}
+
+fn detached(home: &Path, dir: &Path, attempt: &Attempt, lease: &File) -> io::Result<Child> {
+    let mut log = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join("coordinator.log"))?;
+    writeln!(log, "version={} phase=handoff", attempt.version)?;
+    coordinator(home, dir, attempt, lease)
+        .arg("update")
+        .arg(dir.join(IMAGE))
+        .spawn()
 }
 
 fn isolate_coordinator(child: &mut Command, lease: &File) {
@@ -591,14 +630,29 @@ fn cleanup(dir: &Path) {
     let _ = fs::remove_dir(dir.join("mount"));
 }
 
+fn retire_attempt(dir: &Path) -> io::Result<()> {
+    let path = dir.join("attempt.json");
+    match fs::remove_file(&path) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(_) if path.symlink_metadata().is_ok_and(|meta| meta.is_dir()) => {
+            // Do not walk an unexpected directory. Make room for a new receipt.
+            fs::rename(&path, dir.join(format!("discarded-{}", uuid())))?;
+        }
+        Err(e) => return Err(e),
+    }
+    cleanup(dir);
+    Ok(())
+}
+
 fn newer(candidate: &str, old: &str) -> bool {
     matches!((stable(candidate), stable(old)), (Some(a), Some(b)) if a > b)
 }
 
-fn due(last: Option<SystemTime>, now: SystemTime) -> bool {
-    last.is_none_or(|checked| {
+fn due(last: Option<(SystemTime, Duration)>, now: SystemTime) -> bool {
+    last.is_none_or(|(checked, interval)| {
         now.duration_since(checked)
-            .map_or(true, |elapsed| elapsed >= CHECK_INTERVAL)
+            .map_or(true, |elapsed| elapsed >= interval)
     })
 }
 
@@ -663,7 +717,7 @@ trait UpdateHost {
     fn ready(&self) -> bool;
     fn inspect_image(&self, dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Reason>;
     fn handoff(&self, dir: &Path, attempt: &Attempt, lease: &mut Lease) -> Result<(), Reason>;
-    fn late_check(&self);
+    fn late_check(&self, dir: &Path, attempt: &Attempt, lease: &Lease);
 }
 
 impl UpdateHost for Account {
@@ -719,13 +773,10 @@ impl UpdateHost for Account {
         Ok(())
     }
 
-    fn late_check(&self) {
+    fn late_check(&self, dir: &Path, attempt: &Attempt, lease: &Lease) {
         if let Ok(home) = settings::account_home(self.uid) {
-            let _ = command("/bin/bash")
-                .env("HOME", home)
-                .args([SCRIPT, "check"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
+            let _ = coordinator(&home, dir, attempt, &lease.file)
+                .arg("check")
                 .status();
         }
     }
@@ -761,7 +812,7 @@ struct Installation<'a> {
 }
 
 fn poll_with(
-    state: &Updater,
+    updater: &Updater,
     consent: Option<&str>,
     host: &impl UpdateHost,
     trust: &Trust,
@@ -772,96 +823,127 @@ fn poll_with(
     }: Installation<'_>,
     now: impl FnOnce() -> SystemTime,
 ) -> Option<Display> {
-    let mut state = if consent.is_some() {
-        state.0.lock().ok()?
+    let _preparing = if consent.is_some() {
+        if updater.preparing.swap(true, Ordering::Relaxed) {
+            return Some(Display::Preparing);
+        }
+        Some(Preparing(&updater.preparing))
     } else {
-        match state.0.try_lock() {
+        None
+    };
+    let mut state = if consent.is_some() {
+        // Honor consent that arrived during a read-only check; never queue a
+        // second consent behind an in-flight one.
+        updater.inner.lock().ok()?
+    } else {
+        match updater.inner.try_lock() {
             Ok(state) => state,
+            Err(_) if updater.preparing.load(Ordering::Relaxed) => {
+                return Some(Display::Preparing);
+            }
             Err(_) => return Some(Display::Busy),
         }
     };
     let dir = base.join("in-app-update");
-    let pending = host.pending()?;
-    if pending {
-        if let Some(attempt) = read::<Attempt>(&dir, "attempt.json", uid).filter(Attempt::valid) {
+    private_dir(base, uid)?;
+    private_dir(&dir, uid)?;
+    let mut lease = match lock(&dir.join("lease"), uid) {
+        Ok(Some(lease)) => lease,
+        Ok(None) => {
+            let active = read::<Attempt>(&dir, "attempt.json", uid)
+                .is_some_and(|attempt| attempt.valid() && !attempt.candidate_hash.is_empty());
+            return Some(if active {
+                Display::Preparing
+            } else {
+                Display::HandedOff
+            });
+        }
+        Err(_) => return Some(Display::HandedOff),
+    };
+    let receipt = maintenance::read::<Attempt>(&dir.join("attempt.json"), uid);
+    if host.pending()? {
+        if let Ok(Some(attempt)) = receipt {
             if state.reconciled.as_ref() != Some(&attempt.attempt_id)
-                && attempt.version == installed
+                && attempt.valid()
+                && !attempt.candidate_hash.is_empty()
                 && !host.terminal_active()
-                && host.transaction().is_some_and(|tx| {
-                    tx.command == "update"
-                        && tx.phase == "start"
-                        && tx.id == attempt.attempt_id
-                        && tx.version == attempt.version
-                })
-                && host.installed_hash().as_ref() == Some(&attempt.candidate_hash)
-                && host.ready()
-                && host.verify_installed(trust)
             {
-                state.reconciled = Some(attempt.attempt_id);
-                host.late_check();
+                let expected_hash = host.transaction().and_then(|tx| {
+                    if tx.command != "update"
+                        || tx.id != attempt.attempt_id
+                        || tx.version != attempt.version
+                    {
+                        return None;
+                    }
+                    match tx.phase.as_str() {
+                        "start" if attempt.version == installed => Some(&attempt.candidate_hash),
+                        "abort" if newer(&attempt.version, installed) => {
+                            Some(&attempt.installed_hash)
+                        }
+                        _ => None,
+                    }
+                });
+                if expected_hash.is_some_and(|hash| {
+                    host.ready()
+                        && host.installed_hash().as_ref() == Some(hash)
+                        && host.verify_installed(trust)
+                }) {
+                    state.reconciled = Some(attempt.attempt_id.clone());
+                    host.late_check(&dir, &attempt, &lease);
+                }
             }
         }
         return Some(Display::HandedOff);
     }
-    private_dir(base, uid)?;
-    private_dir(&dir, uid)?;
-    let Some(mut lease) = lock(&dir.join("lease"), uid) else {
+    if host.terminal_active() {
         return Some(Display::HandedOff);
-    };
-    let mut restored = None;
-    if dir.join("attempt.json").symlink_metadata().is_ok() {
-        let Some(attempt) = read::<Attempt>(&dir, "attempt.json", uid).filter(Attempt::valid)
-        else {
+    }
+    let mut retired_hash = None;
+    let restored = if matches!(receipt, Ok(None)) {
+        // With the lease held and no receipt, this is only a parked download.
+        cleanup(&dir);
+        None
+    } else {
+        if !host.ready() {
+            return Some(Display::HandedOff);
+        }
+        let Some(hash) = host.installed_hash() else {
             return Some(Display::HandedOff);
         };
-        let result = read::<ResultRecord>(&dir, "result.json", uid);
-        if attempt.version == installed && host.installed_hash()? == attempt.candidate_hash {
-            // A successful late check may have retired the journal without a result record.
-            if !host.ready() {
+        if host.pending() != Some(false) || host.terminal_active() {
+            return Some(Display::HandedOff);
+        }
+        let restored = receipt
+            .ok()
+            .flatten()
+            .filter(Attempt::valid)
+            .and_then(|attempt| {
+                let result = read::<ResultRecord>(&dir, "result.json", uid)?;
+                (result.attempt_id == attempt.attempt_id
+                    && result.version == attempt.version
+                    && result.unchanged_and_usable
+                    && result.reason != Reason::Ready
+                    && newer(&attempt.version, installed)
+                    && hash == attempt.installed_hash)
+                    .then_some((attempt, result))
+            });
+        if restored.is_some() {
+            let _ = fs::remove_file(dir.join(IMAGE));
+            let _ = fs::remove_file(dir.join("headers"));
+        } else {
+            // Whether this is a matching success or an abandoned receipt, the
+            // ready pair can discover updates again. Never infer a failure.
+            if retire_attempt(&dir).is_err() {
                 return Some(Display::HandedOff);
             }
-            cleanup(&dir);
             state.offer = None;
             state.failure = None;
             state.checked = None;
-        } else if let Some(result) = result.filter(|r| {
-            r.attempt_id == attempt.attempt_id
-                && r.version == attempt.version
-                && r.unchanged_and_usable
-                && !matches!(r.reason, Reason::Ready)
-        }) {
-            if host.installed_hash()? != attempt.installed_hash || !host.ready() {
-                state.failure = None;
-                return Some(Display::HandedOff);
-            }
-            let _ = fs::remove_file(dir.join(IMAGE));
-            let _ = fs::remove_file(dir.join("headers"));
-            restored = Some((attempt, result));
-        } else {
-            // An owner can finish an interrupted abort from Terminal. A retired
-            // abort plus the original ready identity permits a fresh offer, but
-            // does not fabricate an in-app refusal record.
-            let transaction = base.join("transactions").join(&attempt.attempt_id);
-            let aborted = read::<maintenance::Transaction>(&transaction, "finished.json", uid)
-                .is_some_and(|tx| {
-                    tx.command == "update"
-                        && tx.phase == "abort"
-                        && tx.id == attempt.attempt_id
-                        && tx.version == attempt.version
-                });
-            if aborted && host.installed_hash()? == attempt.installed_hash && host.ready() {
-                cleanup(&dir);
-            } else {
-                return Some(Display::HandedOff);
-            }
+            retired_hash = Some(hash);
         }
-    } else {
-        // The previous window may have quit before it could start the
-        // coordinator. With the lease held and no receipt, this is only a
-        // parked download; it cannot authorize an update.
-        cleanup(&dir);
-    }
-    if let Some(id) = consent {
+        restored
+    };
+    if let Some(id) = consent.filter(|_| retired_hash.is_none()) {
         let Some(offer) = state.offer.clone().filter(|offer| offer.id == id) else {
             return Some(state.render(installed));
         };
@@ -877,16 +959,17 @@ fn poll_with(
             if current.id != offer.id {
                 if newer(&current.manifest.version, &offer.manifest.version) {
                     state.adopt(current, installed);
-                    return Ok(false);
+                    return Ok(None);
                 }
                 return Err(Reason::Verification);
             }
             let hash = candidate(host, &dir, &offer, trust)?;
             if host.pending() != Some(false)
+                || host.terminal_active()
                 || host.installed_hash().as_ref() != Some(&offer.installed_hash)
                 || !host.verify_installed(trust)
             {
-                return Ok(true);
+                return Ok(Some(Display::HandedOff));
             }
             let attempt = Attempt {
                 attempt_id: attempt_id.clone(),
@@ -900,15 +983,16 @@ fn poll_with(
             }
             record(&dir, "attempt.json", &attempt).ok_or(Reason::Refused)?;
             host.handoff(&dir, &attempt, &mut lease)?;
-            Ok(true)
+            Ok(Some(Display::Preparing))
         })();
         match attempt_result {
-            Ok(true) => return Some(Display::HandedOff),
-            Ok(false) => cleanup(&dir),
+            Ok(Some(display)) => return Some(display),
+            Ok(None) => cleanup(&dir),
             Err(reason) => {
                 cleanup(&dir);
                 if host.ready()
                     && host.pending() == Some(false)
+                    && !host.terminal_active()
                     && host.installed_hash().as_ref() == Some(&offer.installed_hash)
                 {
                     let failure = ResultRecord {
@@ -937,9 +1021,19 @@ fn poll_with(
     } else {
         let now = now();
         if due(state.checked, now) {
-            state.checked = Some(now);
-            let hash = host.installed_hash()?;
-            if let Ok(offer) = feed(host, trust, &dir, &hash) {
+            let checked = retired_hash
+                .or_else(|| host.installed_hash())
+                .ok_or(Reason::Verification)
+                .and_then(|hash| feed(host, trust, &dir, &hash));
+            state.checked = Some((
+                now,
+                if checked.is_ok() {
+                    CHECK_INTERVAL
+                } else {
+                    CHECK_RETRY
+                },
+            ));
+            if let Ok(offer) = checked {
                 if restored.as_ref().is_none_or(|(attempt, _)| {
                     newer(&offer.manifest.version, &attempt.version) || offer.id == attempt.offer_id
                 }) {
@@ -1037,10 +1131,35 @@ mod tests {
     fn wake_runs_only_an_overdue_check() {
         let launch = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
         assert!(due(None, launch));
-        assert!(!due(Some(launch), launch + Duration::from_secs(3600)));
+        assert!(!due(
+            Some((launch, CHECK_INTERVAL)),
+            launch + Duration::from_secs(3600)
+        ));
         let wake = launch + CHECK_INTERVAL;
-        assert!(due(Some(launch), wake));
-        assert!(!due(Some(wake), wake));
+        assert!(due(Some((launch, CHECK_INTERVAL)), wake));
+        assert!(!due(Some((wake, CHECK_INTERVAL)), wake));
+    }
+
+    #[test]
+    fn disk_images_use_a_stall_limit_even_when_small() {
+        let args = |feed| {
+            transfer_command(feed, 256, Path::new("fixture-headers"))
+                .get_args()
+                .map(|arg| arg.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let image = args(false);
+        let feed = args(true);
+        for pair in [
+            ["--speed-limit", "1024"],
+            ["--speed-time", "60"],
+            ["--max-time", "21600"],
+            ["--max-filesize", "256"],
+        ] {
+            assert!(image.windows(2).any(|window| window == pair));
+        }
+        assert!(feed.windows(2).any(|window| window == ["--max-time", "15"]));
+        assert!(!feed.iter().any(|arg| arg == "--speed-limit"));
     }
 
     #[test]

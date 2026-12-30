@@ -345,9 +345,10 @@ test('in-app failure clears on retry, success and replacement by a newer offer',
       .filter({ hasText: 'Preparing update…' })
       .waitFor();
     expect(await failed.count()).toBe(0);
-    await trigger.waitFor();
+    const preparing = page.getByRole('button', { name: 'Preparing update…' });
+    expect(await preparing.getAttribute('aria-busy')).toBe('true');
     await page.evaluate(() => window.updateFixture.finishRetry());
-    await trigger.waitFor({ state: 'hidden' });
+    await preparing.waitFor({ state: 'hidden' });
     expect(await failed.count()).toBe(0);
 
     await page.evaluate(() => window.updateFixture.failure(2));
@@ -366,6 +367,67 @@ test('in-app failure clears on retry, success and replacement by a newer offer',
     await page.close();
   }
 });
+
+test.each(['saving', 'refusal'] as const)(
+  'in-app progress survives native handoff until %s',
+  async (outcome) => {
+    const page = await browser.newPage({ reducedMotion: 'reduce' });
+    try {
+      await page.clock.install();
+      await open(page, 'light', 'compact', 'inter', { update: 'handoff' });
+      await keyboardClick(
+        page.getByRole('button', { name: 'Update', exact: true }),
+      );
+      await keyboardClick(
+        page.getByRole('button', { name: 'Restart to update' }),
+      );
+      const panel = page.getByRole('dialog', {
+        name: 'Accomplice update',
+        exact: true,
+      });
+      await panel
+        .getByRole('status')
+        .filter({ hasText: 'Preparing update…' })
+        .waitFor();
+      const progress = page.getByRole('button', { name: 'Preparing update…' });
+      expect(await progress.getAttribute('aria-busy')).toBe('true');
+      await keyboardClick(progress);
+      expect(await page.evaluate(() => window.updateFixture.attempts())).toBe(
+        1,
+      );
+
+      const saving = page.getByText('Saving a copy of your data…', {
+        exact: true,
+      });
+      if (outcome === 'saving') {
+        await page.evaluate(() => {
+          const url = new URL(location.href);
+          url.searchParams.set('update', 'preparing');
+          history.replaceState(null, '', url);
+        });
+        await page.reload();
+        await progress.waitFor();
+        expect(await progress.getAttribute('aria-busy')).toBe('true');
+        await page.evaluate(() => window.updateFixture.saving());
+        await page.clock.fastForward(2_000);
+        await saving.waitFor();
+      } else {
+        await page.evaluate(() => window.updateFixture.failure());
+        await page.clock.fastForward(1_500);
+        const failure = page.getByRole('dialog', {
+          name: 'Accomplice wasn’t updated',
+        });
+        await failure
+          .getByText('Nothing was changed. You’re still using 1.0.0.')
+          .waitFor();
+        expect(await saving.count()).toBe(0);
+      }
+      await progress.waitFor({ state: 'hidden' });
+    } finally {
+      await page.close();
+    }
+  },
+);
 
 test.each([1280, 900, 680, 360])(
   'first run and Profile are keyboard accessible without horizontal scroll at %s px',

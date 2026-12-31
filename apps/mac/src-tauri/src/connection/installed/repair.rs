@@ -718,13 +718,16 @@ fn run_start(
             Intent::Enabled => false,
             _ => return Err(NativeError::BackgroundServiceOff),
         };
-        let adopt_retry = resume
-            && first
-            && r.stage == Stage::Observing
+        let resume_observing =
+            resume && first && r.stage == Stage::Observing && reg == Registration::Enabled;
+        let adopt_retry = resume_observing
             && r.baseline.is_none()
-            && reg == Registration::Enabled
             && job.as_ref().and_then(Loaded::refusal_mark).is_some();
-        if expired || adopt_retry {
+        if resume_observing && job.as_ref().and_then(Loaded::idle_mark).is_some() {
+            // A retry may have launched and exited without approval. A
+            // verified idle job needs a new baseline, not old refusal proof.
+            r = Record::new(tx, boot.clone(), now);
+        } else if expired || adopt_retry {
             if !resume || !first {
                 return Ok("repair_expired".into());
             }
@@ -732,17 +735,10 @@ fn run_start(
             io.persist(&r)?;
             persisted = true;
         }
-        if resume
-            && first
-            && r.stage == Stage::Observing
+        if resume_observing
             && r.signing.is_none()
-            && job.as_ref().is_some_and(|j| {
-                j.idle
-                    && match (&j.mark, &r.baseline) {
-                        (Some(a), Some(b)) => a == b,
-                        _ => control_held,
-                    }
-            })
+            && control_held
+            && job.as_ref().is_some_and(|j| j.idle && j.mark.is_none())
         {
             // A synced intent does not prove kickstart was delivered.
             r.start_requested = false;
@@ -784,6 +780,12 @@ fn run_start(
                         persisted = true;
                     }
                 } else if let Some(j) = job.as_ref() {
+                    // The baseline is durable, but a resumed retry may
+                    // still be on hold. Let it launch without kickstart.
+                    if resume && control_held && r.baseline.is_some() {
+                        io.invalidate()?;
+                        turn(io)?;
+                    }
                     let had_first = r.signing.is_some();
                     if r.observing(j) {
                         if !verified_pair {

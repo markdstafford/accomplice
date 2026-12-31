@@ -1010,3 +1010,50 @@ fn expired_record_without_baseline_guards_recovery_with_or_without_resume() {
         assert_eq!((f.kicks, f.unregistered, f.registered), (0, 0, 0));
     }
 }
+
+#[test]
+fn resume_without_record_approves_a_normal_retry_without_kickstart() {
+    let mut f = Fake::new(RunAtLoad::Idle);
+    f.job = Some(signing(1));
+    f.auto_start_at = Some(10_000);
+    f.approval = Some(maintenance::StartReceipt {
+        transaction: f.tx.id.clone(),
+        release: f.tx.version.clone(),
+        pid: PID,
+        started: "1:0".into(),
+    });
+    assert!(f.stored().is_none());
+    assert_eq!(f.intent, Intent::MaintenanceHold);
+    assert_eq!(f.start(true).unwrap(), "approved");
+    f.assert_ready();
+    assert_eq!((f.kicks, f.unregistered, f.registered), (0, 0, 0));
+    let setup: Vec<_> = f
+        .trace
+        .iter()
+        .copied()
+        .filter(|op| matches!(*op, "signing" | "invalidate" | "write intent"))
+        .collect();
+    assert_eq!(setup, ["signing", "invalidate", "write intent"]);
+}
+
+#[test]
+fn resume_rebaselines_an_idle_job_after_a_saved_signing_refusal() {
+    for delay in [5000, WINDOW_MS] {
+        let mut f = Fake::new(RunAtLoad::Idle);
+        let mut r = record();
+        assert!(!r.observing(&signing(2)));
+        assert!(r.signing.is_some());
+        f.store(&r);
+        f.intent = Intent::Enabled;
+        f.original_signing = false;
+        f.launch(3);
+        f.advance(delay);
+        assert_eq!(f.job.as_ref().unwrap().idle_mark(), idle(3).mark.as_ref());
+        assert_eq!(f.start(true).unwrap(), "approved");
+        f.assert_ready();
+        let r = f.stored().unwrap();
+        assert_eq!(r.baseline, idle(3).mark);
+        assert!(r.signing.is_none());
+        assert_eq!((f.kicks, f.unregistered, f.registered), (1, 0, 0));
+    }
+}

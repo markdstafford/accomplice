@@ -315,11 +315,13 @@ For the schema-identical successor, open **Update** beside Triage. Read the note
 and choose **Restart to update**. The app verifies the DMG before it asks the
 existing coordinator to save a data copy, update, and reopen. **Update failed**
 means the old pair is confirmed unchanged and ready; **Try again** applies to that
-exact offer, and a newer offer needs a new choice. If the result is unknown or a
-handoff is pending, use the numbered recovery directions below. A first start
-that takes longer than the coordinator's wait can finish with its read-only
-`check` once the new copy proves healthy. Only Terminal recovery can resolve an
-interruption that never reached a known running copy.
+exact offer, and a newer offer needs a new choice. After a completed swap,
+**Getting ready** means the coordinator owns startup. If it pauses, **Open
+Login Items** does not itself approve the app; return after macOS confirms
+approval. **Resume Update** continues the same transaction without downloading
+or swapping again. A Terminal undo or restore still resumes by its original
+command. Public `check` observes startup; a bound in-app coordinator can
+settle a ready journal separately.
 
 Only the owner’s normal-account trial can prove the absence of App Management,
 Keychain, Login Items, or launch prompts on the actual in-app replacement. Any
@@ -340,7 +342,7 @@ ask the window to quit, and reopen the new app from Applications.
     tools/reingestion/installed.sh check
 
 Keep the recovery ID printed in Terminal. The saved app and data are retained as a
-pair. To put the preceding numbered pair back, use:
+pair. To put the preceding numbered pair back (not 1.0.0), use:
 
     tools/reingestion/installed.sh undo-update
 
@@ -359,14 +361,67 @@ first-update undo instructions above for a copy saved before the first numbered 
 | Interrupted during checking or staging | Run the original update. The installed copy has not changed. |
 | Interrupted during drain, backup or quit | Run the original update to resume the old app. Once it is ready, run the update again to make a new attempt. |
 | Interrupted at app exchange | Run the original update. It checks which copy is in Applications and either resumes the old pair or continues with the new pair. |
-| Interrupted after exchange or during startup | Start with `check`. If it says the job is stopped, rerun the original update. If the job is still preparing data, wait and run `check` again. |
+| Interrupted after exchange or during startup | Use **Resume Update** for the bound in-app update; otherwise rerun the original Terminal command. Public `check` explains what it sees without advancing numbered startup. |
+| Same-boot recovery guard | If instructed, restart the Mac before running the checked recovery command shown. A refusal before reboot doesn't stage an exchange or consume the saved copy. |
+| Failed undo or restore was retired | Use `restore-update` with the original recovery ID and a fixed newer image. Don’t try another undo. |
 | Older copy proved | Quit Accomplice, restart your Mac, open Accomplice from Applications, then run `check`. Rerun the recorded command if instructed. |
 | Checked migration failure | Use `undo-update` or `restore-update` with the recorded recovery ID and a fixed image. Do not repeatedly start the failed writer. |
 | Interrupted during either recovery | Quit the window and rerun the same recovery command, with the same ID for fixed restore. Do not move the saved or displaced folders. |
 
-Opening a window or logging back in does not finish an interrupted handoff. `check`
-never exchanges files or requests a start. `go-back` and `prepare` cannot bypass
-an unfinished transaction.
+Opening a window cannot start a pending replacement. On reboot, launchd
+may already be running the new job, may reproduce the signing refusal, or
+may leave an interrupted registration absent. The coordinator observes this
+boot and resumes from disk. `go-back` and `prepare` cannot bypass an unfinished
+transaction.
+
+### Isolated #270 release trials (operator only)
+
+Never run these on the owner's Mac. Use clean, disposable arm64 VM snapshots
+with made-up data, no production login credentials, and no Slack/model calls.
+For both trials, use VM-only DNS to resolve `github.com` to the fixture and
+forward the VM's port 443 to the fixture's random loopback port. Use an
+owner-authorized certificate for that name trusted only in the VM. Run
+`node tools/mac/release-fixture.mjs <artifact-directory> <version> <VM-certificate> <VM-key>`
+inside the VM. Precheck both fixed URLs with an HTTPS client using the VM's
+trust and the same host and SNI as the app; never bypass certificate checks.
+Use the service's normal authenticated readiness in the VM, not a launchd
+PID alone.
+
+1. The owner authorizes disposable signing/updater keys and dispatches
+   **Build the disposable Mac update trial**. Use its 1.0.2 source, 1.0.3
+   candidate and 1.0.4 fixed image. The run reports 4K/16K page sizes and
+   compares their cdhashes; 1.0.4 must share 1.0.3's cdhash. Do not use these
+   trust pins or artifacts in a production release.
+2. Install 1.0.2 in the VM only. Serve 1.0.3 and start from **Update**.
+   Record the ordered refusal, one remove/register cycle, readiness and intact
+   test data without a reboot or Terminal; reboot, then undo to 1.0.2 and
+   confirm readiness. Restore fresh snapshots to test reboot before refresh,
+   after refresh but before removal, and between unregister and registration.
+   Exercise approval guidance if required and an undo from a failed start.
+3. For same-fingerprint recovery, stop the coordinator after it records
+   refresh but before it calls unregister. Wait out the recorded window,
+   request checked restore with 1.0.4, and record what the retained job
+   actually reports (exit 78 without a fresh signing refusal). Confirm the
+   same restart instruction in the UI, `check` and Terminal refusal. Verify
+   no exchange or extra registration on that boot. Reboot and run the same
+   command: the saved pair must become ready without an invented signing
+   failure or unnecessary re-registration.
+4. During the protected Publish pause, start with verified, unmodified
+   published 1.0.0 in a separate clean VM. Match the real candidate's three
+   files to the sign job summary and serve the exact 1.0.1 manifest and DMG.
+   Update from the button, check the canonical version, ready service and
+   fake data. Record the OS, attempt, digests, prompts and outcome; no
+   manual install, rebuild, or undo to 1.0.0. The owner reviews this evidence
+   before approving Publish.
+
+The fresh signing refusal → later 78 spawn failure comes from launchd, not
+from comparing the exchanged bundles. Stand-in macOS 27.2 trials saw a retry
+about 10 seconds after the first post-registration exit 78 in about 2 of 28
+runs. The 30-second repair budget allows that retry without another removal.
+Stand-in reboots reproduced the ordered failure before refresh, started
+normally after refresh, retained absence between mutations, and started
+normally after repair. These observations are not substitutes for the
+Accomplice VM trials.
 
 ## Go back
 

@@ -381,10 +381,11 @@ check_update_pair() {
 finish_numbered_start() {
   local kept="$1" action="$2" transaction="${3:-}" outcome elapsed started=$SECONDS proved=false next recovery
   local aborting=false checking=false
+  [[ "${4:-}" != approved ]] || proved=true
   case "$action" in
     abort) aborting=true ;;
     abort-check) aborting=true; checking=true ;;
-    check) checking=true ;;
+    check | settle) checking=true ;;
   esac
   next="$ENTRY update"
   [[ -z "$transaction" ]] || next="$N_NEXT"
@@ -394,7 +395,7 @@ finish_numbered_start() {
     recovery="$recovery', or '$ENTRY restore-update $N_ID /absolute/path/to/fixed.dmg"
   elif [[ -n "$transaction" ]]; then recovery="$ENTRY restore-update $N_SOURCE /absolute/path/to/fixed.dmg"; fi
   outcome="$(service probe-replacement)" || outcome=uncertain
-  if ! "$checking" && ! "$aborting" && [[ "$outcome" == stopped && -n "$kept" ]]; then
+  if ! "$checking" && ! "$aborting" && [[ -z "$transaction" && "$outcome" == stopped && -n "$kept" ]]; then
     local retained=
     [[ ! -f "$kept/outcome" ]] || retained="$(cat "$kept/outcome")"
     case "$retained" in
@@ -422,7 +423,7 @@ finish_numbered_start() {
           if "$aborting"; then close_numbered
           elif [[ -n "$transaction" ]]; then
             close_numbered
-            if [[ "$action" == update ]]; then in_app_result ready false; fi
+            if [[ "$transaction" == update ]]; then in_app_result ready false; fi
             if [[ "$transaction" == update ]]; then
               echo "PASS: updated. Recovery ID: $N_ID. Verified data: $kept/data"
             else echo "PASS: recovered. Displaced data: $N_DATA"; fi
@@ -439,14 +440,11 @@ finish_numbered_start() {
         die "An older copy of Accomplice opened. Quit Accomplice, restart your Mac, then open it from Applications. Run '$ENTRY check'." ;;
       migration_failed | backup_failed | downgrade_blocked | storage_floor_invalid | startup_failed)
         if [[ -n "$kept" ]]; then
-          record "$kept/outcome" "$outcome"
           if [[ -n "$transaction" ]]; then
-            if [[ "$transaction" != update ]]; then
-              record "$LATEST" "$N_SOURCE"
-              record "$FAILED_RECOVERY" "$N_ID"
-            fi
-            close_numbered
+            retire_numbered
+            archived_numbered_failure
           fi
+          record "$kept/outcome" "$outcome"
           die "Startup reported $outcome. The checked pair is in $kept. Run '$recovery'."
         fi
         die "Startup reported $outcome. Review your recovery copy before repeating startup." ;;
@@ -461,6 +459,7 @@ finish_numbered_start() {
           [[ -z "$kept" ]] || die "The pending job is stopped. Run '$next' to request one start."
           die "The installed job is stopped. Open Accomplice from Applications."
         fi ;;
+      approval_required) die "Allow Accomplice in Login Items to finish. Then run '$next'." ;;
       incompatible) die "The background service did not return compatible health. Run '$ENTRY check'." ;;
     esac
     elapsed=$((SECONDS - started))
@@ -481,7 +480,8 @@ finish_numbered_start() {
 in_app() { [[ -n "${ACCOMPLICE_UPDATE_ATTEMPT:-}" ]]; }
 in_app_init() {
   in_app || return 0
-  [[ "$1" == update || "$1" == __numbered || "$1" == check ]] &&
+  [[ "$1" == update || "$1" == __numbered || "$1" == check ||
+     "$1" == __resume-update || "$1" == __settle-update ]] &&
     [[ "${ACCOMPLICE_UPDATE_ATTEMPT}" =~ ^[a-f0-9-]{36}$ &&
        "${ACCOMPLICE_UPDATE_OLD:-}" =~ ^[a-f0-9]{40}$ &&
        "${ACCOMPLICE_UPDATE_TARGET:-}" =~ ^[a-f0-9]{40}$ &&
@@ -759,7 +759,11 @@ source "$REPO/tools/reingestion/numbered.sh"
 in_app_init "${1:-}"
 
 case "${1:-}" in
-  install | check | prepare | depth | update | undo-update | restore-update | go-back | __numbered)
+  check)
+    # Public numbered check observes the journal, including during retirement.
+    # Keep the existing locked behavior for the first/legacy update.
+    if ! journal_open && { [[ -f "$KEEP/updating" ]] || ! numbered "$APP"; }; then terminal_lock "$@"; fi ;;
+  install | prepare | depth | update | undo-update | restore-update | go-back | __numbered | __resume-update | __settle-update)
     terminal_lock "$@" ;;
 esac
 
@@ -770,11 +774,19 @@ case "${1:-}" in
   undo-update) undo_update ;;
   restore-update)
     need_first
-    if journal_open; then replay_numbered restore-update "${2:-}"; fi
+    if journal_open; then replay_numbered restore-update "${2:-}" "${3:-}"; fi
     [[ ! -f "$KEEP/updating" && "$(next_step)" != undo-update ]] ||
       die "Finish the first update or its undo before starting a numbered recovery."
     numbered "$APP" || die "Use undo-update to restore a pre-enrollment copy."
     numbered_begin restore-update "${2:-}" "${3:-}" ;;
+  __resume-update)
+    in_app && [[ "$#" == 1 ]] || die "Invalid update resume."
+    load_numbered
+    in_app_matches && [[ "$N_PHASE" == start ]] || die "This update is not ready to resume."
+    replay_numbered update ;;
+  __settle-update)
+    in_app && [[ "$#" == 1 ]] || die "Invalid update settlement."
+    settle_numbered ;;
   __numbered)
     [[ "$#" == 2 && ( "$2" == fresh || "$2" == replay ) ]] || die "Invalid Terminal continuation."
     numbered_continue "$2" ;;

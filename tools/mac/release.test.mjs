@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import { asset as fixtureAsset } from './release-fixture.mjs';
 import { verifyMacQualification } from '../verify/mac-qualification.mjs';
 import {
   changelog,
@@ -10,10 +13,13 @@ import {
   withHistory,
 } from './release-notes.mjs';
 import {
+  artifactDigests,
   execute,
   gate,
+  requireArtifact,
   requireCI,
   requireImmutableSetup,
+  requireProtectedEnvironment,
   tagVersion,
   verifiedPublication,
 } from './release-pipeline.mjs';
@@ -295,5 +301,96 @@ describe('release workflow gates', () => {
     assert.match(sign, /environment: mac-release/);
     assert.doesNotMatch(sign, /contents: write/);
     assert.match(publish, /contents: write/);
+    assert.match(publish, /environment: mac-publish/);
+    assert.match(sign, /retention-days: 7/);
   });
+});
+
+test('qualification requires a readable main-only owner review with explicit no bypass', () => {
+  const environment = {
+    deployment_branch_policy: {
+      custom_branch_policies: true,
+      protected_branches: false,
+    },
+    can_admins_bypass: false,
+    protection_rules: [
+      {
+        type: 'required_reviewers',
+        reviewers: [{ type: 'User', reviewer: { login: 'markdstafford' } }],
+      },
+    ],
+  };
+  const policies = {
+    total_count: 1,
+    branch_policies: [{ name: 'main', type: 'branch' }],
+  };
+  const verify = (name, env = environment, policy = policies) =>
+    requireProtectedEnvironment(name, (path) =>
+      path.endsWith('/deployment-branch-policies') ? policy : env,
+    );
+  for (const name of ['mac-release', 'mac-publish']) {
+    verify(name);
+    for (const bypass of [undefined, true])
+      assert.throws(() =>
+        verify(name, { ...environment, can_admins_bypass: bypass }),
+      );
+    assert.throws(() => verify(name, { ...environment, protection_rules: [] }));
+    assert.throws(() =>
+      verify(name, environment, { ...policies, total_count: 2 }),
+    );
+    assert.throws(() =>
+      requireProtectedEnvironment(name, () => {
+        throw new Error('not readable');
+      }),
+    );
+  }
+});
+
+test('the signed artifact needs exact bytes and exact attempt before publication', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'signed-fixture-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = ['Accomplice.dmg', 'update.json', 'notes.md'];
+  for (const file of files) writeFileSync(join(root, file), file);
+  const binding = '44:2:v1.0.1:' + 'a'.repeat(40);
+  const hashes = await artifactDigests(root);
+  const evidence = [binding, ...hashes].join(':');
+  assert.deepEqual(await requireArtifact(root, evidence, binding), hashes);
+  await assert.rejects(
+    requireArtifact(root, evidence, binding.replace(':2:', ':1:')),
+  );
+  for (const file of files) {
+    writeFileSync(join(root, file), 'different bytes');
+    await assert.rejects(
+      requireArtifact(root, evidence, binding),
+      /bytes changed/,
+    );
+    writeFileSync(join(root, file), file);
+  }
+  rmSync(join(root, 'update.json'));
+  await assert.rejects(requireArtifact(root, evidence, binding), {
+    code: 'ENOENT',
+  });
+});
+
+test('VM fixture serves only the fixed manifest and exact versioned image', () => {
+  const base = '/markdstafford/accomplice/releases';
+  assert.equal(
+    fixtureAsset(base + '/latest/download/update.json', '1.0.1'),
+    'update.json',
+  );
+  assert.equal(
+    fixtureAsset(base + '/download/v1.0.1/Accomplice.dmg', '1.0.1'),
+    'Accomplice.dmg',
+  );
+  assert.equal(
+    fixtureAsset(base + '/download/v1.0.0/Accomplice.dmg', '1.0.1'),
+    undefined,
+  );
+  assert.equal(
+    fixtureAsset(base + '/latest/download/../update.json', '1.0.1'),
+    undefined,
+  );
+  assert.throws(() =>
+    fixtureAsset(base + '/latest/download/update.json', '../1.0.1'),
+  );
 });

@@ -103,6 +103,16 @@ pub(super) fn lsof(args: &[&str], deadline: Instant) -> Result<Vec<u8>, NativeEr
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn fixed_call(
+    program: &str,
+    args: &[&str],
+    deadline: Instant,
+) -> Result<(bool, Vec<u8>, Vec<u8>), NativeError> {
+    let reply = system_call(program, args, deadline)?;
+    Ok((reply.success, reply.stdout, reply.stderr))
+}
+
 struct SystemLaunchctl;
 
 impl Launchctl for SystemLaunchctl {

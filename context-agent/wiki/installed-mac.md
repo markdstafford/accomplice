@@ -48,6 +48,36 @@ smoke test each failed silently on first run (a 66-character certificate CN; a
 continuity checks are the exception: they report fixed messages without paths or identities.
 The Linux fixtures cover selection, staging and policy but not real signing or mounting.
 
+### Bundled Node signature and publication gate
+
+The self-signed identity binds the login item to Node's CodeDirectory hash,
+not just to the leaf certificate. The release pin is the reviewed 1.0.0
+arm64 CDHash in `tools/mac/release-trust.json`. Package Node with 4096-byte
+pages everywhere except the disposable changed-pair trial. Inspect the mounted
+image under the existing strict signature checks; preflight checks 4096 too,
+but only protected signing compares the real pin.
+
+For a deliberate pin change, first reproduce the old one on an isolated Mac:
+use the reviewed upstream arm64 Node bytes, Node entitlements, exact executable
+identifier and designated requirement, leaf certificate, hardened-runtime
+flags, timestamp policy and the same Mach-O signature reservation. Record the
+Node binary digest, CodeDirectory page size and hash, signing inputs and
+reservation from the Mach-O load command before and after signing. Compare
+the mounted candidate to the reviewed predecessor, then repeat with only the
+intended change. Never learn a pin from a build. A leaf rotation also requires
+independent app, updater and signed-helper trust review; changing the pin
+does not authorize rotation.
+
+The owner maintains `mac-release` and `mac-publish`: only main, owner review,
+no bypass. Keep immutable releases and the existing P12/password and Tauri
+signing key/password secrets; no new production secret or certificate is
+needed. The owner approves the notes, protects the candidate tag, dispatches
+the exact qualified commit and reviews the disposable VM results before
+approving signing. The operator then downloads the seven-day artifact and
+matches the SHA-256 of each file to the signing summary's run, attempt, tag
+and commit. The owner approves **Publish** only on the report for those bytes.
+Expired files or a fresh attempt require a new trial and approval.
+
 ### Verification
 
 - On arm64 macOS 27.2, `service:bundle` staged Node 26.13.1 (ABI 147) and passed the
@@ -69,6 +99,67 @@ The Linux fixtures cover selection, staging and policy but not real signing or m
   packaging evidence. The operator reported the pre-#228 CI smoke passed on 2026-12-25.
   The changed signing lane has not been run in the implementation workspace. A pass on 15
   does not establish runtime support on Sonoma; check the oldest supported OS separately.
+
+### #270 implementation verification
+
+- On this isolated workspace, the focused release/signing suite passed (18
+  tests, under one second on the measured run), as did the portable installed
+  script load test, shell syntax checks, default Clippy, 42 native connection
+  tests and 3 release-feed tests. The focused native rerun excluded the
+  listener and disposable image tests after loopback and disk-image permission
+  failures. No signed image was built.
+- `pnpm verify --all` could not run static-unit or native-mac as groups:
+  pnpm 12.23.0 could not open its store operation lock (`EPERM`). Browser and
+  integration could not bind a disposable loopback port. The local runner does
+  not run the protected packaging group. Focused fake-Mac transactions hit
+  `sandbox-exec: sandbox_apply: Operation not permitted`; do not drop that
+  confinement to run them. UI and service Vitest cases still need the
+  workspace dependency setup.
+- Hosted CI cost and the changed-pair, guarded restore, and exact signed
+  candidate VM results are not measured yet. There is no extra PR job or
+  test sleep; mounted Node inspection runs only in existing packaging.
+- Human overview follow-up for approval: update the installed-service and
+  release sections of `context-human/spec.md` to cover bounded post-swap
+  registration repair, a recovery-only reboot guard, and the separate
+  artifact-bound Publish gate. No human-owned document changed in this step.
+
+**Build round 2:** The pinned offline Rust run passed 55 connection tests,
+including 17 repair tests (0.46 s total test time, excluding compilation).
+The repair fixture cuts each start and retirement effect before and after
+delivery. It models RunAtLoad, the delayed retry after exit 78, approval
+expiry and reboot, without invoking macOS registration. The existing
+listener and disposable image tests were excluded. Rustfmt, default
+Clippy (including tests), the installed-feature compile check, fixture
+format and syntax checks, and the portable script-load test passed.
+The optional installed-feature Clippy run with warnings denied stops on the
+unchanged unused Keychain constants in `local_service_settings.rs`.
+
+`pnpm verify --all` still could not run static-unit (including UI and service
+Vitest) or native-mac because of the pnpm store-lock `EPERM`. Browser and
+integration could not bind loopback. Packaging is gated to protected CI.
+The focused fake-Mac transactions, including the new retirement archive
+cut, were blocked at fixture setup by `sandbox-exec: sandbox_apply:
+Operation not permitted`. Keep the sandbox; run these cases on CI.
+
+**Launchd layout follow-up:** The pinned offline Rust run passed 57 connection
+tests, including 19 repair tests (0.39 s excluding compilation), with the
+macOS 27.2 observations as fixture input. The initial installed-component run
+hit loopback `EPERM` in the real-listener test; the passing subset excludes
+that test and the disposable image test. Rustfmt, test Clippy, the
+installed-feature compile check, fixture syntax/format, and the portable
+script-load test passed. The guarded restore fixture still could not enter
+its sandbox. `pnpm verify --all` hit the same store-lock, loopback, and
+protected-host limits above. No live registration or owner install was tested.
+
+**Resume before the first baseline:** All three new regression tests failed
+before the fix and passed after it. The pinned offline Rust run passed 60
+connection tests, including all 22 repair tests (0.39 s total test time).
+The subset still omits the loopback listener and disposable disk image.
+The portable script-load test passed; the guarded restore fixture could not
+start because `sandbox-exec` failed to apply its profile.
+`pnpm verify --all` with the pinned tools remains blocked by the same store
+lock (static-unit and native-mac), loopback (browser and integration), and
+protected CI packaging prerequisites.
 
 ### #228 isolated verification
 
@@ -315,6 +406,32 @@ Accomplice may not help if managed settings deny the check or no compatibility f
   locks free before it is safe to copy. Restore keeps the entire displaced
   folder intact and completes both swaps under the hold. Native start approval
   names the specific launched PID and start time; RunAtLoad is not a grant.
+- The SMAppService stand-in on **macOS 27.2** printed `type = Submitted`
+  and `path = (submitted by smd.92)`, not a plist path. Examine only
+  top-level fields for the fixed GUI job. Require
+  `managed_by = com.apple.xpc.ServiceManagement`,
+  `program identifier = Contents/Resources/service/bin/node (mode: 2)`,
+  and `parent bundle identifier = com.accomplice.mac` for repair proof.
+  The boot-scoped loaded-job identity is `asid` plus `BTM uuid`; the UUID
+  changes on re-registration, while `runs` increases on subsequent tries.
+  Ignore the smd process number and refuse removal if any proof field is
+  missing. Measured states:
+
+  | Moment | `state` | `job state` | Other evidence |
+  | --- | --- | --- | --- |
+  | Clean stop | `not running` | `exited` | Exit 0, no PID |
+  | Signing refusal | `spawn scheduled` | `spawn failed` | `OS_REASON_CODESIGNING`, no PID |
+  | Later refusal | `spawn scheduled` | `spawn failed` | `78: EX_CONFIG`, no PID, advancing runs |
+  | Just launched | `xpcproxy` | `uninitialized` | PID present; not yet a verified writer |
+  | Running | `running` | `running` | PID present; still needs exact-process and health checks |
+
+  A verified scheduled spawn failure has no writer even while KeepAlive
+  retries it. Repair, retirement and checked restore use the same stopped
+  classification and still recheck ownership. Resume does not treat it as
+  idle. When no baseline survived, resume records the current boot and job
+  and watches the retry without a kickstart. A lone exit 78 can guard
+  recovery at retirement even without a saved baseline, but never permits
+  removal. A scheduled launch after an ordinary exit is still transitioning.
 - See [numbered updates and recovery](installed-setup.md#numbered-updates-and-recovery)
   for the commands and interruption outcomes. Real launch rebinding,
   approval continuity and Keychain continuity remain owner acceptance checks.

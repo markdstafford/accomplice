@@ -71,8 +71,9 @@
   Native explicitly unlocks an untransferred lease so a concurrent fork cannot
   delay its release until exec. In-app drain/exchange failures share one guarded
   abort path, which reopens the verified old app even if service readiness is
-  still unknown. A later bound `check` can record readiness without starting
-  the service or exchanging either pair.
+  still unknown. A later attempt-bound `__settle-update` can record readiness
+  without starting the service or exchanging either pair. Public numbered
+  `check` only observes, even when the pending pair is ready.
   The installed-script suite checks definition loading even on Linux, without running
   any command from the installer.
 - `apps/mac/src/shell/release-update.tsx` presents native results in the shell toolbar.
@@ -88,6 +89,35 @@
   `PopoverBody` and `PopoverFooter` add shared scrolling-body and wrapping-footer
   slots. `tools/verify/mac-qualification.mjs` rejects a green manual native job that
   did not execute the required suites. See [published releases](installed-mac.md#published-releases).
+
+## Numbered startup repair (#270)
+
+- `connection/installed/repair.rs` owns boot-scoped launch evidence, bounded
+  SMAppService reconciliation and exact-process approval for numbered `start`.
+  Its private `start-repair.json` lives beside the saved transaction. The
+  repair state is read before the enabled-registration gates; legacy start
+  and pre-swap abort keep their existing path. `repair/effects.rs` adapts
+  native calls, clocks and journal/receipt I/O to the same coordinator
+  exercised by the fault-injection matrix in `repair/tests.rs`. Installed
+  stop, writer PID and repair use one parser for the measured SMAppService
+  submission layout; the unmanaged development job has its own status parser.
+  Explicit resume can baseline a verified retry before any start record
+  exists, then clear stale approval and release the hold without kickstart.
+  If the original job is now verified idle, resume discards old refusal
+  evidence and starts once from a fresh baseline. Retirement can use a lone
+  exit 78 for the reboot guard, not removal.
+- `numbered.sh` verifies both app/data identities before the canonical native
+  command, and retires a stopped failed pair in intent → pointers → archive
+  order. Public `check` observes numbered startup; the separately leased
+  `__settle-update` can close a verified ready in-app journal.
+- `connection/update.rs` starts `__resume-update` only for the existing bound
+  receipt and same pending app. The replacement display drives the existing
+  shell fallback and keeps Setup/Start/Remove from becoming alternate routes.
+  `replacement-stop.ts` also checks retirement before accepting startup approval.
+- `package.mjs` pins the arm64 Node page size and checks the mounted CodeDirectory.
+  `release-pipeline.mjs` binds the three candidate file digests to the attempt
+  and checks draft asset bytes. The separate `rehearse-mac-update.yml` uses only
+  disposable trust; `release-fixture.mjs` serves fixed routes inside a VM.
 
 ## Workspace verification
 
@@ -348,11 +378,15 @@ by private workspace manifests. This is inferred package metadata, not a configu
   before HTTP, and `settings/background-service.tsx` provides the offline controls.
   A maintenance hold shows the Terminal `installed.sh check` action in both the
   window and Settings; only legacy offline preparation shows a start command.
+  An observed hold also invalidates a previously healthy connection before the
+  controller reads the saving or replacement display.
 - `connection/maintenance.rs` supplies the pinned Terminal coordinator's checked
   directory exchange, mount-root volume UUID plus folder inode identity for replay,
   normal window quit, stop receipt and instance-bound start approval.
 - `tools/reingestion/numbered.sh` replays the journal under the fixed Terminal lock;
   `numbered-files.mjs` handles durable records, recovery inventory and volume budgets.
+  The archived-failure gate receives the source recovery ID, not the image path;
+  matching the ID and clearing the boot guard precede opening a new recovery image.
   Its product copy omits Claude sign-in pipes and sockets, and it copies and seals
   symbolic links by their text without following them. The first update in
   `installed.sh` keeps its legacy folder copy; `release-files.mjs` syncs its
@@ -595,6 +629,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   [set up the installed app](installed-setup.md). The fixture's fake remount
   preloads a device-number override; its root `package.json` stops Node's
   cwd-based preload lookup before it reads outside the fixture.
+  The fake replacement probe scopes retirement to the pending start's transaction ID,
+  not the installed version, which is still the failed version while a new restore drains.
   `set-depth.mjs` uses a read-only
   precheck and verified namespace readback; `service.mjs` adds a fixed authenticated
   installed mode through `tools/mac/read-installed-bearer.mjs`.

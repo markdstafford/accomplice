@@ -34,6 +34,7 @@ import {
   packageMac,
   signingIdentity,
   verifyApp,
+  verifyNodeDirectory,
 } from './package.mjs';
 
 const repo = 'markdstafford/accomplice';
@@ -153,6 +154,7 @@ function loadTrust(file) {
       throw new Error('Missing reviewed release trust value: ' + key);
   if (
     !sha.test(trust.signingLeaf) ||
+    (trust.nodeCdhash !== undefined && !sha.test(trust.nodeCdhash)) ||
     !/^[a-f0-9]{64}$/.test(trust.helperSha256) ||
     !Number.isSafeInteger(trust.helperGeneration) ||
     trust.helperGeneration < 1 ||
@@ -294,6 +296,8 @@ async function basis(tag, commit, dir, image = false) {
     assert.deepEqual(meta.notes[0], section(entries, candidate));
     return { existing, trust, file, entries, all };
   }
+  if (!sha.test(trust.nodeCdhash))
+    throw new Error('Missing reviewed bundled Node CDHash pin.');
   let prior;
   if (ordered.length) {
     const latest = api('/repos/' + repo + '/releases/latest');
@@ -351,32 +355,33 @@ function stepOutput(line) {
   writeFileSync(process.env.GITHUB_OUTPUT, line + '\n', { flag: 'a' });
 }
 
-function requireProtectedEnvironment() {
-  const path = '/repos/' + repo + '/environments/mac-release';
-  let environment;
+export function requireProtectedEnvironment(name, read = api) {
+  const path = '/repos/' + repo + '/environments/' + name;
+  let environment, policies;
   try {
-    environment = api(path);
+    environment = read(path);
+    policies = read(path + '/deployment-branch-policies');
   } catch {
-    throw new Error(
-      'Create the protected mac-release environment before qualifying.',
-    );
+    throw new Error('Cannot verify the protected ' + name + ' environment.');
   }
-  const policies = api(path + '/deployment-branch-policies');
+  const reviewers = environment.protection_rules?.filter(
+    (rule) => rule.type === 'required_reviewers',
+  );
   if (
-    !environment.deployment_branch_policy?.custom_branch_policies ||
-    environment.deployment_branch_policy.protected_branches ||
-    environment.can_admins_bypass === true ||
-    !environment.protection_rules?.some(
-      (rule) =>
-        rule.type === 'required_reviewers' &&
-        rule.reviewers?.some((reviewer) => reviewer.type === 'User'),
-    ) ||
+    environment.deployment_branch_policy?.custom_branch_policies !== true ||
+    environment.deployment_branch_policy.protected_branches !== false ||
+    environment.can_admins_bypass !== false ||
+    reviewers?.length !== 1 ||
+    reviewers[0].reviewers?.length !== 1 ||
+    reviewers[0].reviewers[0].type !== 'User' ||
+    reviewers[0].reviewers[0].reviewer?.login !== 'markdstafford' ||
     policies.total_count !== 1 ||
-    policies.branch_policies?.[0]?.name !== 'main' ||
+    policies.branch_policies?.length !== 1 ||
+    policies.branch_policies[0].name !== 'main' ||
     policies.branch_policies[0].type !== 'branch'
   ) {
     throw new Error(
-      'mac-release must allow only main and require named approval with no bypass.',
+      name + ' must allow only main and require owner approval with no bypass.',
     );
   }
 }
@@ -407,7 +412,8 @@ async function qualify(tag, ci) {
   const b = await basis(tag, commit, scratch(), true);
   if (!b.existing) {
     requireImmutableSetup(process.env.IMMUTABLE_RELEASES_ENABLED);
-    requireProtectedEnvironment();
+    for (const name of ['mac-release', 'mac-publish'])
+      requireProtectedEnvironment(name);
   }
   const path = '/repos/' + repo + '/actions/runs/' + ci;
   const meta = api(path);
@@ -449,9 +455,13 @@ async function hash(file) {
   return hash.digest('hex');
 }
 
-function verifyMounted(image, trust, dir, expected) {
-  mountedImage(image, (app) => {
+function verifyMounted(image, trust, dir, expected, candidatePages) {
+  return mountedImage(image, (app) => {
     verifyApp(app);
+    const cdhash =
+      candidatePages === undefined
+        ? undefined
+        : verifyNodeDirectory(app, trust.nodeCdhash, candidatePages);
     const helper = helperCode(app);
     pinnedHelper(
       helper,
@@ -465,18 +475,19 @@ function verifyMounted(image, trust, dir, expected) {
       '"';
     execute('/usr/bin/codesign', ['--verify', '--strict', '-R', leaf, app]);
     if (expected) copyFileSync(helper, join(dir, expected));
+    return cdhash;
   });
 }
 
-function buildImage(release, helper, trust) {
+function buildImage(release, helper, trust, trialPages) {
   process.env.ACCOMPLICE_RELEASE_VERSION = release;
   execute('pnpm', ['nx', 'run', 'service:bundle', '--skip-nx-cache'], {
     stdio: 'inherit',
   });
-  packageMac({ helper, trust });
+  packageMac({ helper, trust, trialPages });
 }
 
-async function buildFeed(dir, tag, commit, b, secret) {
+async function buildFeed(dir, tag, commit, b, secret, pages = 4096) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const image = join(dir, imageName);
   copyFileSync(output, image);
@@ -515,7 +526,31 @@ async function buildFeed(dir, tag, commit, b, secret) {
     mode: 0o600,
   });
   assert.deepEqual(verified(dir, b.file, tag), meta);
-  verifyMounted(image, b.trust, dir);
+  return verifyMounted(image, b.trust, dir, undefined, pages);
+}
+
+const artifactFiles = [imageName, manifestName, notesName];
+
+export async function artifactDigests(dir, names = artifactFiles) {
+  return Promise.all(names.map((name) => hash(join(dir, name))));
+}
+
+export async function requireArtifact(dir, evidence, binding) {
+  const prefix = binding + ':';
+  if (!evidence?.startsWith(prefix))
+    throw new Error('Missing signed artifact identity.');
+  const expected = evidence.slice(prefix.length).split(':');
+  if (
+    expected.length !== artifactFiles.length ||
+    expected.some((digest) => !/^[a-f0-9]{64}$/.test(digest))
+  )
+    throw new Error('Invalid signed artifact digests.');
+  assert.deepEqual(
+    await artifactDigests(dir),
+    expected,
+    'Signed artifact bytes changed.',
+  );
+  return expected;
 }
 
 async function build(tag, commit, destination) {
@@ -546,16 +581,24 @@ async function build(tag, commit, destination) {
   }
   buildImage(tagVersion(tag), helper, b.trust);
   await buildFeed(destination, tag, commit, b, secret);
-  stepOutput('evidence=' + [run, tag, commit].join(':'));
+  const binding = [run, tag, commit].join(':');
+  const digests = await artifactDigests(destination);
+  stepOutput('evidence=' + binding);
+  stepOutput('artifact=' + [binding, ...digests].join(':'));
+  writeFileSync(
+    process.env.GITHUB_STEP_SUMMARY,
+    'Signing attempt: ' +
+      binding +
+      '\n\n' +
+      artifactFiles
+        .map((name, index) => '- ' + name + ': ' + digests[index])
+        .join('\n') +
+      '\n',
+    { flag: 'a' },
+  );
 }
 
-async function rehearse(tag, commit, seedImage) {
-  const run = workflow();
-  gate(process.env.QUALIFIED, run, tag, commit);
-  if (git('rev-parse', 'HEAD') !== commit || peel(tag) !== commit)
-    throw new Error('Rehearsal checkout differs from qualification.');
-  const secret = signingEnv();
-  const dir = scratch();
+function disposableTrust(dir, seedImage) {
   const helper = join(dir, 'helper');
   const trust = {
     updaterPublicKey: text(process.env.PREFLIGHT_UPDATER_PUBLIC_KEY).trim(),
@@ -570,6 +613,17 @@ async function rehearse(tag, commit, seedImage) {
   };
   const file = join(dir, 'trust.json');
   writeFileSync(file, JSON.stringify(trust), { mode: 0o600 });
+  return { helper, trust, file };
+}
+
+async function rehearse(tag, commit, seedImage) {
+  const run = workflow();
+  gate(process.env.QUALIFIED, run, tag, commit);
+  if (git('rev-parse', 'HEAD') !== commit || peel(tag) !== commit)
+    throw new Error('Rehearsal checkout differs from qualification.');
+  const secret = signingEnv();
+  const dir = scratch();
+  const { helper, trust, file } = disposableTrust(dir, seedImage);
   const entries = changelog(
     '# Changelog\n\n## 1.0.2 — 2000-12-31\n- A second disposable release.\n\n## 1.0.0 — 2000-11-30\n- A first disposable release.\n',
   );
@@ -584,11 +638,83 @@ async function rehearse(tag, commit, seedImage) {
   stepOutput('evidence=' + [run, tag, commit].join(':'));
 }
 
+async function trial(commit, seedImage, destination) {
+  const e = process.env;
+  if (
+    e.GITHUB_ACTIONS !== 'true' ||
+    e.RUNNER_ENVIRONMENT !== 'github-hosted' ||
+    e.GITHUB_REF !== 'refs/heads/main' ||
+    e.GITHUB_WORKFLOW_REF !==
+      repo + '/.github/workflows/rehearse-mac-update.yml@refs/heads/main' ||
+    e.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
+    e.GITHUB_ACTOR !== 'markdstafford' ||
+    e.AUTHORIZED_DISPOSABLE_TRUST !== 'true' ||
+    !sha.test(commit) ||
+    git('rev-parse', 'HEAD') !== commit
+  )
+    throw new Error(
+      'Only the authorized disposable hosted trial may build this pair.',
+    );
+  const dir = scratch();
+  const { helper, trust, file } = disposableTrust(dir, seedImage);
+  const secret = signingEnv();
+  const entries = changelog(
+    '# Changelog\n\n## 1.0.4 — 2000-12-31\n- Fixed disposable recovery build.\n\n' +
+      '## 1.0.3 — 2000-12-30\n- Disposable destination.\n\n' +
+      '## 1.0.2 — 2000-12-29\n- Disposable source.\n\n' +
+      '## 1.0.0 — 2000-12-28\n- Disposable history seed.\n',
+  );
+  const b = {
+    entries,
+    trust,
+    file,
+    prior: withHistory({ version: '1.0.0' }, entries),
+  };
+  process.env.ACCOMPLICE_TRIAL_TRUST = file;
+  let old;
+  for (const [release, pages] of [
+    ['1.0.2', 4096],
+    ['1.0.3', 16384],
+    ['1.0.4', 16384],
+  ]) {
+    const out = join(dir, release);
+    buildImage(release, helper, trust, pages);
+    const cdhash = await buildFeed(
+      out,
+      'v' + release,
+      commit,
+      b,
+      secret,
+      pages,
+    );
+    b.prior = verified(out, file, 'v' + release);
+    if (
+      (release === '1.0.3' && cdhash === old) ||
+      (release === '1.0.4' && cdhash !== old)
+    )
+      throw new Error(
+        'Disposable Node fingerprint relationship does not match the trial.',
+      );
+    old = cdhash;
+    const staged = join(destination, release);
+    mkdirSync(staged, { recursive: true, mode: 0o700 });
+    for (const name of artifactFiles)
+      copyFileSync(join(out, name), join(staged, name));
+    console.log(release + ' pages=' + pages + ' cdhash=' + cdhash);
+    console.log((await artifactDigests(staged)).join(' '));
+  }
+}
+
 async function publish(tag, commit, artifact) {
   const run = workflow();
   for (const evidence of ['QUALIFIED', 'REHEARSED', 'SIGNED'])
     gate(process.env[evidence], run, tag, commit);
   requireTag(tag, commit);
+  const digests = await requireArtifact(
+    artifact,
+    process.env.SIGNED_ARTIFACT,
+    [run, tag, commit].join(':'),
+  );
   const dir = scratch();
   const b = await basis(tag, commit, dir);
   if (b.existing) return;
@@ -648,6 +774,10 @@ async function publish(tag, commit, artifact) {
         imageName,
         '--pattern',
         manifestName,
+      );
+      assert.deepEqual(
+        await artifactDigests(check, [imageName, manifestName]),
+        digests.slice(0, 2),
       );
       assert.deepEqual(verified(check, b.file, tag), signed);
       const draft = JSON.parse(
@@ -747,7 +877,7 @@ async function draft(ref = 'HEAD') {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [action, ...args] = process.argv.slice(2);
   await (
-    { qualify, build, rehearse, publish, draft }[action] ??
+    { qualify, build, rehearse, trial, publish, draft }[action] ??
     (() => {
       throw new Error('Unknown release phase.');
     })

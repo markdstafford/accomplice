@@ -594,6 +594,9 @@ export function App({
             openSettings={() => openSettings('settings')}
             openPage={(page) => openSettings('warning', true, page)}
             retry={connection.retry}
+            {...(native.resumeUpdate && {
+              resumeUpdate: connection.resumeUpdate,
+            })}
             openBackground={() =>
               openSettings(currentInvoker(), false, 'Background Service')
             }

@@ -582,3 +582,47 @@ test('observing a hold cancels readiness and releasing it reconnects without rel
   await tick();
   expect(phase()).toBe('ready');
 });
+
+test('a reloaded window waits for the coordinator, then rechecks approval before resuming', async () => {
+  const service = new Fixture();
+  const handoff = deferred<void>();
+  service.native.backgroundStatus = async () => 'enabled';
+  let start: import('./native.js').ReplacementStart = {
+    state: 'active',
+    version: '1.2.3',
+  };
+  service.native.replacementDisplay = async () => ({
+    backupVerified: true,
+    start,
+  });
+  const resume = vi.fn(() => handoff.promise);
+  service.native.resumeUpdate = resume;
+  const { controller } = setup(service);
+  await tick();
+  expect(controller.state.get().replacement?.state).toBe('getting-ready');
+  controller.resumeUpdate();
+  expect(resume).not.toHaveBeenCalled();
+
+  start = { state: 'pending', approval: true, resume: true, command: 'update' };
+  controller.focus();
+  await tick();
+  expect(controller.state.get().phase).toBe('approval-required');
+  controller.resumeUpdate();
+  expect(resume).not.toHaveBeenCalled();
+
+  start = { ...start, approval: false };
+  controller.focus();
+  await tick();
+  expect(controller.state.get().replacement).toMatchObject({
+    state: 'pending',
+    approval: false,
+  });
+  controller.resumeUpdate();
+  controller.resumeUpdate();
+  expect(resume).toHaveBeenCalledOnce();
+  start = { state: 'active', version: '1.2.3' };
+  handoff.resolve();
+  await tick();
+  expect(controller.state.get().replacement?.state).toBe('getting-ready');
+  expect(service.start).not.toHaveBeenCalled();
+});

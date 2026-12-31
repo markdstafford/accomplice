@@ -17,6 +17,7 @@ pub struct Trust {
     pub helper_url: String,
     pub helper_sha256: String,
     pub helper_generation: u32,
+    pub node_cdhash: Option<String>,
 }
 
 impl Trust {
@@ -24,6 +25,7 @@ impl Trust {
         let trust: Self = serde_json::from_slice(bytes).ok()?;
         (hex(&trust.signing_leaf, 40)
             && hex(&trust.helper_sha256, 64)
+            && trust.node_cdhash.as_deref().is_none_or(|pin| hex(pin, 40))
             && trust.helper_generation > 0
             && trust.helper_url.starts_with("https://")
             && public_key(&trust.updater_public_key).is_some())

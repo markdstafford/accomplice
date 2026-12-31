@@ -1,3 +1,5 @@
+pub(super) mod repair;
+
 use std::{
     ffi::OsString,
     os::unix::process::CommandExt,
@@ -133,10 +135,10 @@ impl Agent {
         }
     }
 
-    fn job(&self, label: &str, deadline: Instant) -> Result<Job, NativeError> {
+    fn print_job(&self, label: &str, deadline: Instant) -> Result<Option<Vec<u8>>, NativeError> {
         let (ok, out, error) = launchctl(&["print", &self.target(label)], deadline)?;
         if ok {
-            inspect_job(&out)
+            Ok(Some(out))
         } else {
             let missing = format!("Could not find service \"{label}\" in domain");
             if String::from_utf8_lossy(&error)
@@ -144,10 +146,20 @@ impl Agent {
                 .any(|line| line.starts_with(&missing))
                 && launchctl(&["print", &self.domain()], deadline)?.0
             {
-                Ok(Job::Unloaded)
+                Ok(None)
             } else {
                 Err(NativeError::SupervisorUnavailable)
             }
+        }
+    }
+
+    fn job(&self, label: &str, deadline: Instant) -> Result<Job, NativeError> {
+        if label == LABEL {
+            return Ok(repair::loaded(self, deadline)?.map_or(Job::Unloaded, |loaded| loaded.job));
+        }
+        match self.print_job(label, deadline)? {
+            Some(out) => inspect_dev_job(&out),
+            None => Ok(Job::Unloaded),
         }
     }
 
@@ -204,29 +216,9 @@ impl Agent {
 }
 
 pub(super) fn agent_pid(uid: libc::uid_t, deadline: Instant) -> Result<Option<i32>, NativeError> {
-    let agent = Agent { uid };
-    let (ok, out, _) = launchctl(&["print", &agent.target(LABEL)], deadline)?;
-    if !ok {
-        return Err(NativeError::SupervisorUnavailable);
-    }
-    match inspect_job(&out)? {
-        Job::Stopped => Ok(None),
-        Job::Running => {
-            let text = std::str::from_utf8(&out).map_err(|_| NativeError::SupervisorUnavailable)?;
-            let mut fields = text
-                .lines()
-                .filter_map(|line| line.strip_prefix("\tpid = "));
-            let pid = fields
-                .next()
-                .and_then(|value| value.parse::<i32>().ok())
-                .filter(|&pid| pid > 1);
-            if pid.is_none() || fields.next().is_some() {
-                return Err(NativeError::SupervisorUnavailable);
-            }
-            Ok(pid)
-        }
-        _ => Err(NativeError::SupervisorUnavailable),
-    }
+    repair::loaded(&Agent { uid }, deadline)?
+        .ok_or(NativeError::SupervisorUnavailable)?
+        .writer_pid()
 }
 
 #[link(name = "ServiceManagement", kind = "framework")]
@@ -240,7 +232,7 @@ enum Job {
     Transitioning,
 }
 
-fn inspect_job(out: &[u8]) -> Result<Job, NativeError> {
+fn inspect_dev_job(out: &[u8]) -> Result<Job, NativeError> {
     let text = String::from_utf8_lossy(out);
     // Only top-level fields, not nested dictionaries or environment strings.
     let field = |key: &str| {
@@ -283,6 +275,13 @@ fn status_with(
     registration: impl FnOnce() -> Result<Registration, NativeError>,
 ) -> Result<Lifecycle, NativeError> {
     let intent = account.read()?;
+    if release_version() != "0.0.0"
+        && super::maintenance::transaction(account)?.is_some_and(|tx| tx.phase == "start")
+    {
+        // The replacement display owns approval and recovery instructions.
+        // Do not turn an absent registration into a Setup/Start action.
+        return Ok(Lifecycle::Enabled);
+    }
     if let Some(off) = view(intent) {
         if intent == Intent::MaintenanceHold
             && !account.update_pending()?
@@ -468,7 +467,11 @@ pub fn cli(args: &[OsString]) -> Option<Result<(), NativeError>> {
         Some("stop-for-replacement") => maintain(false, false),
         Some("stop-for-restore") if release_version() != "0.0.0" => maintain(false, true),
         Some("start-after-replacement") => maintain(true, false),
-        Some("request-start-after-replacement") => request_start(),
+        Some("request-start-after-replacement") => request_start(false, false),
+        Some("resume-start-after-replacement") => request_start(true, false),
+        Some("observe-start-after-replacement") => request_start(false, true),
+        Some("retire-replacement") => repair::retire(),
+        Some("recovery-boot") => repair::recovery_boot(),
         Some("probe-replacement") => probe_replacement(),
         Some("prepare-browse-routing") => prepare_browse_routing(false),
         Some("restore-browse-routing-backup") => prepare_browse_routing(true),
@@ -480,6 +483,20 @@ pub fn release_version() -> &'static str {
     option_env!("ACCOMPLICE_RELEASE_VERSION").unwrap_or("0.0.0")
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum PendingStart {
+    Continue,
+    Approval,
+    Retiring,
+}
+
+pub(super) fn pending_start_status(
+    account: &Account,
+    tx: &super::maintenance::Transaction,
+) -> Result<PendingStart, NativeError> {
+    repair::pending_status(account, tx)
+}
+
 fn probe_replacement() -> Result<(), NativeError> {
     if release_version() == "0.0.0" {
         return Err(NativeError::InvalidMaintenanceCommand);
@@ -488,6 +505,12 @@ fn probe_replacement() -> Result<(), NativeError> {
     let account = Account::current()?;
     let agent = Agent { uid: account.uid };
     agent.no_dev_agent()?;
+    if let Some(tx) = super::maintenance::transaction(&account)?.filter(|tx| tx.phase == "start") {
+        if let Some(state) = repair::probe(&account, &agent, &tx)? {
+            println!("{state}");
+            return Ok(());
+        }
+    }
     enabled_registration(agent.registration()?)?;
     if agent_pid(account.uid, Instant::now() + LAUNCHCTL_BUDGET)?.is_none() {
         println!(
@@ -511,7 +534,7 @@ fn probe_replacement() -> Result<(), NativeError> {
     Ok(())
 }
 
-fn request_start() -> Result<(), NativeError> {
+fn request_start(resume: bool, observe: bool) -> Result<(), NativeError> {
     if release_version() == "0.0.0" {
         return Err(NativeError::InvalidMaintenanceCommand);
     }
@@ -524,6 +547,12 @@ fn request_start() -> Result<(), NativeError> {
     }
     let agent = Agent { uid: account.uid };
     agent.no_dev_agent()?;
+    if let Some(tx) = super::maintenance::transaction(&account)?.filter(|tx| tx.phase == "start") {
+        return repair::start(&account, &control, &agent, &tx, resume, observe);
+    }
+    if resume || observe {
+        return Err(NativeError::InvalidMaintenanceCommand);
+    }
     enabled_registration(agent.registration()?)?;
     if agent_pid(account.uid, Instant::now() + LAUNCHCTL_BUDGET)?.is_some() {
         return Err(NativeError::SupervisorUnavailable);
@@ -944,18 +973,21 @@ mod tests {
     #[test]
     fn verifies_launchd_transition_and_ignores_nested_pid_fields() {
         assert_eq!(
-            inspect_job(b"\tstate = running\n\tpid = 24601\n"),
+            inspect_dev_job(b"\tstate = running\n\tpid = 24601\n"),
             Ok(Job::Running)
         );
         assert_eq!(
-            inspect_job(b"\tstate = not running\n\t\tpid = 24601\n"),
+            inspect_dev_job(b"\tstate = not running\n\t\tpid = 24601\n"),
             Ok(Job::Stopped)
         );
         assert_eq!(
-            inspect_job(b"\tstate = spawn scheduled\n"),
+            inspect_dev_job(b"\tstate = spawn scheduled\n"),
             Ok(Job::Transitioning)
         );
-        assert_eq!(inspect_job(b""), Err(NativeError::SupervisorUnavailable));
+        assert_eq!(
+            inspect_dev_job(b""),
+            Err(NativeError::SupervisorUnavailable)
+        );
     }
 
     fn account_test(run: impl FnOnce(&Account, &Control<'_>)) {

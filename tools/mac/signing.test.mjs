@@ -5,6 +5,7 @@ import {
   imageFilename,
   imageTempDirectory,
   signingIdentity,
+  requireNodeDirectory,
 } from './package.mjs';
 
 test('image mount uses the OS temp directory without either override', () => {
@@ -67,4 +68,25 @@ test('an explicitly configured but unavailable or ambiguous identity never falls
     keychain: 'example.keychain-db',
   });
   assert.equal(imageFilename(signing), 'Accomplice.dmg');
+});
+
+test('arm64 Node must have one page size and one exact reviewed CDHash', () => {
+  const pin = '091930021060b31d59d2e33733bae1ce582d39d9';
+  const header = 'CodeDirectory v=20500 size=100 flags=0x10000(runtime)\n';
+  const expected = header + 'Page size=4096\nCDHash=' + pin + '\n';
+  assert.equal(requireNodeDirectory(expected, pin), pin);
+  for (const wrong of [
+    expected.replace('4096', '16384'),
+    expected.replace(pin, 'a'.repeat(40)),
+    expected.replace('CDHash', 'CandidateCDHash sha256'),
+    expected + 'CDHash=' + pin,
+    expected + 'Page size=4096',
+    expected + 'Total signatures=2',
+    header + expected,
+  ])
+    assert.throws(() => requireNodeDirectory(wrong, pin));
+  assert.equal(
+    requireNodeDirectory(expected.replace('4096', '16384'), undefined, 16384),
+    pin,
+  );
 });

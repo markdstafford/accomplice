@@ -175,3 +175,57 @@ test('migration failure only calls the saved copy safe if verification was recor
       'The copy saved before the update is safe. You can go back to the previous version and keep working.',
   });
 });
+
+test('a Terminal replay gives its own command without an in-app resume', () => {
+  const command =
+    'tools/reingestion/installed.sh restore-update recovery-id <original-image-path>';
+  for (const approval of [true, false]) {
+    expect(
+      contentState(
+        {
+          ...state,
+          replacement: {
+            state: 'pending',
+            approval,
+            resume: false,
+            command,
+          },
+        },
+        view,
+      ),
+    ).toMatchObject({
+      detail: expect.stringContaining(command),
+      action: approval ? 'approval' : null,
+    });
+  }
+});
+
+test('a retired restore gives fixed-build recovery, with the restart step only while guarded', () => {
+  const command =
+    'tools/reingestion/installed.sh restore-update recovery-id /absolute/path/to/fixed.dmg';
+  for (const restart of [true, false]) {
+    const content = contentState(
+      {
+        ...state,
+        replacement: {
+          state: 'retired',
+          restart,
+          restored: true,
+          command,
+        },
+      },
+      view,
+    );
+    expect(content).toMatchObject({
+      kind: 'update-start',
+      title: 'Accomplice couldn’t start after restoring your data.',
+      detail: expect.stringContaining(command),
+      action: null,
+    });
+    expect(
+      JSON.stringify(content).includes(
+        'Restart your Mac before running this recovery command.',
+      ),
+    ).toBe(restart);
+  }
+});

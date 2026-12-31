@@ -247,10 +247,23 @@ export async function replacementStartAllowed(
     return false;
   }
   if (!identity) return !archivedFailure(directory, version);
+  const repair = join(directory, 'transactions', identity, 'start-repair.json');
+  const retiring = () => {
+    try {
+      return (
+        z.object({ stage: z.string() }).parse(privateJson(repair)).stage ===
+        'retiring'
+      );
+    } catch (error) {
+      return !missing(error);
+    }
+  };
+  if (retiring()) return false;
   const start = startIdentityOfProcess();
   if (!start) return false;
   const deadline = performance.now() + 5_000;
   do {
+    if (retiring()) return false;
     try {
       const approval = grant.parse(
         privateJson(join(directory, 'start-approved.json')),

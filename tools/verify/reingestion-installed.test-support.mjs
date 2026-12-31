@@ -139,11 +139,30 @@ export function practice(folder) {
   const copy = (name, folders) => {
     let text = readFileSync(join(repo, 'tools/reingestion', name), 'utf8');
     if (name === 'installed.sh') {
-      text = text.replace(
-        'PORT=43127',
-        'PORT=43127\n' +
-          'sleep() { if [[ -e "$HOME/../state/clock" ]]; then SECONDS=$((SECONDS + 5)); else command sleep "$@"; fi; }',
-      );
+      text = text
+        .replace(
+          'PORT=43127',
+          'PORT=43127\n' +
+            'sleep() { if [[ -e "$HOME/../state/clock" ]]; then SECONDS=$((SECONDS + 5)); else command sleep "$@"; fi; }',
+        )
+        .replace(
+          '\nrecord() {',
+          '\nrecord() {\n' +
+            '  persist_record "$@" || return $?\n' +
+            '  if [[ -f "$HOME/../state/cut-retirement" && -f "$HOME/../state/retiring" && "$(basename "$1")" == "$(cat "$HOME/../state/cut-retirement")" ]]; then\n' +
+            '    rm "$HOME/../state/cut-retirement"; echo "cut after retirement pointer"; exit 1\n' +
+            '  fi\n' +
+            '}\npersist_record() {',
+        )
+        .replace(
+          '\nrecord() {',
+          '\nmv() {\n' +
+            '  command mv "$@" || return $?\n' +
+            '  if [[ "${2:-}" == */finished.json && -f "$HOME/../state/retiring" && -f "$HOME/../state/cut-retirement" && "$(cat "$HOME/../state/cut-retirement")" == finished.json ]]; then\n' +
+            '    rm "$HOME/../state/cut-retirement"; echo "cut after retirement archive"; exit 1\n' +
+            '  fi\n' +
+            '}\nrecord() {',
+        );
     }
     for (const [variable, real] of folders) {
       const line = `\n${variable}=${real}\n`;
@@ -219,9 +238,26 @@ ${body}`;
 [[ "$1" != kill ]] || case "$3" in *installed) F=job ;; *) F=dev ;; esac
 case "$1" in
   print) [[ -e "$S/$F" ]] || exit 113
-    if [[ -s "$S/$F" ]]; then printf '\\tpid = %s\\n' "$(cat "$S/$F")"
-    else printf '\\tstate = not running\\n'; fi
-    [[ $F == dev ]] || cat "$S/settings" ;;
+    if [[ $F == dev ]]; then
+      if [[ -s "$S/$F" ]]; then printf '\\tpid = %s\\n' "$(cat "$S/$F")"
+      else printf '\\tstate = not running\\n'; fi
+      exit 0
+    fi
+    printf '%s = {\\n\\tpath = (submitted by smd.92)\\n\\ttype = Submitted\\n\\tmanaged_by = com.apple.xpc.ServiceManagement\\n' "$2"
+    printf '\\tprogram identifier = Contents/Resources/service/bin/node (mode: 2)\\n\\tparent bundle identifier = com.accomplice.mac\\n\\tBTM uuid = 8E8E0B45-2791-4F0E-A081-BF859FD0CA98\\n\\tasid = 100002\\n'
+    if [[ -s "$S/job" ]]; then
+      printf '\\tstate = running\\n\\tpid = %s\\n\\truns = 1\\n\\tlast exit code = (never exited)\\n\\tjob state = running\\n' "$(cat "$S/job")"
+    else
+      case "$(cat "$S/launch-refusal" 2>/dev/null)" in
+        signing) printf '\\tstate = spawn scheduled\\n\\truns = 2\\n\\tlast exit reason = OS_REASON_CODESIGNING\\n\\tjob state = spawn failed\\n' ;;
+        config) printf '\\tstate = spawn scheduled\\n\\truns = 3\\n\\tlast exit code = 78: EX_CONFIG\\n\\tjob state = spawn failed\\n' ;;
+        crash) printf '\\tstate = spawn scheduled\\n\\truns = 3\\n\\tlast exit code = 1\\n\\tjob state = exited\\n' ;;
+        *) printf '\\tstate = not running\\n\\truns = 1\\n\\tlast exit code = 0\\n\\tjob state = exited\\n' ;;
+      esac
+    fi
+    printf '\\tproperties = partial import | runatload | resolve program | needs LWCR update | has LWCR\\n'
+    if [[ -f "$S/settings" ]]; then printf '\\targuments = {\\n\\t\\t%s\\n\\t}\\n' "$(cat "$S/settings")"; fi
+    printf '}\\n' ;;
   kill) if [[ "$2" == SIGKILL ]]; then "$S/serve"; else : >"$S/$F"; fi ;;
   bootout) rm -f "$S/$F" ;;
   bootstrap) next; echo $N >"$S/dev"; echo '{"pid":'$N',"msg":"service ready"}' >>"${devData}/service.log" ;;
@@ -296,7 +332,7 @@ echo "The made-up Mac restarted."`,
   put(
     'state/serve',
     // A test puts a folder's inode in 'follows' to make macOS stay with that copy.
-    bash(`next; mkdir -p "$D" "$L"; echo $N >"$S/job"
+    bash(`next; mkdir -p "$D" "$L"; rm -f "$S/launch-refusal"; echo $N >"$S/job"
 C="$APP"; [[ ! -e "$S/follows" ]] || C="$(place "$(cat "$S/follows")")"
 # Like the real one, it opens only a database of its own version.
 [[ -e "$D/schema" ]] || cp "$C/schema" "$D/schema"
@@ -396,6 +432,16 @@ esac`),
     inside(
       'Contents/MacOS/accomplice-mac',
       bash(`I="$D/background-service.json"
+pending_id() {
+  "$HOME/../fixture-node" "$HOME/../checkout/tools/reingestion/numbered-files.mjs" read "$M/pending.json" id
+}
+refused_job() {
+  local printed
+  printed="$(launchctl print "gui/$(id -u)/com.accomplice.service.installed")" &&
+    ! grep -q $'^\\tpid = ' <<<"$printed" &&
+    grep -qx $'\\tstate = spawn scheduled' <<<"$printed" &&
+    grep -qx $'\\tjob state = spawn failed' <<<"$printed"
+}
 if [[ "$1" == --release-version ]]; then echo '${release}'; exit; fi
 case "$1" in
   maintenance-replay)
@@ -419,20 +465,50 @@ esac
 echo "$2" >>"$S/calls"
 [[ ! -e "$S/fail-$2" ]] || { echo "$2 did not complete" >&2; exit 1; }
 case "$2" in
-  stop-for-replacement|stop-for-restore) [[ ! -e "$S/stop-no-receipt" ]] || exit 1; echo '{"version":1,"intent":"maintenance-hold"}' >"$I"; : >"$S/job" ;;
+  stop-for-replacement|stop-for-restore)
+    [[ ! -e "$S/stop-no-receipt" ]] || exit 1
+    if [[ "$2" == stop-for-restore && ! -s "$S/job" && -e "$S/launch-refusal" ]]; then refused_job || exit 1; fi
+    echo '{"version":1,"intent":"maintenance-hold"}' >"$I"; : >"$S/job" ;;
   prepare-browse-routing) grep -q hold "$I" || exit 1
     cp "$APP/schema" "$D/schema"; rm -f "$D/browse-preparation.json" ;;
   probe-replacement)
-    if [[ ! -s "$S/job" ]]; then echo stopped
+    # A later restore still has the failed version installed while it drains.
+    # Only the matching pending start owns the retirement state.
+    if [[ -f "$S/retiring" ]] && grep -q '"phase":"start"' "$M/pending.json" 2>/dev/null &&
+       [[ "$(cat "$S/retiring")" == "$(pending_id)" ]]; then echo retiring
+    elif [[ -e "$S/approval-required" ]] && grep -q '"phase":"start"' "$M/pending.json" 2>/dev/null; then echo approval_required
+    elif [[ -e "$S/repair-expired" ]] && grep -q '"phase":"start"' "$M/pending.json" 2>/dev/null; then echo repair_expired
+    elif [[ ! -s "$S/job" ]]; then
+      if [[ ! -e "$S/launch-refusal" ]] || refused_job; then echo stopped; else echo transitioning; fi
     elif [[ -e "$S/health" ]]; then cat "$S/health"
     elif [[ "$(place "$(cat "$S/ran")")" != "$APP" ]]; then echo wrong_copy
     else echo ready; fi ;;
-  request-start-after-replacement)
-    [[ ! -s "$S/job" ]] || exit 1
-    echo '{"version":1,"intent":"enabled"}' >"$I"
-    [[ ! -e "$S/fail-after-release" ]] || exit 1
-    echo dispatched >>"$S/calls"
-    if [[ -e "$S/exit-after-request" ]]; then : >"$S/job"; else "$S/serve"; fi ;;
+  request-start-after-replacement|resume-start-after-replacement|observe-start-after-replacement)
+    if grep -q '"phase":"start"' "$M/pending.json" 2>/dev/null; then
+      if [[ -e "$S/approval-required" ]]; then echo approval_required; exit; fi
+      if [[ -e "$S/repair-expired" ]]; then echo repair_expired; exit; fi
+    fi
+    if [[ ! -s "$S/job" ]]; then
+      echo '{"version":1,"intent":"enabled"}' >"$I"
+      [[ ! -e "$S/fail-after-release" ]] || exit 1
+      echo dispatched >>"$S/calls"
+      if [[ -e "$S/exit-after-request" ]]; then : >"$S/job"; else "$S/serve"; fi
+    fi
+    case "$(cat "$S/health" 2>/dev/null)" in
+      migration_failed|backup_failed|startup_failed) cat "$S/health" ;;
+      uncertain) echo repair_expired ;;
+      *) if [[ -s "$S/job" ]]; then echo approved; else echo repair_expired; fi ;;
+    esac ;;
+  retire-replacement)
+    [[ ! -e "$S/approval-required" && ! -e "$S/writer-lock-busy" ]] || exit 1
+    if [[ -e "$S/launch-refusal" ]]; then refused_job || exit 1; fi
+    T="$(pending_id)" || exit 1
+    echo '{"version":1,"intent":"maintenance-hold"}' >"$I"
+    : >"$S/job"; echo "$T" >"$S/retiring"
+    echo '{}' >"$M/transactions/$T/start-repair.json"
+    if [[ -f "$S/health" ]]; then cat "$S/health"; else echo repair_failed; fi ;;
+  recovery-boot)
+    if [[ -e "$S/restart-before-recover" ]]; then echo restart; else echo clear; fi ;;
   start-after-replacement) grep -q hold "$I" || exit 1
     [[ ! -e "$D/browse-preparation.json" ]] || exit 1
     echo '{"intent":"enabled"}' >"$I"; "$S/serve"

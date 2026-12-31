@@ -61,6 +61,11 @@ export type BackgroundStatus =
   | 'removed'
   | 'setup-pending';
 
+export type ReplacementStart =
+  | { state: 'active'; version: string }
+  | { state: 'pending'; approval: boolean; resume: boolean; command: string }
+  | { state: 'retired'; restart: boolean; restored: boolean; command: string };
+
 export interface NativeClient {
   backgroundStatus?(): Promise<BackgroundStatus>;
   removeBackgroundService?(): Promise<void>;
@@ -69,10 +74,12 @@ export interface NativeClient {
   connectionInfo(): Promise<ConnectionInfo>;
   startService(): Promise<void>;
   releaseUpdate?(offerId?: string): Promise<ReleaseState>;
+  resumeUpdate?(): Promise<void>;
   openReleaseChangelog?(): Promise<void>;
   replacementDisplay?(): Promise<{
     savingVersion?: string | null;
     backupVerified: boolean;
+    start?: ReplacementStart | null;
   }>;
   installedHealth?(): Promise<HealthResponse | null>;
   showInApplications?(): Promise<void>;
@@ -133,6 +140,9 @@ export const nativeClient: NativeClient = {
   },
   async releaseUpdate(offerId) {
     return tauri().core.invoke('release_update', offerId ? { offerId } : {});
+  },
+  async resumeUpdate() {
+    await tauri().core.invoke('resume_update');
   },
   async openReleaseChangelog() {
     await tauri().core.invoke('open_release_changelog');

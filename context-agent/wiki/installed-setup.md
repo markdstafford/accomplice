@@ -35,6 +35,10 @@ The times are estimates.
   app. Later updates keep them.
 - **AI stays off.** Skip "Set up AI" everywhere on this page.
 
+- **A numbered release can skip `install`.** Drag it from its disk image to Applications. Update,
+  check and undo then work without `~/accomplice-installed/first`. 1.0.0's own script still needs
+  that folder, so a 1.0.0 installed only from its disk image can't update itself.
+
 ## Build
 
 1. **Check that the Mac tests passed on this version.** Start them, then look again after about
@@ -392,7 +396,9 @@ PID alone.
    candidate and 1.0.4 fixed image. The run reports 4K/16K page sizes and
    compares their cdhashes; 1.0.4 must share 1.0.3's cdhash. Do not use these
    trust pins or artifacts in a production release.
-2. Install 1.0.2 in the VM only. Serve 1.0.3 and start from **Update**.
+2. Copy 1.0.2 from its disk image into Applications in the VM only, and don't create
+   `~/accomplice-installed`. Open it once with no data so it makes its key, then swap in
+   made-up data that a numbered release already converted. Serve 1.0.3 and start from **Update**.
    Record the ordered refusal, one remove/register cycle, readiness and intact
    test data without a reboot or Terminal; reboot, then undo to 1.0.2 and
    confirm readiness. Restore fresh snapshots to test reboot before refresh,

@@ -62,7 +62,11 @@ loaded() { launchctl print "$1" >/dev/null 2>&1; }
 setting() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
 code_hash() { codesign --display --verbose=4 "$1" 2>&1 | awk -F= '/^CDHash=/ && !seen++ {print $2}'; }
 app_closed() { ! pgrep -x accomplice-mac >/dev/null || die "Accomplice is open. Quit it (Command-Q), then run this again."; }
-need_first() { [[ -f "$FIRST/done" ]] || die "Run '$ENTRY install' first."; }
+# A numbered app may come straight from its disk image, without 'install'. During an
+# exchange Applications can be empty, so an open journal counts too.
+need_first() {
+  [[ -f "$FIRST/done" ]] || journal_open || numbered "$APP" || die "Run '$ENTRY install' first."
+}
 space() {
   local free; free="$(df -g "$HOME" | awk 'NR==2 {print $4}')"
   (( free >= $1 )) || die "Only $free GB free. Have at least $1."

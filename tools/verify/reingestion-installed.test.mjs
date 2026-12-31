@@ -796,6 +796,29 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     assert.equal(existsSync(pending), false);
   });
 
+  test('an app installed only from its disk image updates in the app and can be undone', async (t) => {
+    const mac = setUp(t);
+    const { launch, check, target, pending, result } = await addInApp(mac);
+    // Only 'install' makes this folder. The disk image alone never does.
+    const folder = join(mac.home, 'accomplice-installed');
+    rmSync(folder, { recursive: true });
+    const updated = await launch(target);
+    assert.equal(updated.ok, true, updated.text);
+    await mac.pass('check');
+    if (existsSync(pending)) {
+      const settled = await check();
+      assert.equal(settled.ok, true, settled.text);
+    }
+    assert.equal(result().reason, 'ready');
+    assert.equal(mac.version(), 'release-1.1.0');
+    assert.ok(!existsSync(join(folder, 'first')));
+    await mac.pass('update', numberedImage(mac, '1.2.0'));
+    assert.equal(mac.version(), 'release-1.2.0');
+    await mac.pass('undo-update');
+    assert.equal(mac.version(), 'release-1.1.0');
+    assert.deepEqual(notes(mac.data), ['imported']);
+  });
+
   for (const [fault, message] of [
     ['fail-saved-copy-after-quit', /fixture saved copy no longer verifies/],
     ['fail-quiescence', /hold or quiescence could not be verified/],

@@ -90,6 +90,20 @@
   Only `decoder` adds `eventFamily`: `changed-message` or
   `other-known-event`. Neither field carries Slack values. The record is
   best-effort and describes the opening check, not recovery progress.
+- A decoder rejection reaches the writer as a `rejected` command. The writer commits the gap
+  and a receipt for the event ID together, without touching `lastAcceptedAt`. The gap drops the socket, so
+  the first copy is never acknowledged and Slack resends it about 1 and 6 minutes after the first
+  delivery. The resend finds the receipt and is acknowledged without another gap. Before this, each
+  rejected event opened three. Writer-side rejections (future time, locale proof) keep no
+  receipt, because a later copy can succeed.
+- With Settings › Sources › Log events Accomplice can’t read on (off by default), every
+  rejected known event also logs `code: live-event-rejected` at `info`, whether or not a hold is already
+  open. It names the event and message types and up to 20 `problems` (`field`, `code`), all from
+  the closed lists in `live/rejection.ts`; anything unlisted is `other`. Find them with
+  `grep live-event-rejected ~/Library/Logs/Accomplice/service.log`.
+- Which edit Slack sends that the decoder can't read was still unknown on 2026-12-31. A decoder probe
+  rejected the invented shapes for a deleted thread root, a deleted reply, a huddle ending, an
+  unedited bot text change and a pin. Turn the setting on and read the log before widening the decoder.
 - The live-priority access scan stages pages under a membership fence. It
   records losses and gains in batches before releasing the gate in the same
   commit as the resnapshot signal. Properties materials carry their source and,

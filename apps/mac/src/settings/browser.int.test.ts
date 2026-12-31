@@ -1976,6 +1976,33 @@ async function openAi(page: Page, scheme: string, ai: string) {
   await page.addScriptTag({ path: axe });
 }
 
+test('Sources keeps rejected-event logging off until it is turned on, from the keyboard', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1200, height: 800 },
+    reducedMotion: 'reduce',
+  });
+  try {
+    await open(page, 'light', 'compact', 'inter', { show: 'Sources' });
+    const group = page.getByRole('group', { name: 'Rejected events' });
+    const toggle = group.getByRole('switch', {
+      name: 'Log events Accomplice can’t read',
+    });
+    await group
+      .locator('[role="switch"][data-state="unchecked"]:enabled')
+      .waitFor();
+    await toggle.focus();
+    await page.keyboard.press('Space');
+    // Only a confirmed save moves the switch.
+    await group.locator('[role="switch"][data-state="checked"]').waitFor();
+    await group.getByText('Saved', { exact: true }).waitFor();
+    await section(page, 'Appearance').click();
+    await section(page, 'Sources').click();
+    await group.locator('[role="switch"][data-state="checked"]').waitFor();
+  } finally {
+    await page.close();
+  }
+});
+
 test('AI settings give the recharge warning before enabling AI on restored data', async () => {
   const page = await browser.newPage();
   try {

@@ -3,6 +3,7 @@ import { defaultEmbeddingModel } from '@accomplice/ai';
 import {
   appearanceKeys,
   conversationPreferenceKeys,
+  servicePreferenceKeys,
   defaultMotionPreference,
   configRecordResponse,
   configListResponse,
@@ -514,7 +515,11 @@ test('appearance writes and receipts survive a restart of the emitted writer', a
     host: 'localhost:43127',
     authorization: 'Bearer ' + accessSecret.toString('base64url'),
   };
-  const keys = [...appearanceKeys, ...conversationPreferenceKeys];
+  const keys = [
+    ...appearanceKeys,
+    ...conversationPreferenceKeys,
+    ...servicePreferenceKeys,
+  ];
   const identities = keys.map(() => randomUUID());
   const values = {
     themeMode: 'dark',
@@ -527,6 +532,7 @@ test('appearance writes and receipts survive a restart of the emitted writer', a
     conversationTimeFormat: '24-hour',
     conversationPlaceDividerAlignment: 'center',
     conversationFollowUpTimes: 'always',
+    logRejectedEvents: true,
   };
   async function useWriter(
     composition: 'standard' | 'development',

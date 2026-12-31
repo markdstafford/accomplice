@@ -9,6 +9,7 @@ export { backfillDays, historyLimits, SlackBackfill } from './backfill.js';
 export * from './originals.js';
 export * from './live/event.js';
 export * from './live/intake.js';
+export type { RejectionDetail, RejectionProblem } from './live/rejection.js';
 export * from './live/socket.js';
 
 export { downloadEmoji } from './emoji-download.js';

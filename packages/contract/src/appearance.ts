@@ -70,3 +70,18 @@ export function readConversationPreferences(
     ]),
   ) as ConversationPreferences;
 }
+
+/** Preferences about the local service rather than how the app looks. */
+export const servicePreferenceSchemas = { logRejectedEvents: z.boolean() };
+export type ServicePreferenceKey = keyof typeof servicePreferenceSchemas;
+export type ServicePreferences = {
+  [K in ServicePreferenceKey]: z.infer<(typeof servicePreferenceSchemas)[K]>;
+};
+export const servicePreferenceKeys = Object.keys(
+  servicePreferenceSchemas,
+) as ServicePreferenceKey[];
+export const servicePreferenceDefaults: ServicePreferences = {
+  logRejectedEvents: false,
+};
+export const rejectedEventLogKey =
+  'logRejectedEvents' satisfies ServicePreferenceKey;

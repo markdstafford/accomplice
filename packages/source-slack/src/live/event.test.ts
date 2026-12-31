@@ -158,7 +158,7 @@ describe('normalized live events', () => {
     ).toMatchObject({ kind: 'drop', reason: 'ignored' });
     expect(
       decodeDelivery(frame({ type: 'message', channel: 'CPUBLIC' }), identity),
-    ).toEqual({
+    ).toMatchObject({
       kind: 'gap',
       cause: 'rejected-known-event',
       rejectionSite: 'decoder',
@@ -238,7 +238,7 @@ test.each([
       localePair({ [field]: value }),
       localePair({}, { [field]: value }),
     ])
-      expect(decodeDelivery(frame(pair), identity)).toEqual({
+      expect(decodeDelivery(frame(pair), identity)).toMatchObject({
         kind: 'gap',
         cause: 'rejected-known-event',
         rejectionSite: 'decoder',
@@ -276,7 +276,7 @@ test.each([
   localePair({ text: 'Hello <@UPRIYA>' }, { text: 'Hello <@UPRIYA>' }),
   localePair({ text: 'https://example.org' }, { text: 'https://example.org' }),
 ])('rejects ambiguous locale evidence %j', (event) => {
-  expect(decodeDelivery(frame(event), identity)).toEqual({
+  expect(decodeDelivery(frame(event), identity)).toMatchObject({
     kind: 'gap',
     cause: 'rejected-known-event',
     rejectionSite: 'decoder',
@@ -430,6 +430,139 @@ test('refreshes an unedited bot message with a language annotation only', () => 
       ),
     ).toMatchObject({ kind: 'gap' });
   }
+});
+
+const changed = (
+  message: object,
+  previous_message: object,
+  wrapper: object = {},
+) => ({
+  type: 'message',
+  subtype: 'message_changed',
+  channel: 'CONE',
+  channel_type: 'channel',
+  event_ts: '1796000100.00001',
+  message,
+  previous_message,
+  ...wrapper,
+});
+const root = { ...copy, thread_ts: time, reply_count: 2 };
+const hostile = 'Invented private wording';
+
+test.each([
+  [
+    'a deleted thread root',
+    changed(
+      { ...root, subtype: 'tombstone', user: 'USLACKBOT', hidden: true },
+      root,
+    ),
+    {
+      eventType: 'message',
+      subtype: 'message_changed',
+      messageType: 'tombstone',
+      problems: expect.arrayContaining([
+        { field: 'message.hidden', code: 'added' },
+        { field: 'message.subtype', code: 'added' },
+        { field: 'message.subtype', code: 'invalid_value' },
+        { field: 'message.user', code: 'changed' },
+      ]),
+    },
+  ],
+  [
+    'a deleted reply',
+    changed({ ...root, reply_count: 1 }, root),
+    {
+      eventType: 'message',
+      subtype: 'message_changed',
+      problems: [{ field: 'message.reply_count', code: 'changed' }],
+    },
+  ],
+  [
+    'names and types Slack has not documented',
+    changed(
+      { ...copy, subtype: hostile, [hostile]: hostile },
+      { ...copy, subtype: hostile },
+    ),
+    {
+      eventType: 'message',
+      subtype: 'message_changed',
+      messageType: 'other',
+      previousMessageType: 'other',
+      problems: expect.arrayContaining([
+        { field: 'message.other', code: 'added' },
+      ]),
+    },
+  ],
+  [
+    'an edit with a malformed field',
+    changed({ ...copy, user: null, edited: { ts: time } }, copy),
+    {
+      eventType: 'message',
+      subtype: 'message_changed',
+      problems: [{ field: 'message.user', code: 'invalid_type' }],
+    },
+  ],
+  [
+    'another known event',
+    { type: 'member_joined_channel', channel: 'CONE', name: hostile },
+    {
+      eventType: 'member_joined_channel',
+      problems: [{ field: 'user', code: 'invalid_type' }],
+    },
+  ],
+])('names what did not fit in %s and nothing it said', (_, event, detail) => {
+  const decoded = decodeDelivery(frame(event), identity);
+  expect(decoded).toMatchObject({
+    kind: 'gap',
+    envelopeId: 'env1',
+    eventId: 'Ev1',
+  });
+  if (decoded.kind !== 'gap' || decoded.cause !== 'rejected-known-event')
+    throw new Error('Expected a rejected event');
+  expect(decoded.detail).toEqual(detail);
+  const written = JSON.stringify(decoded.detail);
+  for (const value of [hostile, time, copy.text, 'UOTHER', 'CONE'])
+    expect(written).not.toContain(value);
+});
+
+test('bounds how much one rejected event can report', () => {
+  const extra = Object.fromEntries(
+    [
+      'app_id',
+      'blocks',
+      'bot_id',
+      'bot_profile',
+      'client_msg_id',
+      'files',
+      'icons',
+      'is_locked',
+      'item',
+      'last_read',
+      'latest_reply',
+      'metadata',
+      'name',
+      'permalink',
+      'pinned_info',
+      'pinned_to',
+      'purpose',
+      'reactions',
+      'replies',
+      'reply_count',
+      'reply_users',
+      'room',
+      'root',
+      'saved',
+    ].map((key) => [key, true]),
+  );
+  const decoded = decodeDelivery(
+    frame(changed({ ...copy, ...extra }, copy)),
+    identity,
+  );
+  expect(
+    decoded.kind === 'gap' &&
+      decoded.cause === 'rejected-known-event' &&
+      decoded.detail.problems,
+  ).toHaveLength(20);
 });
 
 test('separates invalid callback structure from recognized rejection', () => {

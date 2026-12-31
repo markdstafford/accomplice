@@ -11,6 +11,24 @@ export function logSlackHistory(
   }
   const stage = 'slack-history';
   const message = 'Slack history';
+  if (event.code === 'live-event-rejected') {
+    const { code, rejectionSite, problems } = event;
+    const { eventType, subtype, messageType, previousMessageType } = event;
+    log.info(
+      {
+        stage,
+        code,
+        rejectionSite,
+        ...(eventType && { eventType }),
+        ...(subtype && { subtype }),
+        ...(messageType && { messageType }),
+        ...(previousMessageType && { previousMessageType }),
+        problems: problems.map(({ field, code }) => ({ field, code })),
+      },
+      message,
+    );
+    return;
+  }
   if (event.code !== 'live-gap-opened') {
     log.debug({ stage, ...event }, message);
     return;

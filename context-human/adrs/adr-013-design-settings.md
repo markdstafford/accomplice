@@ -1,6 +1,6 @@
 ---
 created: 2026-11-30
-last_updated: 2026-12-17
+last_updated: 2026-12-31
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -43,6 +43,7 @@ the service with the user's other settings.
 | Motion speed | slow, relaxed, normal, brisk, fast | normal | per motion style, except calm |
 | Keyboard shortcuts | any allowed binding per action | the shipped set | global |
 | Preview width | a share of the content area's width | 44% | per view |
+| Log rejected events | on, off | off | global |
 
 - **Applied in the client.** The client reads these settings and applies them as overrides to the design
   tokens (ADR-012) and to its shortcut registry. The service stores and returns them and does not

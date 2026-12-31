@@ -5,6 +5,13 @@ import { compareTime, exactTime } from '@accomplice/sources';
 import { lifecycleAccessIssue } from '../lifecycle.js';
 import { mapMarkup } from '../map/markup.js';
 import { slackId, slackMember, slackMessage } from '../read.js';
+import {
+  copyProblems,
+  rejectionDetail,
+  schemaProblems,
+  type RejectionDetail,
+  type RejectionProblem,
+} from './rejection.js';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const object = z.looseObject({ type: z.string().max(80) });
@@ -115,8 +122,19 @@ const richChange = localeChange.extend({
 // Slack's language annotation is separate from the sparse locale candidate.
 // Keep this list closed and outside mapMessage. In particular, files, blocks,
 // author identity, relay metadata and any unknown deltas must still match.
+const annotations = ['attachments', 'language'] as const;
 function comparableCopy(copy: z.output<typeof richCopy>) {
   return { ...copy, attachments: undefined, language: undefined };
+}
+/** Why neither unedited shape matched, for the optional local log only. */
+function uneditedProblems(event: Record<string, unknown>) {
+  const rich = richChange.safeParse(event);
+  const message = slackMessage.safeParse(event.message);
+  return [
+    ...(rich.success ? [] : schemaProblems(rich.error)),
+    ...(message.success ? [] : schemaProblems(message.error, ['message'])),
+    ...copyProblems(event.message, event.previous_message, annotations),
+  ];
 }
 function refreshRoot(event: unknown) {
   const parsed = richChange.safeParse(event);
@@ -231,7 +249,13 @@ export type Delivery =
       reason: 'invalid-attribution' | 'ignored';
     }
   | { kind: 'gap'; cause: 'malformed-envelope' }
-  | ({ kind: 'gap'; cause: 'rejected-known-event' } & DecoderRejection);
+  | ({
+      kind: 'gap';
+      cause: 'rejected-known-event';
+      envelopeId: string;
+      eventId: string;
+      detail: RejectionDetail;
+    } & DecoderRejection);
 const envelope = z.object({
   type: z.literal('events_api'),
   envelope_id: id,
@@ -259,7 +283,7 @@ export function decodeDelivery(
   if (body.api_app_id !== identity.appId || !authed)
     return { kind: 'drop', envelopeId, reason: 'invalid-attribution' };
   const e = body.event;
-  const rejected = {
+  const rejected = (problems: readonly RejectionProblem[]): Delivery => ({
     kind: 'gap',
     cause: 'rejected-known-event',
     rejectionSite: 'decoder',
@@ -267,7 +291,10 @@ export function decodeDelivery(
       e.type === 'message' && e.subtype === 'message_changed'
         ? 'changed-message'
         : 'other-known-event',
-  } as const;
+    envelopeId,
+    eventId: body.event_id,
+    detail: rejectionDetail(e, problems),
+  });
   const base = {
     eventId: body.event_id,
     time: body.event_time * 1000,
@@ -280,13 +307,23 @@ export function decodeDelivery(
     const result = liveEvent.safeParse(normalized);
     return result.success
       ? { kind: 'event', envelopeId, event: result.data }
-      : rejected;
+      : rejected(schemaProblems(result.error));
   };
   const ignore = (): Delivery => ({
     kind: 'drop',
     envelopeId,
     reason: 'ignored',
   });
+  // An unedited change is judged by its two copies, not by the closed locale
+  // shape it is parsed with last.
+  const unedited =
+    e.type === 'message' &&
+    e.subtype === 'message_changed' &&
+    !(
+      e.message &&
+      typeof e.message === 'object' &&
+      Object.hasOwn(e.message, 'edited')
+    );
   try {
     switch (e.type) {
       case 'tokens_revoked':
@@ -305,14 +342,7 @@ export function decodeDelivery(
       }
       case 'message': {
         const { channel } = place.parse(e);
-        if (
-          e.subtype === 'message_changed' &&
-          !(
-            e.message &&
-            typeof e.message === 'object' &&
-            Object.hasOwn(e.message, 'edited')
-          )
-        ) {
+        if (unedited) {
           const root = refreshRoot(e);
           if (root)
             return accept({
@@ -336,14 +366,14 @@ export function decodeDelivery(
                 Object.hasOwn(next, field) !== Object.hasOwn(prior, field),
             )
           )
-            return rejected;
+            return rejected(uneditedProblems(e));
           const markup = mapMarkup(next.text);
           if (
             markup.links.length ||
             markup.mentions.length ||
             /<[!@#][^<>]+>/.test(next.text)
           )
-            return rejected;
+            return rejected(uneditedProblems(e));
           return accept({
             kind: 'locale-candidate',
             eventId: base.eventId,
@@ -424,7 +454,7 @@ export function decodeDelivery(
         });
       }
     }
-  } catch {
-    return rejected;
+  } catch (error) {
+    return rejected(unedited ? uneditedProblems(e) : schemaProblems(error));
   }
 }

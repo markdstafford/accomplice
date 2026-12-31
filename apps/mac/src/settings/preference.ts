@@ -6,40 +6,56 @@ import {
   conversationPreferenceKeys,
   conversationPreferenceSchemas,
   readConversationPreferences,
+  servicePreferenceDefaults,
+  servicePreferenceKeys,
+  servicePreferenceSchemas,
   type AppearanceKey,
   type AppearanceValues,
   type ConfigListResponse,
   type ConversationPreferenceKey,
   type ConversationPreferences,
+  type ServicePreferenceKey,
+  type ServicePreferences,
 } from '@accomplice/contract';
 import { ApiError, InvalidReplyError } from '@accomplice/sdk';
 import { bounded } from '../connection/async.js';
 import { State } from '../connection/state.js';
 import type { Session } from '../live/use-live-view.js';
 
-const keys = [...appearanceKeys, ...conversationPreferenceKeys];
-const schemas = { ...appearanceSchemas, ...conversationPreferenceSchemas };
+const keys = [
+  ...appearanceKeys,
+  ...conversationPreferenceKeys,
+  ...servicePreferenceKeys,
+];
+const schemas = {
+  ...appearanceSchemas,
+  ...conversationPreferenceSchemas,
+  ...servicePreferenceSchemas,
+};
 const defaultValues = {
   ...appearanceDefaults,
   ...conversationPreferenceDefaults,
+  ...servicePreferenceDefaults,
 };
 
-type Key = AppearanceKey | ConversationPreferenceKey;
-type Value = (AppearanceValues & ConversationPreferences)[Key];
+type Key = AppearanceKey | ConversationPreferenceKey | ServicePreferenceKey;
+type Value = (AppearanceValues &
+  ConversationPreferences &
+  ServicePreferences)[Key];
 type Intent = {
   value: Value;
   identity: string;
   baseline: number;
   stage: 'writing' | 'checking' | 'uncertain' | 'failed';
 };
-type Field = {
+export type PreferenceField = {
   value: Value;
   revision: number;
   available: boolean;
   intent?: Intent;
   saved?: number;
 };
-type Fields = Record<Key, Field>;
+type Fields = Record<Key, PreferenceField>;
 
 function defaults() {
   return Object.fromEntries(
@@ -198,7 +214,7 @@ export class AppearancePreference {
     this.state.set(fields);
   }
 
-  #set(key: Key, field: Field) {
+  #set(key: Key, field: PreferenceField) {
     this.state.set({ ...this.state.get(), [key]: field });
   }
 

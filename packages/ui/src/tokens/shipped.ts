@@ -74,6 +74,9 @@ const hues: Record<Scheme, Record<Accent, string>> = {
   },
 };
 
+/** An accent on the app icon, whose background is dark in both themes. */
+export const appIconHue = (accent: Accent) => hues.dark[accent];
+
 const palettes: Record<Scheme, Omit<Palette, 'accent'>> = {
   light: {
     page: '#eff1f5',

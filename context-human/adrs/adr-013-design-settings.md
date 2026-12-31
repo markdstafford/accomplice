@@ -36,6 +36,7 @@ the service with the user's other settings.
 | --- | --- | --- | --- |
 | Theme mode | system, light, dark | system | global |
 | Accent | a hue from the theme's palette | mauve | global |
+| App icon | Check or Stack | Check | global (Mac) |
 | Typeface | Inter, or the system typeface | Inter | global |
 | Density | compact, regular | compact | global |
 | Motion style | slide, lift, crossfade in place, calm | slide | global |

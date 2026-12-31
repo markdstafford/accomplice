@@ -111,6 +111,8 @@ export {
   ViewsRegion,
 } from './components/shell.tsx';
 
+export { AppIconPicture } from './app-icons/app-icon.tsx';
+
 export {
   SettingsPage,
   SettingsActions,

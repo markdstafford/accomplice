@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_icon;
 mod connection;
 mod local_service_settings;
 mod markdown_link;
@@ -248,7 +249,8 @@ fn main() {
             connection::open_login_items,
             open_slack_setup,
             open_source,
-            update_shortcut_hints
+            update_shortcut_hints,
+            app_icon::set_app_icon
         ])
         .menu(|app| {
             let settings = MenuItem::with_id(app, SETTINGS, "Settings…", true, None::<&str>)?;

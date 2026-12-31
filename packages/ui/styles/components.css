@@ -279,10 +279,31 @@
 .ac-ui-checkbox-mark > span {
   display: flex;
 }
+.ac-ui-radio:has(.ac-ui-app-icon) {
+  align-items: center;
+  padding-block: 0;
+}
+.ac-ui-radio:has(.ac-ui-app-icon) .ac-ui-radio-mark {
+  margin-block-start: 0;
+}
+.ac-ui-app-icon svg {
+  display: block;
+  inline-size: var(--ui-app-icon-size);
+  block-size: var(--ui-app-icon-size);
+}
+/* The dark theme's page is the tile's own color, so the picture needs an edge. */
+.ac-ui-app-icon rect {
+  stroke: var(--color-border-strong);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
 .ac-ui-radios {
   display: flex;
   flex-wrap: wrap;
   gap: var(--spacing-ui-3);
+}
+.ac-ui-radios:has(.ac-ui-app-icon) {
+  gap: var(--spacing-ui-2) var(--spacing-ui-6);
 }
 .ac-ui-segments {
   display: inline-flex;

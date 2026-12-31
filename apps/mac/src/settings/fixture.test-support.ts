@@ -110,6 +110,7 @@ export function createSettingsFixture(
   const choices = {
     themeMode: query.get('scheme') ?? 'system',
     accent: query.get('accent') ?? 'teal',
+    appIcon: query.get('appIcon') ?? 'check',
     typeface: query.get('font') ?? 'inter',
     density: query.get('density') ?? 'compact',
   };

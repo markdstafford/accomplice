@@ -3356,6 +3356,73 @@ test.each(['toolbar', 'native'])(
   },
 );
 
+test('the Dock icon follows the confirmed choice and accent', async () => {
+  const service = new Fixture();
+  const setIcon = vi.fn<(icon: string, accent: string) => Promise<void>>(
+    async () => {},
+  );
+  service.native.setAppIcon = setIcon;
+  const record = (key: string, value: string, revision = 1) => ({
+    namespace: 'ui',
+    key,
+    value,
+    revision,
+    updatedAtMs: 0,
+  });
+  const first = deferred<Response>();
+  service.readMotion = () => first.promise;
+  await mount(service);
+  await send(service, caught(1));
+  expect(setIcon).not.toHaveBeenCalled();
+  const read = () =>
+    json({ namespace: 'ui', records: [record('accent', 'teal')] });
+  service.readMotion = read;
+  await act(async () => first.resolve(read()));
+  expect(setIcon.mock.calls).toEqual([['check', 'teal']]);
+  await act(async () => service.menu?.());
+  await click('Appearance');
+  const saving = deferred<Response>();
+  service.saveAppearance = () => saving.promise;
+  const stack = () =>
+    [
+      ...settingsPage().querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ].find((item) => item.textContent?.trim() === 'Stack')!;
+  await act(async () => stack().click());
+  expect(stack().disabled).toBe(true);
+  expect(setIcon).toHaveBeenCalledTimes(1);
+  await act(async () => saving.resolve(json(record('appIcon', 'stack'))));
+  expect(stack().getAttribute('aria-checked')).toBe('true');
+  expect(setIcon.mock.calls.slice(1)).toEqual([['stack', 'teal']]);
+  service.saveAppearance = () => json(record('accent', 'peach', 2));
+  await chooseOption('Accent', 'Peach');
+  expect(setIcon.mock.calls.slice(2)).toEqual([['stack', 'peach']]);
+  service.saveAppearance = () => failure(400, 'invalid_config');
+  await chooseOption('Accent', 'Blue');
+  expect(setIcon).toHaveBeenCalledTimes(3);
+});
+
+test('an unreadable icon choice leaves the Dock icon alone', async () => {
+  const service = new Fixture();
+  const setIcon = vi.fn(async () => {});
+  service.native.setAppIcon = setIcon;
+  service.readMotion = () =>
+    json({
+      namespace: 'ui',
+      records: [
+        {
+          namespace: 'ui',
+          key: 'appIcon',
+          value: 'unknown',
+          revision: 1,
+          updatedAtMs: 0,
+        },
+      ],
+    });
+  await mount(service);
+  await send(service, caught(1));
+  expect(setIcon).not.toHaveBeenCalled();
+});
+
 test('appearance applies confirmed settings to the mounted shell and survives section switches', async () => {
   const service = new Fixture();
   const record = (key: string, value: string) => ({

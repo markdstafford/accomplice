@@ -18,6 +18,7 @@ export const appearanceSchemas = {
     'blue',
     'lavender',
   ]),
+  appIcon: z.enum(['check', 'stack']),
   typeface: z.enum(['inter', 'system']),
   density: z.enum(['compact', 'regular']),
 };
@@ -29,6 +30,7 @@ export const appearanceKeys = Object.keys(appearanceSchemas) as AppearanceKey[];
 export const appearanceDefaults: AppearanceValues = {
   themeMode: 'system',
   accent: 'mauve',
+  appIcon: 'check',
   typeface: 'inter',
   density: 'compact',
 };

@@ -513,6 +513,14 @@
 .ac-ui-settings-field:has([role='combobox'], .ac-ui-radios) > span {
   padding-block-start: var(--spacing-ui-1);
 }
+/* Center the label and note on the taller pictures. */
+.ac-ui-settings-field:has(.ac-ui-app-icon),
+.ac-ui-settings-field:has(.ac-ui-app-icon) .ac-ui-settings-control {
+  align-items: center;
+}
+.ac-ui-settings-field:has(.ac-ui-app-icon) > span {
+  padding-block-start: 0;
+}
 .ac-ui-settings-input > p[role='status'] {
   color: var(--color-text-muted);
 }

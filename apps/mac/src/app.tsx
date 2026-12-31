@@ -261,6 +261,12 @@ export function App({
   const theme = Object.fromEntries(
     appearanceKeys.map((key) => [key, fields[key].value]),
   ) as AppearanceValues;
+  // Until both are confirmed, and through a disconnect, the Dock keeps the icon it has.
+  const iconConfirmed = fields.appIcon.available && fields.accent.available;
+  useEffect(() => {
+    if (iconConfirmed)
+      void native.setAppIcon?.(theme.appIcon, theme.accent).catch(() => {});
+  }, [native, iconConfirmed, theme.appIcon, theme.accent]);
 
   useEffect(() => {
     let listening = true;

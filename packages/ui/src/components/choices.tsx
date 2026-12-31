@@ -3,6 +3,7 @@ import * as RadioPrimitive from '@radix-ui/react-radio-group';
 import * as SwitchPrimitive from '@radix-ui/react-switch';
 import * as ToggleGroupPrimitive from '@radix-ui/react-toggle-group';
 import { Check } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { Icon } from './keys.tsx';
 
 type BinaryChoice = {
@@ -60,7 +61,14 @@ type GroupProps = {
   disabled?: boolean;
 };
 
-export function RadioGroup({ label, options, ...props }: GroupProps) {
+export function RadioGroup({
+  label,
+  options,
+  ...props
+}: Omit<GroupProps, 'options'> & {
+  /** A picture is decorative; the label still names the choice. */
+  options: readonly (ChoiceOption & { picture?: ReactNode })[];
+}) {
   return (
     <RadioPrimitive.Root
       {...props}
@@ -68,7 +76,7 @@ export function RadioGroup({ label, options, ...props }: GroupProps) {
       aria-label={label}
       className="ac-ui-radios"
     >
-      {options.map(({ label, value, disabled }) => (
+      {options.map(({ label, value, disabled, picture }) => (
         <RadioPrimitive.Item
           key={value}
           value={value}
@@ -78,6 +86,7 @@ export function RadioGroup({ label, options, ...props }: GroupProps) {
           <span className="ac-ui-radio-mark" aria-hidden="true">
             <RadioPrimitive.Indicator />
           </span>
+          {picture}
           {label}
         </RadioPrimitive.Item>
       ))}

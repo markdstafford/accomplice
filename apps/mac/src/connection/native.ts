@@ -1,4 +1,4 @@
-import type { HealthResponse } from '@accomplice/contract';
+import type { AppearanceValues, HealthResponse } from '@accomplice/contract';
 
 type Note = { version: string; date: string; bullets: string[] };
 type Reason =
@@ -91,6 +91,10 @@ export interface NativeClient {
     settings: string;
     shortcuts: string;
   }): Promise<void>;
+  setAppIcon?(
+    icon: AppearanceValues['appIcon'],
+    accent: AppearanceValues['accent'],
+  ): Promise<void>;
   listen<K extends keyof Events>(
     name: K,
     receive: (event: Events[K]) => void,
@@ -173,6 +177,9 @@ export const nativeClient: NativeClient = {
       .then(() => tauri().core.invoke<void>('update_shortcut_hints', hints))
       .catch(() => {});
     return hintQueue;
+  },
+  async setAppIcon(icon, accent) {
+    await tauri().core.invoke('set_app_icon', { icon, accent });
   },
   async listen(name, receive) {
     return tauri().event.listen<Parameters<typeof receive>[0]>(

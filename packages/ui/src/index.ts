@@ -37,7 +37,12 @@ export type {
 } from './components/motion-controls.tsx';
 export { useRowEffects } from './components/row-effects.ts';
 
-export { Button, IconButton, Spinner, UndoMarker } from './components/buttons.tsx';
+export {
+  Button,
+  IconButton,
+  Spinner,
+  UndoMarker,
+} from './components/buttons.tsx';
 export type { ButtonVariant } from './components/buttons.tsx';
 export {
   Checkbox,

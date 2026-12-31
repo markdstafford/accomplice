@@ -22,7 +22,6 @@ use effects::{Effects, Native};
 const RECORD: &str = "start-repair.json";
 const APP: &str = "/Applications/Accomplice.app";
 const NODE: &str = "/Applications/Accomplice.app/Contents/Resources/service/bin/node";
-const PLIST_PATH: &str = "/Applications/Accomplice.app/Contents/Library/LaunchAgents/com.accomplice.service.installed.plist";
 const WINDOW_MS: u64 = 30_000;
 
 fn invalid() -> NativeError {
@@ -71,7 +70,7 @@ impl From<&Transaction> for Binding {
 #[serde(deny_unknown_fields)]
 struct JobId {
     session: u64,
-    instance: Option<u64>,
+    btm_uuid: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -89,8 +88,8 @@ enum Exit {
 }
 
 #[derive(Clone, Debug)]
-struct Loaded {
-    job: Job,
+pub(super) struct Loaded {
+    pub(super) job: Job,
     pid: Option<i32>,
     mark: Option<Mark>,
     exit: Exit,
@@ -98,6 +97,13 @@ struct Loaded {
 }
 
 impl Loaded {
+    pub(super) fn writer_pid(&self) -> Result<Option<i32>, NativeError> {
+        match self.job {
+            Job::Stopped | Job::Running => Ok(self.pid),
+            _ => Err(NativeError::SupervisorUnavailable),
+        }
+    }
+
     fn idle_mark(&self) -> Option<&Mark> {
         self.mark
             .as_ref()
@@ -125,9 +131,10 @@ fn parse(out: &[u8]) -> Result<Loaded, NativeError> {
     let detail = field("job state = ")?;
     let code = field("last exit code = ")?;
     let reason = field("last exit reason = ")?;
-    let exit = if pid.is_some() {
+    let spawn_failed = detail == Some("spawn failed");
+    let exit = if pid.is_some() || !spawn_failed {
         Exit::Other
-    } else if detail == Some("spawn failed") && code == Some("78: EX_CONFIG") {
+    } else if code == Some("78: EX_CONFIG") {
         // launchd can retain the earlier termination reason alongside the
         // current spawn failure. Classify the current failure by job state.
         Exit::Config
@@ -140,25 +147,17 @@ fn parse(out: &[u8]) -> Result<Loaded, NativeError> {
     } else {
         Exit::Other
     };
-    let job = match (pid, state) {
-        (Some(_), _) => Job::Running,
-        (None, Some("not running" | "waiting")) => Job::Stopped,
-        (None, Some(_)) => Job::Transitioning,
-        (None, None) => return Err(bad),
-    };
-    let relative_node = "Contents/Resources/service/bin/node";
-    let correct_program = match field("program = ")? {
-        Some(program) => program == NODE || program == relative_node,
-        None => field("bundle program = ")? == Some(relative_node),
-    };
-    let mark = if field("path = ")? == Some(PLIST_PATH) && correct_program {
-        match (field("asid = ")?, field("runs = ")?) {
-            (Some(session), Some(runs)) => Some(Mark {
+    // macOS 27.2 submits this job through ServiceManagement. The printed
+    // path names the submitting smd process, not the plist on disk.
+    let mark = if field("managed_by = ")? == Some("com.apple.xpc.ServiceManagement")
+        && field("program identifier = ")? == Some("Contents/Resources/service/bin/node (mode: 2)")
+        && field("parent bundle identifier = ")? == Some("com.accomplice.mac")
+    {
+        match (field("BTM uuid = ")?, field("asid = ")?, field("runs = ")?) {
+            (Some(uuid), Some(session), Some(runs)) if valid_id(uuid) => Some(Mark {
                 id: JobId {
                     session: session.parse().map_err(|_| bad)?,
-                    instance: field("job id = ")?
-                        .map(|id| id.parse().map_err(|_| bad))
-                        .transpose()?,
+                    btm_uuid: uuid.to_ascii_lowercase(),
                 },
                 runs: runs.parse().map_err(|_| bad)?,
             }),
@@ -166,6 +165,16 @@ fn parse(out: &[u8]) -> Result<Loaded, NativeError> {
         }
     } else {
         None
+    };
+    let job = match (pid, state) {
+        (Some(_), _) => Job::Running,
+        (None, Some("not running" | "waiting")) => Job::Stopped,
+        // KeepAlive schedules another spawn after a refusal even though no
+        // writer exists. This is a positive stop, not an idle job to kick on
+        // resume. An ordinary scheduled restart still counts as transitioning.
+        (None, Some("spawn scheduled")) if spawn_failed && mark.is_some() => Job::Stopped,
+        (None, Some(_)) => Job::Transitioning,
+        (None, None) => return Err(bad),
     };
     Ok(Loaded {
         job,
@@ -177,25 +186,15 @@ fn parse(out: &[u8]) -> Result<Loaded, NativeError> {
     })
 }
 
-fn loaded(agent: &Agent, deadline: Instant) -> Result<Option<Loaded>, NativeError> {
-    let (ok, out, error) = launchctl(&["print", &agent.target(LABEL)], deadline)?;
-    if ok {
-        let target = agent.target(LABEL) + " = {";
-        if out.split(|&b| b == b'\n').next() != Some(target.as_bytes()) {
-            return Err(NativeError::SupervisorUnavailable);
-        }
-        return parse(&out).map(Some);
+pub(super) fn loaded(agent: &Agent, deadline: Instant) -> Result<Option<Loaded>, NativeError> {
+    let Some(out) = agent.print_job(LABEL, deadline)? else {
+        return Ok(None);
+    };
+    let target = agent.target(LABEL) + " = {";
+    if out.split(|&b| b == b'\n').next() != Some(target.as_bytes()) {
+        return Err(NativeError::SupervisorUnavailable);
     }
-    let missing = format!("Could not find service \"{LABEL}\" in domain");
-    if String::from_utf8_lossy(&error)
-        .lines()
-        .any(|line| line.starts_with(&missing))
-        && launchctl(&["print", &agent.domain()], deadline)?.0
-    {
-        Ok(None)
-    } else {
-        Err(NativeError::SupervisorUnavailable)
-    }
+    parse(&out).map(Some)
 }
 
 fn bounded<T: Send + 'static>(

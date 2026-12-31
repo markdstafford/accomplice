@@ -98,7 +98,9 @@
   repair state is read before the enabled-registration gates; legacy start
   and pre-swap abort keep their existing path. `repair/effects.rs` adapts
   native calls, clocks and journal/receipt I/O to the same coordinator
-  exercised by the fault-injection matrix in `repair/tests.rs`.
+  exercised by the fault-injection matrix in `repair/tests.rs`. Installed
+  stop, writer PID and repair use one parser for the measured SMAppService
+  submission layout; the unmanaged development job has its own status parser.
 - `numbered.sh` verifies both app/data identities before the canonical native
   command, and retires a stopped failed pair in intent → pointers → archive
   order. Public `check` observes numbered startup; the separately leased

@@ -22,6 +22,9 @@ coordinator bundle, which remains outside the app and data exchanges.
   signing refusal followed by a later no-PID exit 78 spawn failure in the
   same boot and loaded job. Journal removal before trying it, and journal
   registration only after absence and unload. A lost reply is not proof.
+  For a verified ServiceManagement submission, use the audit session and
+  BTM UUID as the loaded-job identity. A scheduled failed spawn with no PID
+  proves no writer, not an idle job; an ordinary scheduled restart proves neither.
 - The numbered service waits for approval tied to its actual PID and start
   identity. RunAtLoad, a window reopen, and a released v1 hold alone are
   not authorization. Retirement intent blocks even a matching old approval.

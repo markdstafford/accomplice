@@ -135,10 +135,10 @@ impl Agent {
         }
     }
 
-    fn job(&self, label: &str, deadline: Instant) -> Result<Job, NativeError> {
+    fn print_job(&self, label: &str, deadline: Instant) -> Result<Option<Vec<u8>>, NativeError> {
         let (ok, out, error) = launchctl(&["print", &self.target(label)], deadline)?;
         if ok {
-            inspect_job(&out)
+            Ok(Some(out))
         } else {
             let missing = format!("Could not find service \"{label}\" in domain");
             if String::from_utf8_lossy(&error)
@@ -146,10 +146,20 @@ impl Agent {
                 .any(|line| line.starts_with(&missing))
                 && launchctl(&["print", &self.domain()], deadline)?.0
             {
-                Ok(Job::Unloaded)
+                Ok(None)
             } else {
                 Err(NativeError::SupervisorUnavailable)
             }
+        }
+    }
+
+    fn job(&self, label: &str, deadline: Instant) -> Result<Job, NativeError> {
+        if label == LABEL {
+            return Ok(repair::loaded(self, deadline)?.map_or(Job::Unloaded, |loaded| loaded.job));
+        }
+        match self.print_job(label, deadline)? {
+            Some(out) => inspect_dev_job(&out),
+            None => Ok(Job::Unloaded),
         }
     }
 
@@ -206,29 +216,9 @@ impl Agent {
 }
 
 pub(super) fn agent_pid(uid: libc::uid_t, deadline: Instant) -> Result<Option<i32>, NativeError> {
-    let agent = Agent { uid };
-    let (ok, out, _) = launchctl(&["print", &agent.target(LABEL)], deadline)?;
-    if !ok {
-        return Err(NativeError::SupervisorUnavailable);
-    }
-    match inspect_job(&out)? {
-        Job::Stopped => Ok(None),
-        Job::Running => {
-            let text = std::str::from_utf8(&out).map_err(|_| NativeError::SupervisorUnavailable)?;
-            let mut fields = text
-                .lines()
-                .filter_map(|line| line.strip_prefix("\tpid = "));
-            let pid = fields
-                .next()
-                .and_then(|value| value.parse::<i32>().ok())
-                .filter(|&pid| pid > 1);
-            if pid.is_none() || fields.next().is_some() {
-                return Err(NativeError::SupervisorUnavailable);
-            }
-            Ok(pid)
-        }
-        _ => Err(NativeError::SupervisorUnavailable),
-    }
+    repair::loaded(&Agent { uid }, deadline)?
+        .ok_or(NativeError::SupervisorUnavailable)?
+        .writer_pid()
 }
 
 #[link(name = "ServiceManagement", kind = "framework")]
@@ -242,7 +232,7 @@ enum Job {
     Transitioning,
 }
 
-fn inspect_job(out: &[u8]) -> Result<Job, NativeError> {
+fn inspect_dev_job(out: &[u8]) -> Result<Job, NativeError> {
     let text = String::from_utf8_lossy(out);
     // Only top-level fields, not nested dictionaries or environment strings.
     let field = |key: &str| {
@@ -983,18 +973,21 @@ mod tests {
     #[test]
     fn verifies_launchd_transition_and_ignores_nested_pid_fields() {
         assert_eq!(
-            inspect_job(b"\tstate = running\n\tpid = 24601\n"),
+            inspect_dev_job(b"\tstate = running\n\tpid = 24601\n"),
             Ok(Job::Running)
         );
         assert_eq!(
-            inspect_job(b"\tstate = not running\n\t\tpid = 24601\n"),
+            inspect_dev_job(b"\tstate = not running\n\t\tpid = 24601\n"),
             Ok(Job::Stopped)
         );
         assert_eq!(
-            inspect_job(b"\tstate = spawn scheduled\n"),
+            inspect_dev_job(b"\tstate = spawn scheduled\n"),
             Ok(Job::Transitioning)
         );
-        assert_eq!(inspect_job(b""), Err(NativeError::SupervisorUnavailable));
+        assert_eq!(
+            inspect_dev_job(b""),
+            Err(NativeError::SupervisorUnavailable)
+        );
     }
 
     fn account_test(run: impl FnOnce(&Account, &Control<'_>)) {

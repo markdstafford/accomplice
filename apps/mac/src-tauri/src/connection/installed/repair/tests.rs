@@ -1,9 +1,29 @@
 use super::*;
 
-fn job(runs: u64, detail: &str, exit: &str) -> Loaded {
-    parse(format!(
-            "gui/501/{LABEL} = {{\n\tstate = not running\n\tpath = {PLIST_PATH}\n\tprogram = {NODE}\n\tasid = 23\n\truns = {runs}\n\tjob state = {detail}\n\t{exit}\n}}",
-        ).as_bytes()).unwrap()
+const ORIGINAL_BTM: &str = "8E8E0B45-2791-4F0E-A081-BF859FD0CA98";
+const REPAIRED_BTM: &str = "8F8E0B45-2791-4F0E-A081-BF859FD0CA98";
+
+// Top-level layout captured from an SMAppService stand-in on macOS 27.2.
+fn printed(runs: u64, state: &str, detail: &str, exit: &str) -> String {
+    format!(
+        "gui/501/{LABEL} = {{\n\
+         \tpath = (submitted by smd.92)\n\
+         \ttype = Submitted\n\
+         \tmanaged_by = com.apple.xpc.ServiceManagement\n\
+         \tstate = {state}\n\
+         \tprogram identifier = Contents/Resources/service/bin/node (mode: 2)\n\
+         \tparent bundle identifier = com.accomplice.mac\n\
+         \tBTM uuid = {ORIGINAL_BTM}\n\
+         \tasid = 100002\n\
+         \truns = {runs}\n\
+         \t{exit}\n\
+         \tjob state = {detail}\n\
+         \tproperties = partial import | runatload | resolve program | needs LWCR update | has LWCR\n}}"
+    )
+}
+
+fn job(runs: u64, state: &str, detail: &str, exit: &str) -> Loaded {
+    parse(printed(runs, state, detail, exit).as_bytes()).unwrap()
 }
 
 fn transaction() -> Transaction {
@@ -26,7 +46,7 @@ fn record() -> Record {
         "eeeeeeee-aaaa-aaaa-aaaa-cccccccccccc".into(),
         0,
     );
-    r.baseline = job(14, "exited", "last exit code = 0").mark;
+    r.baseline = idle(1).mark;
     r.start_requested = true;
     r
 }
@@ -35,17 +55,131 @@ fn record() -> Record {
 fn needs_a_new_signing_refusal_and_a_later_config_failure() {
     let mut r = record();
     let code = "last exit code = 78: EX_CONFIG";
-    let signing = "last exit reason = OS_REASON_CODESIGNING";
-    assert!(!r.observing(&job(15, "spawn failed", code)));
-    assert!(!r.observing(&job(14, "exited", signing)));
+    assert!(!r.observing(&config(2)));
+    assert!(!r.observing(&signing(1)));
     assert!(r.signing.is_none());
-    assert!(!r.observing(&job(15, "exited", signing)));
+    assert!(!r.observing(&signing(2)));
     assert!(r.signing.is_some());
-    assert!(!r.observing(&job(15, "spawn failed", code)));
-    assert!(!r.observing(&job(16, "exited", code)));
-    assert!(!r.observing(&job(16, "spawn failed", &format!("{code}\n\tpid = 123"))));
-    assert!(!r.observing(&job(16, "spawn failed", &format!("{code}\n\tjob id = 49"))));
-    assert!(r.observing(&job(16, "spawn failed", code)));
+    assert!(!r.observing(&config(2)));
+    assert!(!r.observing(&job(3, "spawn scheduled", "exited", code)));
+    assert!(!r.observing(&job(
+        3,
+        "spawn scheduled",
+        "spawn failed",
+        &format!("{code}\n\tpid = 123"),
+    )));
+    let config_output = printed(3, "spawn scheduled", "spawn failed", code);
+    for new_job in [
+        config_output.replace(ORIGINAL_BTM, REPAIRED_BTM),
+        config_output.replace("asid = 100002", "asid = 100003"),
+    ] {
+        let new_job = parse(new_job.as_bytes()).unwrap();
+        assert!(!r.observing(&new_job));
+        r.authorized = config(3).mark;
+        assert!(!r.stale_stopped(&new_job));
+    }
+    let changed_submitter = config_output.replace("smd.92", "smd.312");
+    assert!(r.observing(&parse(changed_submitter.as_bytes()).unwrap()));
+    assert!(r.stale_stopped(&config(4)));
+}
+
+#[test]
+fn only_complete_submitted_job_identity_proves_a_scheduled_refusal() {
+    let mut r = record();
+    assert!(!r.observing(&signing(2)));
+    r.authorized = config(3).mark;
+    let output = printed(
+        3,
+        "spawn scheduled",
+        "spawn failed",
+        "last exit code = 78: EX_CONFIG",
+    );
+    for field in [
+        "managed_by",
+        "program identifier",
+        "parent bundle identifier",
+        "BTM uuid",
+        "asid",
+        "runs",
+    ] {
+        let missing = output
+            .lines()
+            .filter(|line| !line.starts_with(&format!("\t{field} = ")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let unproven = parse(missing.as_bytes()).unwrap();
+        assert!(unproven.mark.is_none(), "{field}");
+        assert!(!r.observing(&unproven), "{field}");
+        assert!(!r.stale_stopped(&unproven), "{field}");
+        assert_eq!(
+            unproven.writer_pid(),
+            Err(NativeError::SupervisorUnavailable),
+            "{field}"
+        );
+    }
+    for (expected, other) in [
+        ("com.apple.xpc.ServiceManagement", "com.example.other"),
+        (
+            "Contents/Resources/service/bin/node (mode: 2)",
+            "Contents/Resources/service/bin/shell (mode: 2)",
+        ),
+        (
+            "parent bundle identifier = com.accomplice.mac",
+            "parent bundle identifier = com.example.other",
+        ),
+        (ORIGINAL_BTM, "not-a-uuid"),
+    ] {
+        let wrong = parse(output.replace(expected, other).as_bytes()).unwrap();
+        assert!(wrong.mark.is_none(), "{expected}");
+        assert!(!r.stale_stopped(&wrong), "{expected}");
+    }
+    let old_layout = b"\tpath = /Applications/Accomplice.app/Contents/Library/LaunchAgents/com.accomplice.service.installed.plist\n\tprogram = /Applications/Accomplice.app/Contents/Resources/service/bin/node\n\tstate = not running\n\tasid = 100002\n\truns = 3";
+    assert!(parse(old_layout).unwrap().mark.is_none());
+}
+
+#[test]
+fn distinguishes_the_measured_refusals_from_a_pending_launch() {
+    for (loaded, state, pid, exit, idle) in [
+        (idle(1), Job::Stopped, Ok(None), Exit::Other, true),
+        (signing(2), Job::Stopped, Ok(None), Exit::Signing, false),
+        (config(3), Job::Stopped, Ok(None), Exit::Config, false),
+        (
+            job(
+                1,
+                "xpcproxy",
+                "uninitialized",
+                "pid = 123\n\tlast exit code = (never exited)",
+            ),
+            Job::Running,
+            Ok(Some(PID)),
+            Exit::Other,
+            false,
+        ),
+        (
+            job(
+                1,
+                "running",
+                "running",
+                "pid = 123\n\tlast exit code = (never exited)",
+            ),
+            Job::Running,
+            Ok(Some(PID)),
+            Exit::Other,
+            false,
+        ),
+        (
+            job(2, "spawn scheduled", "exited", "last exit code = 1"),
+            Job::Transitioning,
+            Err(NativeError::SupervisorUnavailable),
+            Exit::Other,
+            false,
+        ),
+    ] {
+        assert_eq!(loaded.job, state);
+        assert_eq!(loaded.writer_pid(), pid);
+        assert_eq!(loaded.exit, exit);
+        assert_eq!(loaded.idle_mark().is_some(), idle);
+    }
 }
 
 #[test]
@@ -53,8 +187,8 @@ fn same_boot_resume_uses_a_proven_first_failure_but_reboot_discards_it() {
     let mut r = record();
     let boot = r.boot.clone();
     let next_boot = "bbbbbbbb-aaaa-aaaa-aaaa-cccccccccccc";
-    let sign = job(15, "exited", "last exit reason = OS_REASON_CODESIGNING");
-    let later = job(16, "spawn failed", "last exit code = 78: EX_CONFIG");
+    let sign = signing(15);
+    let later = config(16);
     assert!(!r.observing(&sign));
     assert!(r.resume_window(
         &transaction(),
@@ -81,7 +215,7 @@ fn same_boot_resume_uses_a_proven_first_failure_but_reboot_discards_it() {
 fn a_reboot_between_mutations_preserves_registration_intent_not_launch_proof() {
     let mut r = record();
     r.stage = Stage::Removing;
-    let old = job(16, "spawn failed", "last exit code = 78: EX_CONFIG");
+    let old = config(16);
     r.authorized = old.mark.clone();
     let next_boot = "bbbbbbbb-aaaa-aaaa-aaaa-cccccccccccc";
     assert!(r.resume_window(&transaction(), next_boot, 200, Registration::Absent, None));
@@ -117,15 +251,25 @@ const PID: i32 = 123;
 const CUT: NativeError = NativeError::BackgroundStateUnavailable;
 
 fn signing(runs: u64) -> Loaded {
-    job(runs, "exited", "last exit reason = OS_REASON_CODESIGNING")
+    job(
+        runs,
+        "spawn scheduled",
+        "spawn failed",
+        "last exit reason = OS_REASON_CODESIGNING",
+    )
 }
 
 fn config(runs: u64) -> Loaded {
-    job(runs, "spawn failed", "last exit code = 78: EX_CONFIG")
+    job(
+        runs,
+        "spawn scheduled",
+        "spawn failed",
+        "last exit code = 78: EX_CONFIG",
+    )
 }
 
 fn idle(runs: u64) -> Loaded {
-    job(runs, "exited", "last exit code = 0")
+    job(runs, "not running", "exited", "last exit code = 0")
 }
 
 #[derive(Clone, Copy)]
@@ -148,6 +292,7 @@ struct Fake {
     failure: Option<String>,
     approval: Option<maintenance::StartReceipt>,
     process_ms: u64,
+    proxy: bool,
     change_process_during_proof: bool,
     original_signing: bool,
     post_register: RunAtLoad,
@@ -176,6 +321,7 @@ impl Fake {
             failure: None,
             approval: None,
             process_ms: 0,
+            proxy: false,
             change_process_during_proof: false,
             original_signing: true,
             post_register,
@@ -210,8 +356,22 @@ impl Fake {
         Ok(result)
     }
 
+    fn snapshot(&self, runs: u64, state: &str, detail: &str, exit: &str) -> Loaded {
+        let mut out = printed(runs, state, detail, exit);
+        if self.registered > 0 {
+            out = out.replace(ORIGINAL_BTM, REPAIRED_BTM);
+        }
+        parse(out.as_bytes()).unwrap()
+    }
+
     fn launch(&mut self, runs: u64) {
-        self.job = Some(job(runs, "running", "pid = 123"));
+        self.proxy = false;
+        self.job = Some(self.snapshot(
+            runs,
+            "running",
+            "running",
+            "pid = 123\n\tlast exit code = (never exited)",
+        ));
         self.process_ms = 100_000 + self.now;
         self.ready = false;
     }
@@ -236,6 +396,9 @@ impl Fake {
 
     fn advance(&mut self, millis: u64) {
         self.now += millis;
+        if self.proxy {
+            self.launch(self.runs());
+        }
         if self.unload_at.is_some_and(|at| self.now >= at) {
             self.unload_at = None;
             self.job = None;
@@ -246,7 +409,14 @@ impl Fake {
         }
         if self.auto_start_at.is_some_and(|at| self.now >= at) {
             self.auto_start_at = None;
-            self.launch(self.runs() + 1);
+            self.job = Some(self.snapshot(
+                self.runs() + 1,
+                "xpcproxy",
+                "uninitialized",
+                "pid = 123\n\tlast exit code = (never exited)",
+            ));
+            self.proxy = true;
+            self.process_ms = 100_000 + self.now;
         }
         if self.job.as_ref().and_then(|j| j.pid).is_some() {
             if self.intent == Intent::Enabled && self.matching_approval() {
@@ -254,7 +424,8 @@ impl Fake {
             } else if 100_000 + self.now - self.process_ms >= 5000 {
                 // Boot exits successfully when the approval window closes;
                 // launchd does not restart a successful exit.
-                self.job = Some(idle(self.runs()));
+                self.job =
+                    Some(self.snapshot(self.runs(), "not running", "exited", "last exit code = 0"));
             }
         }
     }
@@ -352,12 +523,24 @@ impl Effects for Fake {
                 f.registered += 1;
                 f.reg = Registration::Enabled;
                 f.job = match f.post_register {
-                    RunAtLoad::Idle => Some(idle(0)),
+                    RunAtLoad::Idle => {
+                        Some(f.snapshot(0, "not running", "exited", "last exit code = 0"))
+                    }
                     RunAtLoad::Retry => {
                         f.auto_start_at = Some(f.now + 10_000);
-                        Some(config(1))
+                        Some(f.snapshot(
+                            1,
+                            "spawn scheduled",
+                            "spawn failed",
+                            "last exit code = 78: EX_CONFIG",
+                        ))
                     }
-                    RunAtLoad::ConfigOnly => Some(config(1)),
+                    RunAtLoad::ConfigOnly => Some(f.snapshot(
+                        1,
+                        "spawn scheduled",
+                        "spawn failed",
+                        "last exit code = 78: EX_CONFIG",
+                    )),
                     RunAtLoad::Approval => {
                         f.reg = Registration::RequiresApproval;
                         None
@@ -387,7 +570,9 @@ impl Effects for Fake {
             assert!(f.approval.is_none());
             let r = f.stored().unwrap();
             assert_eq!(f.job.as_ref().unwrap().mark, r.baseline);
-            assert!(f.job.as_ref().unwrap().idle);
+            let job = f.job.as_ref().unwrap();
+            assert_eq!(job.writer_pid(), Ok(None));
+            assert!(r.stage == Stage::Observing || job.idle);
             f.kicks += 1;
             let runs = f.runs() + 1;
             if r.stage == Stage::Observing && f.original_signing {
@@ -429,8 +614,11 @@ impl Effects for Fake {
 
     fn writer_identity(&mut self, _: Instant) -> Result<(i32, (u64, u64)), NativeError> {
         self.call("writer proof", |f| {
-            (f.job.as_ref().unwrap().pid.unwrap(), f.start_identity())
-        })
+            if f.proxy {
+                return Err(NativeError::SupervisorUnavailable);
+            }
+            Ok((f.job.as_ref().unwrap().pid.unwrap(), f.start_identity()))
+        })?
     }
 
     fn agent_pid(&mut self, _: Instant) -> Result<Option<i32>, NativeError> {
@@ -509,11 +697,19 @@ fn b_to_b_restore_waits_for_automatic_retry_after_post_registration_exit_78() {
     f.tx.command = "restore-update".into();
     f.tx.source = NEXT_BOOT.into();
     f.tx.staged_data = "restored".into();
+    // Begin with the original registration still retrying. The same parser
+    // lets the restore drain verify no writer and gives startup its baseline.
+    f.job = Some(config(3));
+    assert_eq!(f.job.as_ref().unwrap().writer_pid(), Ok(None));
     // App bundle hashes still differ; the fixture changes only launchd's
     // response, not the destination runtime or its signing fingerprint.
     assert_eq!(f.start(false).unwrap(), "approved");
     assert_eq!(f.runs(), 2);
     assert_eq!((f.kicks, f.unregistered, f.registered), (1, 1, 1));
+    assert_eq!(
+        f.job.as_ref().unwrap().mark.as_ref().unwrap().id.btm_uuid,
+        REPAIRED_BTM.to_ascii_lowercase()
+    );
     f.assert_ready();
 }
 

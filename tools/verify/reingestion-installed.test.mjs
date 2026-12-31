@@ -957,6 +957,8 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     const id = recovery(mac);
     const fixed = numberedImage(mac, '1.2.0');
     const before = starts(mac);
+    mac.put('state/launch-refusal', 'config');
+    database(mac.data, 'failed live');
     await mac.refuse(
       /Restart your Mac before running this recovery command/,
       'restore-update',
@@ -972,9 +974,25 @@ describe('installed.sh', { ...options, concurrency: 4 }, () => {
     remove(mac, 'repair-expired');
     remove(mac, 'restart-before-recover');
     remove(mac, 'retiring');
+    assert.ok((await mac.restart()).ok);
+    const printed = await mac.run(join(mac.root, 'bin/launchctl'), [
+      'print',
+      `gui/${process.getuid()}/com.accomplice.service.installed`,
+    ]);
+    assert.ok(printed.ok, printed.text);
+    assert.match(printed.text, /^\tstate = spawn scheduled$/m);
+    assert.match(printed.text, /^\tjob state = spawn failed$/m);
+    assert.doesNotMatch(printed.text, /^\tpid = /m);
     await mac.pass('restore-update', id, fixed);
     assert.equal(mac.version(), 'release-1.2.0');
     assert.equal(starts(mac), before + 1);
+    assert.deepEqual(notes(mac.data), ['imported']);
+    const displaced = mac.kept('Accomplice-displaced-');
+    assert.equal(displaced.length, 1);
+    assert.deepEqual(notes(join(mac.profiles, displaced[0])), [
+      'imported',
+      'failed live',
+    ]);
   });
 
   for (const boundary of [

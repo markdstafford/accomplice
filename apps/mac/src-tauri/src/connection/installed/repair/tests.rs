@@ -960,3 +960,53 @@ fn resumed_lone_exit_78_on_new_boot_cannot_repair_but_still_guards_recovery() {
     assert_eq!(f.retire().unwrap(), "repair_failed");
     assert!(f.stored().unwrap().restart_required(|| f.identity()));
 }
+
+#[test]
+fn resume_without_record_observes_the_retry_and_repairs_once_without_kickstart() {
+    let mut f = Fake::new(RunAtLoad::Retry);
+    f.boot = NEXT_BOOT;
+    f.job = Some(signing(1));
+    f.config_at = Some(10_000);
+    assert!(f.stored().is_none());
+    assert_eq!(f.start(true).unwrap(), "approved");
+    assert_eq!((f.kicks, f.unregistered, f.registered), (0, 1, 1));
+    let r = f.stored().unwrap();
+    assert_eq!(r.boot, NEXT_BOOT);
+    assert_eq!(r.signing.unwrap().runs, 1);
+    assert_eq!(r.authorized.unwrap().runs, 2);
+    f.assert_ready();
+}
+
+#[test]
+fn resume_without_record_expires_a_lone_exit_78_and_guards_recovery() {
+    let mut f = Fake::new(RunAtLoad::Idle);
+    f.job = Some(config(3));
+    assert!(f.stored().is_none());
+    assert_eq!(f.start(true).unwrap(), "repair_expired");
+    let r = f.stored().unwrap();
+    assert!(r.baseline.is_some());
+    assert!(r.signing.is_none());
+    assert_eq!(f.retire().unwrap(), "repair_failed");
+    assert_eq!((f.kicks, f.unregistered, f.registered), (0, 0, 0));
+    let retired = f.stored().unwrap();
+    assert!(retired.restart_required(|| f.identity()));
+    f.boot = NEXT_BOOT;
+    assert!(!retired.restart_required(|| f.identity()));
+}
+
+#[test]
+fn expired_record_without_baseline_guards_recovery_with_or_without_resume() {
+    for resume in [false, true] {
+        let mut f = Fake::new(RunAtLoad::Idle);
+        f.store(&Record::new(&f.tx, BOOT.into(), 0));
+        f.advance(WINDOW_MS);
+        f.job = Some(config(3));
+        if resume {
+            assert_eq!(f.start(true).unwrap(), "repair_expired");
+            assert!(f.stored().unwrap().baseline.is_some());
+        }
+        assert_eq!(f.retire().unwrap(), "repair_failed");
+        assert!(f.stored().unwrap().restart_required(|| f.identity()));
+        assert_eq!((f.kicks, f.unregistered, f.registered), (0, 0, 0));
+    }
+}

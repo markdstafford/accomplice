@@ -25,6 +25,9 @@ coordinator bundle, which remains outside the app and data exchanges.
   For a verified ServiceManagement submission, use the audit session and
   BTM UUID as the loaded-job identity. A scheduled failed spawn with no PID
   proves no writer, not an idle job; an ordinary scheduled restart proves neither.
+  If no baseline survived, explicit resume can adopt a verified refusal on
+  this boot without kickstarting the retrying job. Only a signing refusal
+  followed by exit 78 at a higher run count can authorize removal.
 - The numbered service waits for approval tied to its actual PID and start
   identity. RunAtLoad, a window reopen, and a released v1 hold alone are
   not authorization. Retirement intent blocks even a matching old approval.
@@ -33,8 +36,9 @@ coordinator bundle, which remains outside the app and data exchanges.
   the baseline before one non-forcing start; keep the completed repair stage.
 - Failures that leave the original stopped registration may require a reboot
   before checked recovery. That guard never authorizes repair and is bound
-  to the retired transaction and canonical pair. If retirement lands on a
-  later boot, use the current job's boot-local refusal, not old run counts.
+  to the retired transaction and canonical pair. If retirement has no
+  comparable baseline, use the original job's verified boot-local refusal,
+  not old run counts.
 - Keep all managed Keychain slots while recovery material is retained. The
   live database cannot prove that a slot is absent from every backup.
 

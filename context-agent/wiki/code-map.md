@@ -101,6 +101,8 @@
   exercised by the fault-injection matrix in `repair/tests.rs`. Installed
   stop, writer PID and repair use one parser for the measured SMAppService
   submission layout; the unmanaged development job has its own status parser.
+  Explicit resume can baseline a verified retry before any start record
+  exists. Retirement can use a lone exit 78 for the reboot guard, not removal.
 - `numbered.sh` verifies both app/data identities before the canonical native
   command, and retires a stopped failed pair in intent → pointers → archive
   order. Public `check` observes numbered startup; the separately leased

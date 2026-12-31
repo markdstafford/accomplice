@@ -151,6 +151,16 @@ script-load test passed. The guarded restore fixture still could not enter
 its sandbox. `pnpm verify --all` hit the same store-lock, loopback, and
 protected-host limits above. No live registration or owner install was tested.
 
+**Resume before the first baseline:** All three new regression tests failed
+before the fix and passed after it. The pinned offline Rust run passed 60
+connection tests, including all 22 repair tests (0.39 s total test time).
+The subset still omits the loopback listener and disposable disk image.
+The portable script-load test passed; the guarded restore fixture could not
+start because `sandbox-exec` failed to apply its profile.
+`pnpm verify --all` with the pinned tools remains blocked by the same store
+lock (static-unit and native-mac), loopback (browser and integration), and
+protected CI packaging prerequisites.
+
 ### #228 isolated verification
 
 The old source plist flags broke the file-backed Worker fixture, and the old
@@ -418,7 +428,10 @@ Accomplice may not help if managed settings deny the check or no compatibility f
   A verified scheduled spawn failure has no writer even while KeepAlive
   retries it. Repair, retirement and checked restore use the same stopped
   classification and still recheck ownership. Resume does not treat it as
-  idle. A scheduled launch after an ordinary exit is still transitioning.
+  idle. When no baseline survived, resume records the current boot and job
+  and watches the retry without a kickstart. A lone exit 78 can guard
+  recovery at retirement even without a saved baseline, but never permits
+  removal. A scheduled launch after an ordinary exit is still transitioning.
 - See [numbered updates and recovery](installed-setup.md#numbered-updates-and-recovery)
   for the commands and interruption outcomes. Real launch rebinding,
   approval continuity and Keychain continuity remain owner acceptance checks.

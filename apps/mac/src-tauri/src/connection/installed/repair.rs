@@ -109,6 +109,15 @@ impl Loaded {
             .as_ref()
             .filter(|_| self.idle && self.job == Job::Stopped && self.pid.is_none())
     }
+
+    fn refusal_mark(&self) -> Option<&Mark> {
+        self.mark.as_ref().filter(|seen| {
+            self.job == Job::Stopped
+                && self.pid.is_none()
+                && matches!(self.exit, Exit::Signing | Exit::Config)
+                && seen.runs > 0
+        })
+    }
 }
 
 fn parse(out: &[u8]) -> Result<Loaded, NativeError> {
@@ -327,8 +336,9 @@ impl Record {
                 job.and_then(|j| j.mark.as_ref())
                     .is_some_and(|seen| seen.id == first.id && seen.runs >= first.runs)
             });
+        let needs_baseline = rebooted || self.baseline.is_none();
         let still_waiting =
-            !rebooted && job.is_some_and(|j| !j.idle && self.fresh_refusal(j, boot));
+            !needs_baseline && job.is_some_and(|j| !j.idle && self.fresh_refusal(j, boot));
         if mutation || same_failure || still_waiting {
             if rebooted {
                 self.baseline = None;
@@ -341,14 +351,13 @@ impl Record {
             true
         } else {
             *self = Self::new(tx, boot.to_owned(), now);
-            // RunAtLoad may already have reproduced a refusal on this boot.
+            // RunAtLoad may have reproduced a refusal before the first
+            // baseline was saved or after a reboot. Watch without kickstart.
             // Keep the boot-local baseline for retirement, but do not give a
             // lone exit 78 any of the authority of a signing observation.
-            if rebooted && reg == Registration::Enabled {
-                if let Some(j) = job
-                    .filter(|j| matches!(j.exit, Exit::Signing | Exit::Config) && j.pid.is_none())
-                {
-                    if let Some(first) = j.mark.as_ref().filter(|m| m.runs > 0) {
+            if needs_baseline && reg == Registration::Enabled {
+                if let Some(j) = job {
+                    if let Some(first) = j.refusal_mark() {
                         self.baseline = Some(Mark {
                             id: first.id.clone(),
                             runs: 0,
@@ -403,19 +412,14 @@ impl Record {
     }
 
     fn fresh_refusal(&self, job: &Loaded, boot: &str) -> bool {
-        job.pid.is_none()
-            && matches!(job.exit, Exit::Signing | Exit::Config)
-            && job.mark.as_ref().is_some_and(|seen| {
-                if self.boot != boot {
-                    // Run count and last exit belong to the loaded job on
-                    // this boot. Never compare against old counters.
-                    seen.runs > 0
-                } else {
-                    self.baseline
-                        .as_ref()
-                        .is_some_and(|base| seen.id == base.id && seen.runs > base.runs)
-                }
-            })
+        job.refusal_mark().is_some_and(|seen| {
+            self.baseline
+                .as_ref()
+                .filter(|_| self.boot == boot)
+                // Without a comparable baseline, a current refusal can
+                // guard recovery. Removal still requires ordered evidence.
+                .is_none_or(|base| seen.id == base.id && seen.runs > base.runs)
+        })
     }
 
     fn restart_required(&self, boot: impl FnOnce() -> Result<(String, u64), NativeError>) -> bool {
@@ -714,7 +718,13 @@ fn run_start(
             Intent::Enabled => false,
             _ => return Err(NativeError::BackgroundServiceOff),
         };
-        if expired {
+        let adopt_retry = resume
+            && first
+            && r.stage == Stage::Observing
+            && r.baseline.is_none()
+            && reg == Registration::Enabled
+            && job.as_ref().and_then(Loaded::refusal_mark).is_some();
+        if expired || adopt_retry {
             if !resume || !first {
                 return Ok("repair_expired".into());
             }

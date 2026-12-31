@@ -415,6 +415,9 @@ esac`),
     inside(
       'Contents/MacOS/accomplice-mac',
       bash(`I="$D/background-service.json"
+pending_id() {
+  "$HOME/../fixture-node" "$HOME/../checkout/tools/reingestion/numbered-files.mjs" read "$M/pending.json" id
+}
 if [[ "$1" == --release-version ]]; then echo '${release}'; exit; fi
 case "$1" in
   maintenance-replay)
@@ -442,7 +445,10 @@ case "$2" in
   prepare-browse-routing) grep -q hold "$I" || exit 1
     cp "$APP/schema" "$D/schema"; rm -f "$D/browse-preparation.json" ;;
   probe-replacement)
-    if [[ -f "$M/pending.json" && -f "$S/retiring" && "$(cat "$S/retiring")" == "$(cat "$APP/version")" ]]; then echo retiring
+    # A later restore still has the failed version installed while it drains.
+    # Only the matching pending start owns the retirement state.
+    if [[ -f "$S/retiring" ]] && grep -q '"phase":"start"' "$M/pending.json" 2>/dev/null &&
+       [[ "$(cat "$S/retiring")" == "$(pending_id)" ]]; then echo retiring
     elif [[ -e "$S/approval-required" ]] && grep -q '"phase":"start"' "$M/pending.json" 2>/dev/null; then echo approval_required
     elif [[ -e "$S/repair-expired" ]] && grep -q '"phase":"start"' "$M/pending.json" 2>/dev/null; then echo repair_expired
     elif [[ ! -s "$S/job" ]]; then echo stopped
@@ -467,9 +473,9 @@ case "$2" in
     esac ;;
   retire-replacement)
     [[ ! -e "$S/approval-required" && ! -e "$S/writer-lock-busy" ]] || exit 1
+    T="$(pending_id)" || exit 1
     echo '{"version":1,"intent":"maintenance-hold"}' >"$I"
-    : >"$S/job"; cat "$APP/version" >"$S/retiring"
-    T="$("$HOME/../fixture-node" "$HOME/../checkout/tools/reingestion/numbered-files.mjs" read "$M/pending.json" id)"
+    : >"$S/job"; echo "$T" >"$S/retiring"
     echo '{}' >"$M/transactions/$T/start-repair.json"
     if [[ -f "$S/health" ]]; then cat "$S/health"; else echo repair_failed; fi ;;
   recovery-boot)

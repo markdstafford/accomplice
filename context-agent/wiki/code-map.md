@@ -622,6 +622,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   [set up the installed app](installed-setup.md). The fixture's fake remount
   preloads a device-number override; its root `package.json` stops Node's
   cwd-based preload lookup before it reads outside the fixture.
+  The fake replacement probe scopes retirement to the pending start's transaction ID,
+  not the installed version, which is still the failed version while a new restore drains.
   `set-depth.mjs` uses a read-only
   precheck and verified namespace readback; `service.mjs` adds a fixed authenticated
   installed mode through `tools/mac/read-installed-bearer.mjs`.

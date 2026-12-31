@@ -396,6 +396,26 @@ export function StatePane({
   );
 }
 
+/** Known progress. Say the amount in text beside it; `max` 0 means not yet known. */
+export function ProgressBar({
+  label,
+  value,
+  max,
+}: {
+  label: string;
+  value: number;
+  max: number;
+}) {
+  return (
+    <progress
+      className="ac-ui-progress"
+      aria-label={label}
+      value={max > 0 ? Math.min(value, max) : 0}
+      max={max > 0 ? max : 1}
+    />
+  );
+}
+
 export function Skeleton({
   kind,
   label = 'Loading',

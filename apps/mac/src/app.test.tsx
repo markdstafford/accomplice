@@ -184,7 +184,7 @@ async function send(
   });
 }
 
-test('update consent is busy before native replies and stays busy through handoff', async () => {
+test('one consent starts one update and the window follows it through handoff', async () => {
   const { native, fetch, updateFixture } = createSettingsFixture(
     new URLSearchParams({ update: 'handoff' }),
   );
@@ -202,19 +202,132 @@ test('update consent is busy before native replies and stays busy through handof
 
   await act(async () => button('Update').click());
   await act(async () => button('Restart to update').click());
-  const progress = () => button('Preparing update…');
-  expect(progress().getAttribute('aria-busy')).toBe('true');
-  await act(async () => button('Restart to update').click());
+  const progress = () => button('Updating…');
+  expect(progress()).toBeDefined();
+  expect(button('Restart to update')).toBeUndefined();
   expect(start).toHaveBeenCalledOnce();
 
-  await act(async () => consent.resolve({ state: 'preparing' }));
-  expect(progress().getAttribute('aria-busy')).toBe('true');
+  await act(async () =>
+    consent.resolve({
+      state: 'preparing',
+      step: 'installing',
+      version: '1.0.2',
+      received: 0,
+      total: null,
+      notes: [],
+      missingHistory: false,
+    }),
+  );
+  expect(progress()).toBeDefined();
+  expect(host.ownerDocument.body.textContent).toContain('Installing 1.0.2…');
   expect(button('Restart to update')).toBeUndefined();
 
   updateFixture.saving();
   await tick(2_000);
   expect(host.textContent).toContain('Saving a copy of your data…');
   expect(progress()).toBeUndefined();
+});
+
+async function startUpdate(mode = 'running') {
+  const service = createSettingsFixture(new URLSearchParams({ update: mode }));
+  root = createRoot(host);
+  await act(async () =>
+    root?.render(<App native={service.native} fetch={service.fetch} />),
+  );
+  await tick();
+  if (mode === 'running') {
+    await act(async () => button('Update').click());
+    await act(async () => button('Restart to update').click());
+  }
+  return service.updateFixture;
+}
+const updateStatus = () =>
+  document.querySelector('.ac-ui-popover-status [role="status"]')?.textContent;
+const updateBar = () =>
+  document.querySelector<HTMLProgressElement>('progress')!;
+
+test('a running update shows its amount, then its later steps, without announcing each megabyte', async () => {
+  const update = await startUpdate();
+  expect(updateStatus()).toBe('Downloading 1.0.2…');
+  update.progress('downloading', 34_900_000);
+  await tick(500);
+  expect(updateStatus()).toBe('Downloading 1.0.2: 34 of 85 MB');
+  expect(updateBar().value / updateBar().max).toBeCloseTo(0.409, 2);
+  const amount = [...document.querySelectorAll('[role="status"] span')].find(
+    (node) => node.textContent?.includes('MB'),
+  );
+  expect(amount?.getAttribute('aria-hidden')).toBe('true');
+
+  update.progress('checking');
+  await tick(500);
+  expect(updateStatus()).toBe('Checking the download…');
+  expect(updateBar().value).toBe(updateBar().max);
+  expect(button('Cancel')).toBeDefined();
+
+  await act(async () => update.settle('installing'));
+  expect(updateStatus()).toBe('Installing 1.0.2…');
+  expect(button('Cancel')).toBeUndefined();
+  expect(button('Not now')).toBeUndefined();
+  expect(update.attempts()).toBe(1);
+});
+
+test.each(['downloading', 'checking'] as const)(
+  'canceling while %s says so, is not a failure, and can be started again',
+  async (step) => {
+    const update = await startUpdate();
+    update.progress(step, 1_000_000);
+    await tick(500);
+    await act(async () => button('Cancel').click());
+    expect(updateStatus()).toBe('Canceling…');
+    expect(button('Cancel').disabled).toBe(true);
+    await act(async () => button('Cancel').click());
+    expect(update.cancels()).toBe(1);
+
+    await act(async () => update.settle('canceled'));
+    expect(updateStatus()).toBe('Update canceled. You’re still using 1.0.0.');
+    expect(document.body.textContent).not.toContain('wasn’t updated');
+    expect(button('Update')).toBeDefined();
+    await tick(60_000);
+    expect(button('Update failed')).toBeUndefined();
+
+    await act(async () => button('Restart to update').click());
+    expect(update.attempts()).toBe(2);
+    expect(updateStatus()).toBe('Downloading 1.0.2…');
+    expect(button('Cancel').disabled).toBe(false);
+  },
+);
+
+test('a cancel the installer beat does nothing and never claims to have canceled', async () => {
+  const update = await startUpdate();
+  update.progress('checking');
+  await tick(500);
+  update.takeOver();
+  await act(async () => button('Cancel').click());
+  expect(document.body.textContent).not.toContain('Update canceled');
+  await act(async () => update.settle('installing'));
+  expect(updateStatus()).toBe('Installing 1.0.2…');
+  expect(button('Cancel')).toBeUndefined();
+});
+
+test('a failure is still a failure when an earlier cancel was refused', async () => {
+  const update = await startUpdate();
+  update.takeOver();
+  await act(async () => button('Cancel').click());
+  await act(async () => update.settle('failed'));
+  expect(button('Update failed')).toBeDefined();
+  expect(document.body.textContent).toContain('Accomplice wasn’t updated');
+  expect(document.body.textContent).not.toContain('Update canceled');
+});
+
+test('a reloaded window finds the running update and can still cancel it', async () => {
+  const update = await startUpdate('downloading');
+  await act(async () => button('Updating…').click());
+  expect(updateStatus()).toBe('Downloading 1.0.2: 34 of 85 MB');
+  await act(async () => button('Cancel').click());
+  await tick(500);
+  expect(updateStatus()).toBe('Canceling…');
+  expect(update.cancels()).toBe(1);
+  expect(update.attempts()).toBe(0);
 });
 
 test('a current built-in preview dwells only after settings arrive, lingers on open and purges on withdrawal', async () => {

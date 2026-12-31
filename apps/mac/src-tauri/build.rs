@@ -30,6 +30,7 @@ fn main() {
         "installed_health",
         "replacement_display",
         "release_update",
+        "cancel_update",
         "resume_update",
         "open_release_changelog",
         "show_in_applications",

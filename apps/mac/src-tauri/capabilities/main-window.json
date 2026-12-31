@@ -8,6 +8,7 @@
     "allow-installed-health",
     "allow-replacement-display",
     "allow-release-update",
+    "allow-cancel-update",
     "allow-resume-update",
     "allow-open-release-changelog",
     "allow-show-in-applications",

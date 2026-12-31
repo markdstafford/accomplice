@@ -27,6 +27,10 @@ existing numbered coordinator.
   uses the existing abort path once if the old app still verifies. It reopens
   the window without waiting for readiness. The bound, probe-only `check` path
   can finish either a late start or a late abort.
+- Cancel and the handoff leave the same atomic phase by compare-and-swap, immediately
+  before `attempt.json` is written. Exactly one wins: Cancel removes everything and
+  records no failure, or it does nothing and the coordinator owns the update. Cancel
+  never signals the coordinator, whose journal is the only safe way back (#281).
 - Retry unsuccessful background feed checks after 15 minutes; keep six hours
   after a valid answer. Images use a 60-second stall window at 1 KiB/s, with
   a six-hour backstop per transfer. The small feed keeps its short timeout.
@@ -38,5 +42,6 @@ existing numbered coordinator.
 disables discovery. No new daemon, service endpoint, or migration. Manual CI
 qualification is distinct from hosted rehearsal and protected signing.
 
-**Rejected:** Stock Tauri installation or a second update archive — either would
+**Rejected:** Canceling after the handoff — it would need a second way to stop the
+coordinator partway. Stock Tauri installation or a second update archive — either would
 separate restart from the checked app/data transaction or duplicate the install asset.

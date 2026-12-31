@@ -11,7 +11,7 @@ const NEW: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const BYTES: &[u8] = b"disposable image";
 const FIRST: &str = "1.0.1";
 
-type OnFeed<'a> = Box<dyn FnOnce() + 'a>;
+type Hook<'a> = RefCell<Option<Box<dyn FnOnce() + 'a>>>;
 
 struct FakeMac<'a> {
     base: PathBuf,
@@ -34,7 +34,13 @@ struct FakeMac<'a> {
     inspected: Cell<usize>,
     handoffs: Cell<usize>,
     late_checks: Cell<usize>,
-    on_feed: RefCell<Option<OnFeed<'a>>>,
+    on_feed: Hook<'a>,
+    /// Half the image has been written.
+    on_download: Hook<'a>,
+    on_inspect: Hook<'a>,
+    /// The last question before the attempt is committed.
+    on_verify: Hook<'a>,
+    on_handoff: Hook<'a>,
 }
 
 impl FakeMac<'_> {
@@ -73,6 +79,10 @@ impl FakeMac<'_> {
             handoffs: Cell::default(),
             late_checks: Cell::default(),
             on_feed: RefCell::default(),
+            on_download: RefCell::default(),
+            on_inspect: RefCell::default(),
+            on_verify: RefCell::default(),
+            on_handoff: RefCell::default(),
         };
         mac.offer(FIRST, BYTES, BYTES);
         mac
@@ -152,6 +162,12 @@ impl FakeMac<'_> {
     }
 }
 
+fn fire(hook: &Hook<'_>) {
+    if let Some(run) = hook.take() {
+        run();
+    }
+}
+
 impl Drop for FakeMac<'_> {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.base).unwrap();
@@ -159,13 +175,18 @@ impl Drop for FakeMac<'_> {
 }
 
 impl UpdateHost for FakeMac<'_> {
-    fn request(&self, url: &Url, limit: u64, _: &Path, body: &mut dyn Write) -> Result<(), Reason> {
+    fn request(
+        &self,
+        url: &Url,
+        limit: u64,
+        _: &Path,
+        body: &mut dyn Write,
+        _: &Flight,
+    ) -> Result<(), Reason> {
         assert!(trusted_url(url));
         if url.path().ends_with("/latest/download/update.json") {
             self.feeds.set(self.feeds.get() + 1);
-            if let Some(on_feed) = self.on_feed.take() {
-                on_feed();
-            }
+            fire(&self.on_feed);
             if !self.feed_available.get() {
                 return Err(Reason::Download);
             }
@@ -173,7 +194,10 @@ impl UpdateHost for FakeMac<'_> {
         } else {
             assert!(url.path().ends_with(&format!("/{IMAGE}")));
             self.downloads.set(self.downloads.get() + 1);
-            copy_bounded(self.bytes.get(), body, limit)?;
+            let (first, rest) = self.bytes.get().split_at(self.bytes.get().len() / 2);
+            let copied = copy_bounded(first, body, limit)?;
+            fire(&self.on_download);
+            copy_bounded(rest, body, limit - copied)?;
         }
         Ok(())
     }
@@ -193,18 +217,21 @@ impl UpdateHost for FakeMac<'_> {
         Some(self.identity.get().into())
     }
     fn verify_installed(&self, _: &Trust) -> bool {
+        fire(&self.on_verify);
         self.trusted_app.get()
     }
     fn ready(&self) -> bool {
         self.ready.get()
     }
-    fn inspect_image(&self, dir: &Path, _: &Offer, _: &Trust) -> Result<String, Reason> {
+    fn inspect_image(&self, dir: &Path, _: &Offer, _: &Trust, _: &Flight) -> Result<String, Stop> {
         self.inspected.set(self.inspected.get() + 1);
+        fire(&self.on_inspect);
         assert_eq!(fs::read(dir.join(IMAGE)).unwrap(), BYTES);
         Ok(NEW.into())
     }
     fn handoff(&self, dir: &Path, attempt: &Attempt, _: &mut Lease) -> Result<(), Reason> {
         self.handoffs.set(self.handoffs.get() + 1);
+        fire(&self.on_handoff);
         assert_eq!(dir, self.dir());
         assert_eq!(fs::read(dir.join(IMAGE)).unwrap(), BYTES);
         assert_eq!(attempt.installed_hash, OLD);
@@ -358,12 +385,12 @@ fn consent_refuses_changed_asset_and_requires_new_choice_for_new_version() {
 
     assert!(matches!(
         mac.poll(&updater, Some(&newer)),
-        Display::Preparing
+        Display::Preparing { .. }
     ));
     let _coordinator = lock(&mac.dir().join("lease"), mac.uid).unwrap().unwrap();
     assert!(matches!(
         mac.poll(&updater, Some(&newer)),
-        Display::Preparing
+        Display::Preparing { .. }
     ));
     assert_eq!(mac.downloads.get(), 1);
     assert_eq!(mac.inspected.get(), 1);
@@ -403,7 +430,10 @@ fn missing_result_remains_unknown_but_a_ready_pair_can_discover_again() {
     let updater = Updater::default();
     let mac = FakeMac::new();
     let id = mac.discover(&updater, FIRST);
-    assert!(matches!(mac.poll(&updater, Some(&id)), Display::Preparing));
+    assert!(matches!(
+        mac.poll(&updater, Some(&id)),
+        Display::Preparing { .. }
+    ));
     assert!(!mac.dir().join("result.json").exists());
     // No result or journal: the coordinator quit before it could report.
     mac.offer("1.0.2", BYTES, BYTES);
@@ -444,7 +474,10 @@ fn a_finished_start_that_was_undone_does_not_keep_the_old_pair_blocked() {
     let mac = FakeMac::new();
     let updater = Updater::default();
     let id = mac.discover(&updater, FIRST);
-    assert!(matches!(mac.poll(&updater, Some(&id)), Display::Preparing));
+    assert!(matches!(
+        mac.poll(&updater, Some(&id)),
+        Display::Preparing { .. }
+    ));
     let finished = mac.base.join("transactions").join(mac.attempt().attempt_id);
     fs::create_dir_all(&finished).unwrap();
     record(
@@ -490,16 +523,22 @@ fn only_a_leased_attempt_reports_progress_after_a_window_reload() {
     let id = mac.discover(&updater, FIRST);
     let window = Updater::default();
     mac.on_feed.replace(Some(Box::new(|| {
-        assert!(matches!(second.poll(&updater, None), Display::Preparing));
+        assert!(matches!(
+            second.poll(&updater, None),
+            Display::Preparing { .. }
+        ));
         assert!(matches!(
             second.poll(&updater, Some("second-consent")),
-            Display::Preparing
+            Display::Preparing { .. }
         ));
     })));
-    assert!(matches!(mac.poll(&updater, Some(&id)), Display::Preparing));
+    assert!(matches!(
+        mac.poll(&updater, Some(&id)),
+        Display::Preparing { .. }
+    ));
     let attempt = mac.attempt();
     let lease = lock(&mac.dir().join("lease"), mac.uid).unwrap().unwrap();
-    assert!(matches!(mac.poll(&window, None), Display::Preparing));
+    assert!(matches!(mac.poll(&window, None), Display::Preparing { .. }));
     mac.pending.set(true);
     mac.journal.replace(Some(maintenance::Transaction {
         id: attempt.attempt_id,
@@ -512,7 +551,7 @@ fn only_a_leased_attempt_reports_progress_after_a_window_reload() {
         live_data: "folder".into(),
         staged_data: "-".into(),
     }));
-    assert!(matches!(mac.poll(&window, None), Display::Preparing));
+    assert!(matches!(mac.poll(&window, None), Display::Preparing { .. }));
     drop(lease);
     assert!(matches!(mac.poll(&window, None), Display::HandedOff));
     assert_eq!(mac.handoffs.get(), 1);
@@ -523,7 +562,10 @@ fn a_late_check_runs_once_only_for_the_matching_healthy_new_version() {
     let updater = Updater::default();
     let mac = FakeMac::new();
     let id = mac.discover(&updater, FIRST);
-    assert!(matches!(mac.poll(&updater, Some(&id)), Display::Preparing));
+    assert!(matches!(
+        mac.poll(&updater, Some(&id)),
+        Display::Preparing { .. }
+    ));
     let attempt = mac.attempt();
     mac.pending.set(true);
     let journal = |id: &str, phase: &str| maintenance::Transaction {
@@ -575,7 +617,10 @@ fn a_late_abort_checks_only_the_matching_ready_old_pair_without_a_coordinator() 
     let updater = Updater::default();
     let mac = FakeMac::new();
     let id = mac.discover(&updater, FIRST);
-    assert!(matches!(mac.poll(&updater, Some(&id)), Display::Preparing));
+    assert!(matches!(
+        mac.poll(&updater, Some(&id)),
+        Display::Preparing { .. }
+    ));
     mac.pending.set(true);
     mac.journal.replace(Some(maintenance::Transaction {
         id: mac.attempt().attempt_id,
@@ -589,7 +634,10 @@ fn a_late_abort_checks_only_the_matching_ready_old_pair_without_a_coordinator() 
         staged_data: "-".into(),
     }));
     let lease = lock(&mac.dir().join("lease"), mac.uid).unwrap().unwrap();
-    assert!(matches!(mac.poll(&updater, None), Display::Preparing));
+    assert!(matches!(
+        mac.poll(&updater, None),
+        Display::Preparing { .. }
+    ));
     drop(lease);
     let pending = || assert!(matches!(mac.poll(&updater, None), Display::HandedOff));
     mac.ready.set(false);
@@ -603,4 +651,192 @@ fn a_late_abort_checks_only_the_matching_ready_old_pair_without_a_coordinator() 
     pending();
     assert_eq!(mac.late_checks.get(), 1);
     assert_eq!(mac.handoffs.get(), 1);
+}
+
+fn progress(display: Display) -> (Step, u64, Option<u64>) {
+    let Display::Preparing {
+        step,
+        version,
+        received,
+        total,
+        notes,
+        ..
+    } = display
+    else {
+        panic!("expected progress, got {display:?}");
+    };
+    // Everything a reloaded window needs to draw the box again.
+    assert_eq!(version.as_deref(), Some(FIRST));
+    assert_eq!(notes.len(), 1);
+    (step, received, total)
+}
+
+fn nothing_left(mac: &FakeMac<'_>) {
+    let left: Vec<_> = fs::read_dir(mac.dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["lease"]);
+    // The file stays, but nobody holds it.
+    assert!(lock(&mac.dir().join("lease"), mac.uid).unwrap().is_some());
+}
+
+#[test]
+fn a_running_update_reports_its_step_and_bytes_to_any_window() {
+    let window = FakeMac::new();
+    let updater = Updater::default();
+    let seen = RefCell::new(Vec::new());
+    let look = || {
+        seen.borrow_mut()
+            .push(progress(window.poll(&updater, None)))
+    };
+    let mac = FakeMac::new();
+    let id = mac.discover(&updater, FIRST);
+    let size = BYTES.len() as u64;
+    mac.on_feed.replace(Some(Box::new(look)));
+    mac.on_download.replace(Some(Box::new(look)));
+    mac.on_inspect.replace(Some(Box::new(look)));
+    mac.on_handoff.replace(Some(Box::new(look)));
+    let last = progress(mac.poll(&updater, Some(&id)));
+    let total = Some(size);
+    assert_eq!(
+        *seen.borrow(),
+        [
+            (Step::Downloading, 0, total),
+            (Step::Downloading, size / 2, total),
+            (Step::Checking, size, total),
+            (Step::Installing, size, total),
+        ]
+    );
+    assert_eq!(last, (Step::Installing, size, total));
+
+    // The installer has it now. A reload and a reopened app both say so.
+    let _coordinator = lock(&mac.dir().join("lease"), mac.uid).unwrap().unwrap();
+    assert_eq!(
+        progress(mac.poll(&updater, None)),
+        (Step::Installing, size, total)
+    );
+    assert!(matches!(
+        mac.poll(&Updater::default(), None),
+        Display::Preparing { step: Step::Installing, version: Some(version), total: None, .. }
+            if version == FIRST
+    ));
+}
+
+#[test]
+fn canceling_leaves_nothing_behind_and_the_update_can_start_again() {
+    for stage in ["feed", "download", "check", "last moment"] {
+        let window = FakeMac::new();
+        let updater = Updater::default();
+        let mac = FakeMac::new();
+        let id = mac.discover(&updater, FIRST);
+        let hook = match stage {
+            "feed" => &mac.on_feed,
+            "download" => &mac.on_download,
+            "check" => &mac.on_inspect,
+            _ => &mac.on_verify,
+        };
+        hook.replace(Some(Box::new(|| {
+            assert!(updater.flight.cancel(), "{stage}");
+            assert!(updater.flight.cancel(), "a second click still says yes");
+            assert_eq!(
+                progress(window.poll(&updater, None)).0,
+                Step::Canceling,
+                "{stage}"
+            );
+        })));
+        let after = mac.poll(&updater, Some(&id));
+        assert!(
+            matches!(&after, Display::Available { id: again, .. } if *again == id),
+            "{stage}: {after:?}"
+        );
+        assert_eq!(mac.handoffs.get(), 0, "{stage}");
+        nothing_left(&mac);
+        // Nothing is running, so there is nothing to cancel.
+        assert!(!updater.flight.cancel());
+        // Neither this window nor a restarted app calls it a failure.
+        mac.discover(&updater, FIRST);
+        mac.discover(&Updater::default(), FIRST);
+
+        assert_eq!(
+            progress(mac.poll(&updater, Some(&id))).0,
+            Step::Installing,
+            "{stage}"
+        );
+        assert_eq!(mac.handoffs.get(), 1, "{stage}");
+        assert_eq!(mac.attempt().candidate_hash, NEW);
+    }
+}
+
+#[test]
+fn canceling_a_retry_does_not_bring_back_the_earlier_failure() {
+    let updater = Updater::default();
+    let mac = FakeMac::new();
+    let id = mac.discover(&updater, FIRST);
+    mac.bytes.set(b"tampered");
+    assert!(matches!(
+        mac.poll(&updater, Some(&id)),
+        Display::Failed { .. }
+    ));
+    // The transfer also fails. Cancel still decides what to say.
+    mac.on_download.replace(Some(Box::new(|| {
+        assert!(updater.flight.cancel());
+    })));
+    assert!(matches!(
+        mac.poll(&updater, Some(&id)),
+        Display::Available { .. }
+    ));
+    nothing_left(&mac);
+    mac.discover(&Updater::default(), FIRST);
+}
+
+#[test]
+fn cancel_is_refused_once_the_installer_has_the_update() {
+    let updater = Updater::default();
+    let mac = FakeMac::new();
+    let id = mac.discover(&updater, FIRST);
+    mac.on_handoff.replace(Some(Box::new(|| {
+        assert!(!updater.flight.cancel());
+    })));
+    assert_eq!(progress(mac.poll(&updater, Some(&id))).0, Step::Installing);
+    assert!(!updater.flight.cancel());
+    assert_eq!(mac.handoffs.get(), 1);
+    assert_eq!(mac.attempt().candidate_hash, NEW);
+    assert!(mac.dir().join(IMAGE).exists());
+}
+
+#[test]
+fn cancel_and_handoff_at_the_same_moment_have_exactly_one_winner() {
+    let flight = Flight::default();
+    let start = std::sync::Barrier::new(2);
+    let rounds = 5_000;
+    let wins = std::thread::scope(|scope| {
+        let cancel = scope.spawn(|| {
+            (0..rounds)
+                .map(|_| {
+                    start.wait();
+                    let won = flight.cancel();
+                    start.wait();
+                    won
+                })
+                .collect::<Vec<_>>()
+        });
+        let handoff: Vec<_> = (0..rounds)
+            .map(|_| {
+                flight.phase.store(CHECKING, Ordering::SeqCst);
+                start.wait();
+                let won = flight.advance(CHECKING, COMMITTED).is_ok();
+                start.wait();
+                assert_eq!(flight.canceled(), !won);
+                won
+            })
+            .collect();
+        cancel
+            .join()
+            .unwrap()
+            .into_iter()
+            .zip(handoff)
+            .collect::<Vec<_>>()
+    });
+    assert!(wins.iter().all(|(cancel, handoff)| cancel != handoff));
 }

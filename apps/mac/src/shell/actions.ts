@@ -12,5 +12,6 @@ export const shellActions = {
   restartUpdate: { label: 'Restart to update' },
   resumeUpdate: { label: 'Resume Update' },
   retryUpdate: { label: 'Try again' },
+  cancelUpdate: { label: 'Cancel' },
   retry: { label: 'Retry' },
 } as const;

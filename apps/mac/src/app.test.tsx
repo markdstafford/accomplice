@@ -328,6 +328,10 @@ test('a reloaded window finds the running update and can still cancel it', async
   expect(updateStatus()).toBe('Canceling…');
   expect(update.cancels()).toBe(1);
   expect(update.attempts()).toBe(0);
+  update.settle('canceled');
+  await tick(500);
+  expect(updateStatus()).toBe('Update canceled. You’re still using 1.0.0.');
+  expect(button('Restart to update')).toBeDefined();
 });
 
 test('a current built-in preview dwells only after settings arrive, lingers on open and purges on withdrawal', async () => {

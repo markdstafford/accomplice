@@ -151,12 +151,13 @@ const DOWNLOADING: u8 = 1;
 const CHECKING: u8 = 2;
 const CANCELED: u8 = 3;
 const COMMITTED: u8 = 4;
+const FAILED: u8 = 5;
 
 /// The one consented attempt. Readers never wait for the lock it holds.
 ///
-/// `phase` alone decides between Cancel and the installer. Both leave
-/// DOWNLOADING or CHECKING by compare-and-swap, so exactly one can win, and
-/// neither CANCELED nor COMMITTED can become the other.
+/// `phase` alone decides how an attempt ends. Cancel, the installer and a
+/// failure all leave DOWNLOADING or CHECKING by compare-and-swap, so exactly
+/// one can win, and no ending can become another.
 #[derive(Default)]
 struct Flight {
     phase: AtomicU8,
@@ -204,6 +205,15 @@ impl Flight {
             .map_err(|_| Stop::Canceled)
     }
 
+    /// Settle an attempt that has stopped. True if Cancel won. Otherwise a
+    /// later Cancel is refused, so it can't be answered with a failure.
+    fn end(&self) -> bool {
+        let _ = self
+            .advance(DOWNLOADING, FAILED)
+            .or_else(|_| self.advance(CHECKING, FAILED));
+        self.canceled()
+    }
+
     fn check(&self) -> Result<(), Stop> {
         if self.canceled() {
             Err(Stop::Canceled)
@@ -214,7 +224,9 @@ impl Flight {
 
     fn display(&self) -> Display {
         let step = match self.phase.load(Ordering::SeqCst) {
-            CHECKING => Step::Checking,
+            // The attempt is over, or has not begun. There is nothing to show yet.
+            IDLE => return Display::Busy,
+            CHECKING | FAILED => Step::Checking,
             CANCELED => Step::Canceling,
             COMMITTED => Step::Installing,
             _ => Step::Downloading,
@@ -399,6 +411,67 @@ impl<R: Read + AsRawFd> Read for Interruptible<'_, R> {
     }
 }
 
+/// Copies one response, or returns where it redirects. The child never
+/// outlives this call.
+fn transfer(
+    mut child: Child,
+    url: &Url,
+    limit: u64,
+    headers: &Path,
+    body: &mut dyn Write,
+    flight: &Flight,
+) -> Result<Option<Url>, Reason> {
+    let mut stdout = Interruptible {
+        input: child.stdout.take().ok_or(Reason::Download)?,
+        flight,
+    };
+    // Headers precede the first body byte. Peek once so a redirect body is never staged.
+    let mut first = [0];
+    let copied = (|| {
+        let len = stdout.read(&mut first).map_err(|_| Reason::Download)?;
+        let text = fs::read_to_string(headers).map_err(|_| Reason::Download)?;
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1));
+        match status {
+            Some("200") => {
+                let n = if len == 0 {
+                    0
+                } else {
+                    body.write_all(&first).map_err(write_failure)?;
+                    1 + copy_bounded(&mut stdout, body, limit.saturating_sub(1))?
+                };
+                if n <= limit {
+                    Ok(None)
+                } else {
+                    Err(Reason::Download)
+                }
+            }
+            Some("301" | "302" | "303" | "307" | "308") => {
+                let location = text
+                    .lines()
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case("location").then(|| value.trim())
+                    })
+                    .ok_or(Reason::Download)?;
+                Ok(Some(url.join(location).map_err(|_| Reason::Download)?))
+            }
+            _ => Err(Reason::Download),
+        }
+    })();
+    drop(stdout);
+    if !matches!(copied, Ok(None)) {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|_| Reason::Download)?;
+    match copied? {
+        None if !status.success() => Err(Reason::Download),
+        next => Ok(next),
+    }
+}
+
 fn request(
     url: &Url,
     limit: u64,
@@ -412,61 +485,15 @@ fn request(
         if !trusted_url(&url) {
             return Err(Reason::Download);
         }
-        let mut child = transfer_command(feed, limit, headers)
+        let child = transfer_command(feed, limit, headers)
             .args(["--url", url.as_str()])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| Reason::Download)?;
-        let mut stdout = Interruptible {
-            input: child.stdout.take().ok_or(Reason::Download)?,
-            flight,
-        };
-        // Headers precede the first body byte. Peek once so a redirect body is never staged.
-        let mut first = [0];
-        let copied = (|| {
-            let len = stdout.read(&mut first).map_err(|_| Reason::Download)?;
-            let text = fs::read_to_string(headers).map_err(|_| Reason::Download)?;
-            let status = text
-                .lines()
-                .next()
-                .and_then(|line| line.split_whitespace().nth(1));
-            match status {
-                Some("200") => {
-                    let n = if len == 0 {
-                        0
-                    } else {
-                        body.write_all(&first).map_err(write_failure)?;
-                        1 + copy_bounded(&mut stdout, body, limit.saturating_sub(1))?
-                    };
-                    if n <= limit {
-                        Ok(None)
-                    } else {
-                        Err(Reason::Download)
-                    }
-                }
-                Some("301" | "302" | "303" | "307" | "308") => {
-                    let location = text
-                        .lines()
-                        .find_map(|line| {
-                            let (key, value) = line.split_once(':')?;
-                            key.eq_ignore_ascii_case("location").then(|| value.trim())
-                        })
-                        .ok_or(Reason::Download)?;
-                    Ok(Some(url.join(location).map_err(|_| Reason::Download)?))
-                }
-                _ => Err(Reason::Download),
-            }
-        })();
-        drop(stdout);
-        if !matches!(copied, Ok(None)) {
-            let _ = child.kill();
-        }
-        let status = child.wait().map_err(|_| Reason::Download)?;
-        match copied? {
+        match transfer(child, &url, limit, headers, body, flight)? {
             Some(next) => url = next,
-            None if status.success() => return Ok(()),
-            None => return Err(Reason::Download),
+            None => return Ok(()),
         }
     }
     Err(Reason::Download)
@@ -1258,11 +1285,12 @@ fn poll_with(
             host.handoff(&dir, &attempt, &mut lease)?;
             Ok(Some(flight.display()))
         })();
+        // A canceled transfer or check also reports its own error, so ask first.
+        let canceled = flight.end();
         match attempt_result {
+            _ if canceled => cleanup(&dir),
             Ok(Some(display)) => return Some(display),
             Ok(None) => cleanup(&dir),
-            // A canceled transfer or check also reports its own error.
-            Err(_) if flight.canceled() => cleanup(&dir),
             // Only Cancel ends an attempt without a reason.
             Err(Stop::Canceled) => cleanup(&dir),
             Err(Stop::Failed(reason)) => {
@@ -1298,10 +1326,11 @@ fn poll_with(
     } else {
         let now = now();
         if due(state.checked, now) {
+            // Consent waits for this check, so its Cancel must reach it.
             let checked = retired_hash
                 .or_else(|| host.installed_hash())
                 .ok_or(Reason::Verification)
-                .and_then(|hash| feed(host, trust, &dir, &hash, &Flight::default()));
+                .and_then(|hash| feed(host, trust, &dir, &hash, &updater.flight));
             state.checked = Some((
                 now,
                 if checked.is_ok() {
@@ -1534,30 +1563,40 @@ mod tests {
 
     #[test]
     fn cancel_does_not_wait_for_a_stalled_download() {
-        let mut child = command("/bin/sleep")
-            .arg("60")
+        struct Started(std::sync::mpsc::Sender<()>);
+        impl Write for Started {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                let _ = self.0.send(());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let headers = std::env::temp_dir().join(format!("accomplice-headers-{}", uuid()));
+        fs::write(&headers, "HTTP/2 200\r\n").unwrap();
+        // One byte, then nothing. Waiting it out would end as a good download.
+        let child = command("/bin/sh")
+            .args(["-c", "printf x; exec sleep 20"])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        let pid = child.id() as i32;
         let flight = Flight::default();
         flight.begin();
-        let started = std::time::Instant::now();
+        let (started, first_byte) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
-            let read = scope.spawn(|| {
-                Interruptible {
-                    input: child.stdout.take().unwrap(),
-                    flight: &flight,
-                }
-                .read(&mut [0; 8])
+            let copy = scope.spawn(|| {
+                let url = Url::parse("https://example.invalid").unwrap();
+                transfer(child, &url, 8, &headers, &mut Started(started), &flight)
             });
-            std::thread::sleep(Duration::from_millis(250));
-            assert!(!read.is_finished());
+            first_byte.recv().unwrap();
             assert!(flight.cancel());
-            assert!(read.join().unwrap().is_err());
+            assert!(copy.join().unwrap().is_err());
         });
-        assert!(started.elapsed() < Duration::from_secs(30));
-        child.kill().unwrap();
-        child.wait().unwrap();
+        // SAFETY: signal 0 only asks whether the process still exists.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        fs::remove_file(headers).unwrap();
     }
 
     #[test]

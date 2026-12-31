@@ -158,6 +158,35 @@ export function createSettingsFixture(
     missingHistory: false,
   });
   let savingUpdate = false;
+  const offered: ReleaseState = {
+    state: 'available',
+    id: 'invented-offer',
+    version: '1.0.2',
+    installedVersion: '1.0.0',
+    missingHistory: true,
+    notes: [
+      {
+        version: '1.0.2',
+        date: '2000-01-03',
+        bullets: [
+          '<a href="https://example.invalid">Just text</a>',
+          ...Array.from(
+            { length: 25 },
+            (_, i) => 'An invented improvement ' + i,
+          ),
+        ],
+      },
+      ...(query.get('update') === 'single'
+        ? []
+        : [
+            {
+              version: '1.0.1',
+              date: '2000-01-02',
+              bullets: ['An earlier improvement.'],
+            },
+          ]),
+    ],
+  };
   let update: ReleaseState =
     updateMode === 'preparing'
       ? updating('installing')
@@ -166,41 +195,12 @@ export function createSettingsFixture(
         : updateMode === 'failed'
           ? unchangedFailure()
           : query.has('update')
-            ? {
-                state: 'available',
-                id: 'invented-offer',
-                version: '1.0.2',
-                installedVersion: '1.0.0',
-                missingHistory: true,
-                notes: [
-                  {
-                    version: '1.0.2',
-                    date: '2000-01-03',
-                    bullets: [
-                      '<a href="https://example.invalid">Just text</a>',
-                      ...Array.from(
-                        { length: 25 },
-                        (_, i) => 'An invented improvement ' + i,
-                      ),
-                    ],
-                  },
-                  ...(query.get('update') === 'single'
-                    ? []
-                    : [
-                        {
-                          version: '1.0.1',
-                          date: '2000-01-02',
-                          bullets: ['An earlier improvement.'],
-                        },
-                      ]),
-                ],
-              }
+            ? offered
             : { state: 'none' };
   let updateAttempts = 0;
   let updateChecks = 0;
   const changelogCalls: unknown[][] = [];
   let finishRetry: (() => void) | undefined;
-  const offered = update;
   let finishUpdate: ((result: ReleaseState) => void) | undefined;
   let cancels = 0;
   let installerHasIt = false;

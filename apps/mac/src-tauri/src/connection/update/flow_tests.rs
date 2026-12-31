@@ -41,6 +41,8 @@ struct FakeMac<'a> {
     /// The last question before the attempt is committed.
     on_verify: Hook<'a>,
     on_handoff: Hook<'a>,
+    /// A downloaded attempt has failed, and the old app is being checked.
+    on_failure: Hook<'a>,
 }
 
 impl FakeMac<'_> {
@@ -83,6 +85,7 @@ impl FakeMac<'_> {
             on_inspect: RefCell::default(),
             on_verify: RefCell::default(),
             on_handoff: RefCell::default(),
+            on_failure: RefCell::default(),
         };
         mac.offer(FIRST, BYTES, BYTES);
         mac
@@ -181,13 +184,13 @@ impl UpdateHost for FakeMac<'_> {
         limit: u64,
         _: &Path,
         body: &mut dyn Write,
-        _: &Flight,
+        flight: &Flight,
     ) -> Result<(), Reason> {
         assert!(trusted_url(url));
         if url.path().ends_with("/latest/download/update.json") {
             self.feeds.set(self.feeds.get() + 1);
             fire(&self.on_feed);
-            if !self.feed_available.get() {
+            if flight.canceled() || !self.feed_available.get() {
                 return Err(Reason::Download);
             }
             copy_bounded(self.feed.borrow().as_slice(), body, limit)?;
@@ -221,6 +224,9 @@ impl UpdateHost for FakeMac<'_> {
         self.trusted_app.get()
     }
     fn ready(&self) -> bool {
+        if self.downloads.get() > 0 {
+            fire(&self.on_failure);
+        }
         self.ready.get()
     }
     fn inspect_image(&self, dir: &Path, _: &Offer, _: &Trust, _: &Flight) -> Result<String, Stop> {
@@ -839,4 +845,49 @@ fn cancel_and_handoff_at_the_same_moment_have_exactly_one_winner() {
             .collect::<Vec<_>>()
     });
     assert!(wins.iter().all(|(cancel, handoff)| cancel != handoff));
+}
+
+#[test]
+fn cancel_is_refused_once_the_update_has_failed() {
+    let updater = Updater::default();
+    let asked = Cell::new(false);
+    let mac = FakeMac::new();
+    let id = mac.discover(&updater, FIRST);
+    mac.bytes.set(b"tampered");
+    mac.on_failure.replace(Some(Box::new(|| {
+        asked.set(true);
+        assert!(!updater.flight.cancel());
+    })));
+    assert!(matches!(
+        mac.poll(&updater, Some(&id)),
+        Display::Failed { .. }
+    ));
+    assert!(asked.get());
+}
+
+#[test]
+fn an_accepted_cancel_wins_over_a_last_check_that_also_fails() {
+    let updater = Updater::default();
+    let mac = FakeMac::new();
+    let id = mac.discover(&updater, FIRST);
+    mac.trusted_app.set(false);
+    mac.on_verify.replace(Some(Box::new(|| {
+        assert!(updater.flight.cancel());
+    })));
+    assert!(matches!(
+        mac.poll(&updater, Some(&id)),
+        Display::Available { .. }
+    ));
+    nothing_left(&mac);
+}
+
+#[test]
+fn cancel_also_stops_the_background_check_that_consent_waits_for() {
+    let updater = Updater::default();
+    let mac = FakeMac::new();
+    mac.on_feed.replace(Some(Box::new(|| {
+        updater.flight.begin();
+        assert!(updater.flight.cancel());
+    })));
+    assert!(matches!(mac.poll(&updater, None), Display::None));
 }

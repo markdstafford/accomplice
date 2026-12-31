@@ -1534,7 +1534,7 @@ async function narrowAppearance(page: Page) {
     };
   });
   expect(Math.abs(geometry.left - 16)).toBeLessThanOrEqual(1);
-  expect(geometry.edges).toHaveLength(11);
+  expect(geometry.edges).toHaveLength(12);
   for (const [left, right] of geometry.edges) {
     expect(Math.abs(left!)).toBeLessThanOrEqual(1);
     expect(Math.abs(right!)).toBeLessThanOrEqual(1);

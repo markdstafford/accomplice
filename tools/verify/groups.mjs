@@ -112,7 +112,7 @@ export function selection(root, comparison, rt) {
     const rust =
       nativeFull ||
       changes().some((path) =>
-        /^(?:apps\/mac\/(?:src-tauri\/|project\.json$)|tools\/(?:build-mac-bundle\.mjs$|generate-local-service-settings\.mjs$|local-service-settings\.json$)|\.github\/workflows\/ci\.yml$|\.node-version$|\.npmrc$|nx\.json$|package\.json$|pnpm-(?:lock|workspace)\.yaml$)/.test(
+        /^(?:apps\/mac\/(?:src-tauri\/|project\.json$)|packages\/ui\/src\/(?:app-icons\/|tokens\/shipped\.ts$)|tools\/(?:build-mac-bundle\.mjs$|generate-local-service-settings\.mjs$|local-service-settings\.json$)|\.github\/workflows\/ci\.yml$|\.node-version$|\.npmrc$|nx\.json$|package\.json$|pnpm-(?:lock|workspace)\.yaml$)/.test(
           path,
         ),
       );

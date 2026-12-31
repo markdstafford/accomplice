@@ -1089,6 +1089,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `connection/native.ts` queues hint projections; `src-tauri/src/main.rs` owns two mutable menu
   titles with no native accelerators, and emits their clicks to `main` only.
   Edit's separate Undo item action also emits a click; the platform text Undo stays intact.
+- **App icon (#271):** `packages/ui/src/app-icons/*.svg` are the only copies of the two drawings.
+  `app-icon.tsx` beside them shows them in Settings; `src-tauri/src/app_icon.rs` embeds the same files,
+  swaps `#c6a0f6` for the accent and gives AppKit the SVG. Its accent table is tested against
+  `tokens/shipped.ts`. `app.tsx` calls `set_app_icon` only with a confirmed icon and accent, so a
+  disconnect or failed read leaves the Dock alone. `icons/icon.icns` is mauve Check at every size, and
+  `icon.png` stays small because Tauri embeds it uncompressed. Remake both if `check.svg` changes.
 - `packages/ui/src/components/keys.tsx` renders mixed branches. `components/shortcuts.tsx` owns
   the grouped rows, binding edge, and reserved editor slots for Reset and feedback. The sheet uses
   stacked `TextField` and full-width read-only rows. The gallery's `keys-binding` and

@@ -27,7 +27,7 @@
   Mark the slots with `secretRef` and persist only `{ secretRef: "<name>" }`,
   without resolving references or requiring the named secret to exist.
   Only development composition registers `dev.test`.
-- Both compositions register `ui.motion`, the four theme/layout keys, and the five conversation keys.
+- Both compositions register `ui.motion`, the five theme/layout keys, and the five conversation keys.
   For motion, the writer validates the strict
   `{ style, speeds: { slide, lift, crossfade } }` contract; it rejects strings and extra fields,
   including a Calm speed. There is no schema migration or seed record. The Mac resolves a missing

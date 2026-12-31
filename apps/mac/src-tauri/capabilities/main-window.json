@@ -1,6 +1,6 @@
 {
   "identifier": "main-window",
-  "description": "Read the fixed local connection, ask the supervisor to start, open Slack setup or validated links in the system handler, listen for native events, update the two shortcut menu hints, and support native title-bar dragging.",
+  "description": "Read the fixed local connection, ask the supervisor to start, open Slack setup or validated links in the system handler, listen for native events, update the two shortcut menu hints, choose one of the built-in app icons, and support native title-bar dragging.",
   "windows": ["main"],
   "permissions": [
     "allow-connection-info",
@@ -20,6 +20,7 @@
     "allow-open-source-place",
     "allow-open-markdown-link",
     "allow-update-shortcut-hints",
+    "allow-set-app-icon",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-start-dragging",

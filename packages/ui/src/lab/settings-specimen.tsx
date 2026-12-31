@@ -7,6 +7,7 @@ import {
   IconButton,
   Menu,
   SearchSelect,
+  AppIconPicture,
   AppearancePreview,
   ConversationSample,
   SettingsHeading,
@@ -23,6 +24,7 @@ import {
   DetailList,
   DetailListItem,
   MotionControls,
+  RadioGroup,
   SecretField,
   SettingsControl,
   SettingsField,
@@ -162,6 +164,7 @@ export function SettingsSpecimen({
   density: 'compact' | 'regular';
 }) {
   const [section, select] = useState('Appearance');
+  const [appIcon, setAppIcon] = useState('check');
   const [search, setSearch] = useState('');
   const [mode, setMode] = useState('system');
   const [alwaysShowTime, setAlwaysShowTime] = useState(false);
@@ -204,6 +207,25 @@ export function SettingsSpecimen({
                 feedback={feedback ?? null}
                 disabled={feedback?.kind === 'pending'}
               />
+              <SettingsField label="App icon">
+                <RadioGroup
+                  label="App icon"
+                  value={appIcon}
+                  onValueChange={setAppIcon}
+                  options={[
+                    {
+                      value: 'check',
+                      label: 'Check',
+                      picture: <AppIconPicture icon="check" accent="teal" />,
+                    },
+                    {
+                      value: 'stack',
+                      label: 'Stack',
+                      picture: <AppIconPicture icon="stack" accent="teal" />,
+                    },
+                  ]}
+                />
+              </SettingsField>
               <Button onClick={() => setFeedback({ kind: 'pending' })}>
                 Pending example
               </Button>

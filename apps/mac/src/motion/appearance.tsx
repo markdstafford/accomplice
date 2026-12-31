@@ -3,14 +3,18 @@ import {
   appearanceSchemas,
   conversationPreferenceKeys,
   type AppearanceKey,
+  type AppearanceValues,
   type ConversationPreferences,
   type ConversationPreferenceKey,
 } from '@accomplice/contract';
 import {
+  AppIconPicture,
   AppearancePreview,
   ChoiceField,
   ConversationSample,
   MotionControls,
+  RadioGroup,
+  SettingsField,
   type FieldFeedback,
   type TimelinePreferences,
 } from '@accomplice/ui';
@@ -22,6 +26,7 @@ import { effectiveMotion } from './reduced-motion.js';
 const labels: Record<AppearanceKey, string> = {
   themeMode: 'Theme mode',
   accent: 'Accent',
+  appIcon: 'App icon',
   typeface: 'Typeface',
   density: 'Density',
 };
@@ -170,6 +175,27 @@ export function Appearance({
             : field.saved === undefined
               ? null
               : { kind: 'saved', at: field.saved };
+    if (key === 'appIcon')
+      return (
+        <SettingsField key={key} label={label} feedback={feedback}>
+          <RadioGroup
+            label={label}
+            options={appearanceSchemas.appIcon.options.map((value, index) => ({
+              value,
+              label: choices[index]!.label,
+              picture: (
+                <AppIconPicture
+                  icon={value}
+                  accent={fields.accent.value as AppearanceValues['accent']}
+                />
+              ),
+            }))}
+            value={field.value as string}
+            disabled={!field.available || pending || unresolved}
+            onValueChange={(value) => appearance.choose(key, value)}
+          />
+        </SettingsField>
+      );
     return (
       <ChoiceField
         key={key}

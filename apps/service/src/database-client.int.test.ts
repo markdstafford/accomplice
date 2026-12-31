@@ -519,6 +519,7 @@ test('appearance writes and receipts survive a restart of the emitted writer', a
   const values = {
     themeMode: 'dark',
     accent: 'teal',
+    appIcon: 'stack',
     typeface: 'system',
     density: 'regular',
     conversationAvatars: false,

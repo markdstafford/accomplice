@@ -499,7 +499,10 @@ keeps a preview out of the open-overlay shortcut gate.
 **Settings entry:** Settings opens to Profile unless entered from the Problems panel, a banner or shortcuts sheet. Repeating the native Settings action while open
 leaves the section and its requests alone. Scope limits versus the target above:
 
-- Only routing, motion and the four new appearance choices show implicit save feedback. Applicable
+- **App icon:** a radio group beside Accent. Each option puts a 44px `AppIconPicture` between the radio
+  mark and its label, in the dark shade of the chosen accent in both themes, because the icon's tile is
+  always dark. The pictures are decorative; the labels name the choices.
+- Only routing, motion and the five appearance choices show implicit save feedback. Applicable
   text preferences saving on blur are follow-up work; text drafts, filters and secret inputs retain
   their current triggers.
 - The Sources and first-run checklist share confirmed service progress. Returning from Slack or
@@ -667,7 +670,7 @@ Four row-motion styles (the `ui.motion` setting) and a speed per style.
 
 ## Conversation sample
 
-Appearance places the sample below its five shared choice fields. The sample uses the sunken
+Appearance places the sample below its shared conversation fields. The sample uses the sunken
 surface, panel radius, and standard spacing in the Settings column. Its optional initials use a
 control-sized round tint; hiding them removes the column. Names and message text use body text.
 Dates, clocks, and the right- or center-aligned place label use muted small text. Use spacing, not

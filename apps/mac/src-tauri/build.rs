@@ -42,6 +42,7 @@ fn main() {
         "open_source_place",
         "open_markdown_link",
         "update_shortcut_hints",
+        "set_app_icon",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(permissions))
         .expect("failed to build Accomplice capabilities");

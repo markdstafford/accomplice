@@ -24,6 +24,7 @@ test('conversation preferences have strict, separate schemas and read-only defau
   expect(appearanceKeys).toEqual([
     'themeMode',
     'accent',
+    'appIcon',
     'typeface',
     'density',
   ]);

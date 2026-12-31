@@ -1,6 +1,8 @@
 import { inflateSync, crc32 } from 'node:zlib';
 
 export const emojiFileLimit = 128 * 1024;
+const gifFrameLimit = 200;
+const gifPixelLimit = 4_194_304;
 const dimensions = (w: number, h: number) =>
   w > 0 && w <= 512 && h > 0 && h <= 512;
 export type CheckedEmoji = {
@@ -159,16 +161,19 @@ function gifPixels(
   return false;
 }
 
-function gif(bytes: Buffer): { still?: Buffer } | undefined {
+type GifLimitRefusal = 'gif-canvas' | 'gif-frames' | 'gif-pixels';
+
+function gif(bytes: Buffer): { still?: Buffer } | GifLimitRefusal | undefined {
   if (bytes.length < 14) return;
   const w = bytes.readUInt16LE(6),
     h = bytes.readUInt16LE(8);
-  if (!dimensions(w, h)) return;
+  if (!dimensions(w, h)) return 'gif-canvas';
   const table = (packed: number) =>
     packed & 128 ? 3 * (2 << (packed & 7)) : 0;
   const global = 13 + table(bytes[10]!);
   let pos = global,
-    frames = 0;
+    frames = 0,
+    charged = 0;
   let control: Buffer | undefined, first: Buffer | undefined;
   const blocks = () => {
     while (pos < bytes.length) {
@@ -222,15 +227,11 @@ function gif(bytes: Buffer): { still?: Buffer } | undefined {
           y = bytes.readUInt16LE(pos + 2);
         const fw = bytes.readUInt16LE(pos + 4),
           fh = bytes.readUInt16LE(pos + 6);
-        if (
-          !fw ||
-          !fh ||
-          x + fw > w ||
-          y + fh > h ||
-          ++frames > 50 ||
-          frames * w * h > 4_194_304
-        )
-          return;
+        if (!fw || !fh) return;
+        if (++frames > gifFrameLimit) return 'gif-frames';
+        // Charge the canvas and any overflow, not just visible pixels.
+        charged += Math.max(w, x + fw) * Math.max(h, y + fh);
+        if (charged > gifPixelLimit) return 'gif-pixels';
         const local = table(bytes[pos + 8]!);
         if (!local && global === 13) return;
         pos += 9 + local;
@@ -323,23 +324,53 @@ function jpeg(bytes: Buffer) {
   return false;
 }
 
-export function checkEmojiImage(original: Buffer): CheckedEmoji | undefined {
-  if (!original.length || original.length > emojiFileLimit) return;
-  try {
-    if (original.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')))
-      return png(original) ? { mediaType: 'image/png', original } : undefined;
-    if (['GIF87a', 'GIF89a'].includes(original.toString('latin1', 0, 6))) {
-      const result = gif(original);
-      if (
-        result &&
-        (!result.still ||
-          (result.still.length <= emojiFileLimit && gif(result.still)))
-      )
-        return { mediaType: 'image/gif', original, ...result };
+export type EmojiImageRefusal =
+  | GifLimitRefusal
+  | 'gif-invalid'
+  | 'file-size'
+  | 'unsupported-format'
+  | 'png-invalid'
+  | 'jpeg-invalid';
+
+type EmojiImageCheck =
+  | { kind: 'picture'; image: CheckedEmoji }
+  | { kind: 'unavailable'; rule: EmojiImageRefusal };
+
+export function checkEmojiImageDetailed(original: Buffer): EmojiImageCheck {
+  const refuse = (rule: EmojiImageRefusal) =>
+    ({ kind: 'unavailable', rule }) as const;
+  if (!original.length || original.length > emojiFileLimit)
+    return refuse('file-size');
+  if (original.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
+    try {
+      if (png(original))
+        return { kind: 'picture', image: { mediaType: 'image/png', original } };
+    } catch {
+      /* Bad structure or a bounded inflate failure. */
     }
-    if (original[0] === 255 && original[1] === 216 && jpeg(original))
-      return { mediaType: 'image/jpeg', original };
-  } catch {
-    /* Bad structure or a bounded inflate failure. */
+    return refuse('png-invalid');
   }
+  if (['GIF87a', 'GIF89a'].includes(original.toString('latin1', 0, 6))) {
+    const result = gif(original);
+    if (!result || typeof result === 'string')
+      return refuse(result ?? 'gif-invalid');
+    if (result.still) {
+      const still = checkEmojiImageDetailed(result.still);
+      if (still.kind === 'unavailable') return still;
+    }
+    return {
+      kind: 'picture',
+      image: { mediaType: 'image/gif', original, ...result },
+    };
+  }
+  if (original[0] === 255 && original[1] === 216)
+    return jpeg(original)
+      ? { kind: 'picture', image: { mediaType: 'image/jpeg', original } }
+      : refuse('jpeg-invalid');
+  return refuse('unsupported-format');
+}
+
+export function checkEmojiImage(original: Buffer): CheckedEmoji | undefined {
+  const result = checkEmojiImageDetailed(original);
+  return result.kind === 'picture' ? result.image : undefined;
 }

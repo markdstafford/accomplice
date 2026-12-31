@@ -616,6 +616,11 @@ export class SlackEmojiJob {
         { scanAfter, matched, checked, published, nextVersion, notBefore },
         Math.max(now, notBefore),
       );
+      if (outcome.kind === 'unavailable')
+        this.session.afterCommit(tx, {
+          code: 'emoji-picture-refused',
+          rule: outcome.rule,
+        });
     });
   }
 

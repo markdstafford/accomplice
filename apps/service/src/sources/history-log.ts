@@ -9,6 +9,13 @@ export function logSlackHistory(
     log.info({ stage: 'slack-emoji', ...event }, 'Slack emoji pass');
     return;
   }
+  if (event.code === 'emoji-picture-refused') {
+    log.info(
+      { stage: 'slack-emoji', code: event.code, rule: event.rule },
+      'Slack emoji picture refused',
+    );
+    return;
+  }
   const stage = 'slack-history';
   const message = 'Slack history';
   if (event.code === 'live-event-rejected') {

@@ -1,7 +1,7 @@
 import type { MessagePort } from 'node:worker_threads';
 import {
   slackReadRequest,
-  checkEmojiImage,
+  checkEmojiImageDetailed,
   type downloadEmoji,
   type SlackReadOutcome,
   type SlackReadRequest,
@@ -99,13 +99,14 @@ export function workerPictureFixture(port: MessagePort): typeof downloadEmoji {
       signal.addEventListener('abort', cancel, { once: true });
       port.postMessage({ id, picture: address } satisfies Request);
     });
-    const image =
-      bytes &&
-      bytes.length <= 128 * 1024 &&
-      checkEmojiImage(Buffer.from(bytes));
-    return image
-      ? { kind: 'picture', image, validators: { etag: null, modified: null } }
-      : { kind: 'unavailable' };
+    if (signal.aborted || closed) return retry;
+    if (!bytes) return { kind: 'unavailable', rule: 'incomplete-body' };
+    const checked = checkEmojiImageDetailed(
+      Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+    );
+    return checked.kind === 'picture'
+      ? { ...checked, validators: { etag: null, modified: null } }
+      : checked;
   };
 }
 

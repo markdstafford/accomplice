@@ -17,6 +17,8 @@ import {
   appearanceSchemas,
   conversationPreferenceKeys,
   conversationPreferenceSchemas,
+  servicePreferenceKeys,
+  servicePreferenceSchemas,
   routes,
 } from '@accomplice/contract';
 import { LiveProviders } from './live/providers.js';
@@ -702,8 +704,16 @@ test('appearance settings use strict per-key schemas and ordinary action receipt
     records: [],
   });
   const committed = [];
-  const keys = [...appearanceKeys, ...conversationPreferenceKeys];
-  const schemas = { ...appearanceSchemas, ...conversationPreferenceSchemas };
+  const keys = [
+    ...appearanceKeys,
+    ...conversationPreferenceKeys,
+    ...servicePreferenceKeys,
+  ];
+  const schemas = {
+    ...appearanceSchemas,
+    ...conversationPreferenceSchemas,
+    ...servicePreferenceSchemas,
+  };
   for (const key of keys) {
     let last: unknown;
     const schema = schemas[key];
@@ -732,7 +742,7 @@ test('appearance settings use strict per-key schemas and ordinary action receipt
       'false',
     ])
       checkError(await put(key, invalid), 400, 'invalid_config');
-    if (key !== 'conversationAvatars')
+    if ('options' in schema)
       checkError(await put(key, false), 400, 'invalid_config');
     committed.push(last);
   }

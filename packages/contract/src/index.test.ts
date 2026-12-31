@@ -6,10 +6,20 @@ import {
   conversationPreferenceSchemas,
   packageName,
   readConversationPreferences,
+  servicePreferenceDefaults,
+  servicePreferenceSchemas,
 } from './index.js';
 
 test('exports its workspace package name', () => {
   expect(packageName).toBe('@accomplice/contract');
+});
+
+test('rejected events are logged only after the owner turns it on', () => {
+  expect(servicePreferenceDefaults).toEqual({ logRejectedEvents: false });
+  const { logRejectedEvents } = servicePreferenceSchemas;
+  expect(logRejectedEvents.parse(true)).toBe(true);
+  for (const invalid of [null, 1, 'true', {}])
+    expect(logRejectedEvents.safeParse(invalid).success).toBe(false);
 });
 
 test('conversation preferences have strict, separate schemas and read-only defaults', () => {

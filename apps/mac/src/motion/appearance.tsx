@@ -19,6 +19,7 @@ import {
   type TimelinePreferences,
 } from '@accomplice/ui';
 import { useId, useSyncExternalStore } from 'react';
+import { fieldFeedback } from '../settings/field-feedback.js';
 import type { AppearancePreference } from '../settings/preference.js';
 import type { MotionPreference } from './preference.js';
 import { effectiveMotion } from './reduced-motion.js';
@@ -109,7 +110,9 @@ export function Appearance({
     motionFeedback?.field === 'speed' && choice.style === 'calm'
       ? 'style'
       : motionFeedback?.field;
-  const allFields = Object.values(fields);
+  const allFields = [...appearanceKeys, ...conversationPreferenceKeys].map(
+    (key) => fields[key],
+  );
   const anyAvailable = allFields.some((field) => field.available);
   const uncertain =
     motionFeedback?.uncertain ||
@@ -155,26 +158,10 @@ export function Appearance({
     choices: { value: string; label: string }[],
   ) {
     const field = fields[key];
-    const stage = field.intent?.stage;
-    const unresolved = stage === 'uncertain';
-    const pending = stage === 'writing' || stage === 'checking';
-    const feedback: FieldFeedback | null = sharedNotice
-      ? null
-      : pending
-        ? { kind: 'pending' }
-        : unresolved || stage === 'failed'
-          ? {
-              kind: 'failed',
-              ...(unresolved && { detail: 'Not confirmed' }),
-              ...(field.available && {
-                retry: () => appearance.retry(key),
-              }),
-            }
-          : !field.available
-            ? { kind: 'unavailable' }
-            : field.saved === undefined
-              ? null
-              : { kind: 'saved', at: field.saved };
+    const { busy, feedback: note } = fieldFeedback(field, () =>
+      appearance.retry(key),
+    );
+    const feedback = sharedNotice ? null : note;
     if (key === 'appIcon')
       return (
         <SettingsField key={key} label={label} feedback={feedback}>
@@ -191,7 +178,7 @@ export function Appearance({
               ),
             }))}
             value={field.value as string}
-            disabled={!field.available || pending || unresolved}
+            disabled={busy}
             onValueChange={(value) => appearance.choose(key, value)}
           />
         </SettingsField>
@@ -208,7 +195,7 @@ export function Appearance({
               : 'hide'
             : field.value
         }
-        disabled={!field.available || pending || unresolved}
+        disabled={busy}
         onValueChange={(value) =>
           appearance.choose(
             key,

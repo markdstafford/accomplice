@@ -2,6 +2,8 @@
 import {
   conversationPreferenceDefaults,
   conversationPreferenceKeys,
+  servicePreferenceDefaults,
+  servicePreferenceKeys,
   marker,
   type StreamEvent,
 } from '@accomplice/contract';
@@ -88,7 +90,11 @@ test('REST retries ambiguous failures with one identity and content, validates r
   }
 });
 
-test.each(conversationPreferenceKeys)(
+const settingsWrites = {
+  ...conversationPreferenceDefaults,
+  ...servicePreferenceDefaults,
+};
+test.each([...conversationPreferenceKeys, ...servicePreferenceKeys])(
   'returns an ambiguous %s write to Settings without an automatic replay',
   async (key) => {
     vi.useFakeTimers();
@@ -104,7 +110,7 @@ test.each(conversationPreferenceKeys)(
       const rejected = expect(
         client.putConfig({
           params: { namespace: 'ui', key },
-          body: { value: conversationPreferenceDefaults[key] },
+          body: { value: settingsWrites[key] },
           identity: 'settings-edit',
         }),
       ).rejects.toMatchObject({ name: 'TransportError' });

@@ -48,6 +48,7 @@ import { TimeZoneReporter } from './settings/time-zone.js';
 import { AppearancePreference } from './settings/preference.js';
 import { MotionPreference } from './motion/preference.js';
 import { effectiveMotion, useReducedMotion } from './motion/reduced-motion.js';
+import { RejectedEventLog } from './sources/rejected-events.js';
 import { Sources } from './sources/sources.js';
 import { MacShell } from './shell/mac-shell.js';
 import { activeModal, focusAvailable } from './shell/focus.js';
@@ -677,30 +678,33 @@ export function App({
           >
             {section === 'Sources' &&
               (state.healthy && state.session ? (
-                <Sources
-                  key={state.session.id}
-                  client={state.session.client}
-                  onSourceHealth={recordSource}
-                  reportBusy={(busy) => {
-                    settingsGate.current = busy ? 'pending' : undefined;
-                  }}
-                  renderImportant={(source) => (
-                    <ImportantChannels
-                      source={source}
-                      accessEpoch={accessEpoch}
-                      held={profileAccess.held}
-                      accessRetry={profileAccess.retry}
-                      session={state.session!}
-                      report={(gate) => {
-                        settingsGate.current = gate;
-                      }}
-                    />
-                  )}
-                  openSlack={() =>
-                    native.openSlackSetup?.() ??
-                    Promise.reject(new Error('Browser unavailable'))
-                  }
-                />
+                <>
+                  <Sources
+                    key={state.session.id}
+                    client={state.session.client}
+                    onSourceHealth={recordSource}
+                    reportBusy={(busy) => {
+                      settingsGate.current = busy ? 'pending' : undefined;
+                    }}
+                    renderImportant={(source) => (
+                      <ImportantChannels
+                        source={source}
+                        accessEpoch={accessEpoch}
+                        held={profileAccess.held}
+                        accessRetry={profileAccess.retry}
+                        session={state.session!}
+                        report={(gate) => {
+                          settingsGate.current = gate;
+                        }}
+                      />
+                    )}
+                    openSlack={() =>
+                      native.openSlackSetup?.() ??
+                      Promise.reject(new Error('Browser unavailable'))
+                    }
+                  />
+                  <RejectedEventLog preference={appearance} />
+                </>
               ) : (
                 <p role="status">
                   Local Accomplice service is unavailable. Source status is not

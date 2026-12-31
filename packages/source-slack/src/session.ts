@@ -20,6 +20,7 @@ import {
 } from './pacing.js';
 import { getLive } from './live/state.js';
 import type { LiveGapDiagnostic } from './live/event.js';
+import type { RejectionDetail, RejectionProblem } from './live/rejection.js';
 import type {
   ReadMethod,
   SlackReadOutcome,
@@ -60,8 +61,14 @@ export type LookupBinding = (
   db: ReadDatabase,
   record: SourceRecord,
 ) => string | null;
+export type SlackEventRejected = {
+  code: 'live-event-rejected';
+  rejectionSite: NonNullable<LiveGapDiagnostic['rejectionSite']>;
+  problems: RejectionProblem[];
+} & Partial<RejectionDetail>;
 export type SlackHistoryEvent =
   | EmojiPass
+  | SlackEventRejected
   | ({ code: 'live-gap-opened' } & LiveGapDiagnostic)
   | {
       code:

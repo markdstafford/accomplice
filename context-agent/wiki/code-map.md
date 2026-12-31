@@ -609,6 +609,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   register them in `namespaces.ts`. The SDK suppresses automatic retries for these keys and shortcuts
   so the controllers can observe uncertainty. Timeline consumers subscribe to `appearance.state` and
   read `getConversationPreferences()`; it requires no Settings mount and excludes unsaved intents.
+  `servicePreferenceKeys` in the same contract file holds settings about the local service. They share
+  the controller, the SDK rule and the `ui` namespace. `settings/field-feedback.ts` words the save
+  state for any of these fields; `sources/rejected-events.tsx` is the Sources toggle.
   `sources/sources.tsx` owns the session-scoped five-second refresh, coverage and setup forms.
   The shell suspends its own source read while Sources is open and takes only the warning
   classification from that screen's accepted read before refreshing on exit. Changing the shell's
@@ -744,6 +747,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   to the actual gap. Its shared receipt writer checks the insert before advancing
   `lastAcceptedAt` in the same transaction. It registers gap starts through
   `SlackSession.afterCommit` with a fixed writer rejection site where applicable.
+- `live/rejection.ts` holds the closed lists and turns schema issues and copy differences into the
+  optional rejected-event detail. `live/intake.ts` checks the `ui.logRejectedEvents` setting and
+  settles resends of a rejected event. See [the decision](../decisions/slack-rejected-events.md).
 - apps/service/src/sources/live.ts owns socket lifetimes, refresh handover,
   and ephemeral ack handles, including receipt-backed staged retries. It passes
   fixed gap causes to the writer rather than logging speculative starts.

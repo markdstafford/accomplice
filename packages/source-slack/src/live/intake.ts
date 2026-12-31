@@ -26,8 +26,16 @@ import {
   type CommonRecords,
   type SourceRecord,
 } from '@accomplice/sources';
-import type { AccessIssue, SourceHealth } from '@accomplice/contract';
-import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
+import {
+  rejectedEventLogKey,
+  type AccessIssue,
+  type SourceHealth,
+} from '@accomplice/contract';
+import {
+  readConfiguration,
+  type DatabaseTransaction,
+  type ReadDatabase,
+} from '@accomplice/store';
 import { z } from 'zod';
 import {
   epoch,
@@ -41,7 +49,11 @@ import {
 import { anchorMappedObservation } from '../map/identities.js';
 import { reserveObservation } from '../pacing.js';
 import { slackPlace } from '../read.js';
-import { transientSlackDelayMs, type SlackSession } from '../session.js';
+import {
+  transientSlackDelayMs,
+  type SlackEventRejected,
+  type SlackSession,
+} from '../session.js';
 import { SlackRecovery } from '../catch-up/recovery.js';
 import {
   liveEvent,
@@ -49,6 +61,11 @@ import {
   type LiveEvent,
   type LiveGapDiagnostic,
 } from './event.js';
+import {
+  schemaProblems,
+  type RejectionDetail,
+  type RejectionProblem,
+} from './rejection.js';
 import {
   checkpointInterval,
   getLive,
@@ -90,6 +107,12 @@ export type LiveCommand =
     } & Generation)
   | ({ kind: 'tick'; point?: { wall: number; mono: number } } & Generation)
   | ({ kind: 'event'; event: LiveEvent } & Generation)
+  | ({
+      kind: 'rejected';
+      eventId: string;
+      eventFamily: 'changed-message' | 'other-known-event';
+      detail: RejectionDetail;
+    } & Generation)
   | ({ kind: 'receipts'; ids: string[] } & Generation)
   | {
       kind: 'credential';
@@ -696,10 +719,40 @@ export class SlackIntake {
         );
         return { kind: 'gap' };
       }
+      if (cmd.kind === 'rejected') {
+        // Slack resends what was never acknowledged. The gap the first copy
+        // opened already covers it, so a resend is settled, not a new gap.
+        if (receipt(tx.db, record.id, cmd.eventId))
+          return { kind: 'duplicate' };
+        this.#insertReceipt(tx, record.id, cmd.eventId, now, now + retention);
+        this.#gap(
+          tx,
+          record,
+          state,
+          'intake interrupted',
+          now,
+          undefined,
+          undefined,
+          {
+            reason: 'rejected-known-event',
+            rejectionSite: 'decoder',
+            eventFamily: cmd.eventFamily,
+          },
+        );
+        this.#logRejection(tx, { rejectionSite: 'decoder', ...cmd.detail });
+        return { kind: 'gap' };
+      }
       if (cmd.kind === 'event') {
         const parsed = liveEvent.safeParse(cmd.event);
         if (!parsed.success)
-          return this.#reject(tx, record, state, now, 'normalized-validation');
+          return this.#reject(
+            tx,
+            record,
+            state,
+            now,
+            'normalized-validation',
+            schemaProblems(parsed.error),
+          );
         return this.#accept(tx, record, state, parsed.data, now);
       }
       if (cmd.kind === 'receipts')
@@ -909,6 +962,7 @@ export class SlackIntake {
       LiveGapDiagnostic['rejectionSite'],
       'decoder' | undefined
     >,
+    problems: RejectionProblem[] = [],
   ): LiveResult {
     this.#gap(
       tx,
@@ -920,7 +974,18 @@ export class SlackIntake {
       undefined,
       { reason: 'rejected-known-event', rejectionSite },
     );
+    this.#logRejection(tx, { rejectionSite, problems });
     return { kind: 'gap' };
+  }
+  #logRejection(
+    tx: DatabaseTransaction,
+    rejection: Omit<SlackEventRejected, 'code'>,
+  ) {
+    if (readConfiguration(tx.db, 'ui', rejectedEventLogKey)?.value === true)
+      this.session.afterCommit(tx, {
+        code: 'live-event-rejected',
+        ...rejection,
+      });
   }
   #writeReceipt(
     tx: DatabaseTransaction,
@@ -928,16 +993,13 @@ export class SlackIntake {
     event: LiveEvent,
     now: number,
   ) {
-    const written = tx.db
-      .insert(slackEventReceipts)
-      .values({
-        sourceId,
-        eventId: event.eventId,
-        committedAt: now,
-        expiresAt: Math.max(now, event.time) + retention,
-      })
-      .run();
-    if (written.changes !== 1) throw new Error('Slack receipt was not written');
+    this.#insertReceipt(
+      tx,
+      sourceId,
+      event.eventId,
+      now,
+      Math.max(now, event.time) + retention,
+    );
     tx.db
       .update(slackLiveState)
       .set({
@@ -945,6 +1007,19 @@ export class SlackIntake {
       })
       .where(eq(slackLiveState.sourceId, sourceId))
       .run();
+  }
+  #insertReceipt(
+    tx: DatabaseTransaction,
+    sourceId: string,
+    eventId: string,
+    committedAt: number,
+    expiresAt: number,
+  ) {
+    const written = tx.db
+      .insert(slackEventReceipts)
+      .values({ sourceId, eventId, committedAt, expiresAt })
+      .run();
+    if (written.changes !== 1) throw new Error('Slack receipt was not written');
   }
   /** API discovery is positive-only and uses the same ordering as access confirmation. */
   discover(

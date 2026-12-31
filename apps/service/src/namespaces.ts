@@ -8,6 +8,8 @@ import {
   appearanceSchemas,
   managerFieldLabel,
   motionPreference,
+  servicePreferenceKeys,
+  servicePreferenceSchemas,
   shortcutsPreference,
 } from '@accomplice/contract';
 import { NamespaceRegistry, secretRef } from '@accomplice/store';
@@ -48,6 +50,8 @@ export function composeNamespaces(
     registry.registerKey('ui', key, appearanceSchemas[key]);
   for (const key of conversationPreferenceKeys)
     registry.registerKey('ui', key, conversationPreferenceSchemas[key]);
+  for (const key of servicePreferenceKeys)
+    registry.registerKey('ui', key, servicePreferenceSchemas[key]);
   registry.register('slack', backfillDays, 'backfillDays');
   registry.registerKey('slack', 'managerFieldLabel', managerFieldLabel);
   registerConversationTuning(registry);

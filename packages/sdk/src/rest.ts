@@ -1,6 +1,7 @@
 import {
   appearanceKeys,
   conversationPreferenceKeys,
+  servicePreferenceKeys,
   itemAttention,
   extendedItemAttention,
   type ExtendedItemAttention,
@@ -225,7 +226,8 @@ function isReconciledUiWrite(id: string, params: unknown) {
     parsed.data.namespace === 'ui' &&
     (parsed.data.key === 'shortcuts' ||
       appearanceKeys.some((key) => key === parsed.data.key) ||
-      conversationPreferenceKeys.some((key) => key === parsed.data.key))
+      conversationPreferenceKeys.some((key) => key === parsed.data.key) ||
+      servicePreferenceKeys.some((key) => key === parsed.data.key))
   );
 }
 

@@ -335,18 +335,13 @@ export class SlackLiveCoordinator {
         )
           return;
         const command = this.#generation(active);
-        if (delivery.kind === 'gap') {
-          await this.#gap(
-            active,
-            'intake interrupted',
-            delivery.cause === 'rejected-known-event'
-              ? {
-                  reason: delivery.cause,
-                  rejectionSite: delivery.rejectionSite,
-                  eventFamily: delivery.eventFamily,
-                }
-              : { reason: delivery.cause },
-          );
+        if (
+          delivery.kind === 'gap' &&
+          delivery.cause === 'malformed-envelope'
+        ) {
+          await this.#gap(active, 'intake interrupted', {
+            reason: delivery.cause,
+          });
           return;
         }
         if (delivery.kind === 'drop') {
@@ -356,11 +351,17 @@ export class SlackLiveCoordinator {
         }
         let result: LiveResult;
         try {
-          result = await this.database.slackLive({
-            ...command,
-            kind: 'event',
-            event: delivery.event,
-          });
+          result = await this.database.slackLive(
+            delivery.kind === 'gap'
+              ? {
+                  ...command,
+                  kind: 'rejected',
+                  eventId: delivery.eventId,
+                  eventFamily: delivery.eventFamily,
+                  detail: delivery.detail,
+                }
+              : { ...command, kind: 'event', event: delivery.event },
+          );
         } catch {
           await this.#gap(active, 'intake interrupted', {
             reason: 'writer-failure',
@@ -386,6 +387,7 @@ export class SlackLiveCoordinator {
             if (result.kind === 'revoked') this.#discard();
             break;
           case 'staged': {
+            if (delivery.kind !== 'event') break;
             const id = delivery.event.eventId;
             if (
               active.staged.size < maxStagedHandles ||

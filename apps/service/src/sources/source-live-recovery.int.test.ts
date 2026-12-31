@@ -227,7 +227,10 @@ test.each([
       'CLOGSENTINEL',
       'EvLogSentinel',
     );
-    expect(receiptsFor(f.filename, 'EvLogSentinel')).toEqual([]);
+    // Only the decoder records a rejection, so that a resend is settled.
+    expect(receiptsFor(f.filename, 'EvLogSentinel')).toHaveLength(
+      expected.rejectionSite === 'decoder' ? 1 : 0,
+    );
     expect(socket.acks).not.toContain('rejected');
   },
   liveTestTimeoutMs,
@@ -360,7 +363,7 @@ test(
       ).toMatchObject({
         originals: [{ id: original.id, status: 'unavailable' }],
       });
-      expect(receiptsFor(f.filename, 'EvUnordered')).toEqual([]);
+      expect(receiptsFor(f.filename, 'EvUnordered')).toHaveLength(1);
       expect(first.acks).not.toContain('unordered');
       expect(gapRecords(f.logs)).toEqual([
         gapRecord({
@@ -387,7 +390,7 @@ test(
         text: older.text,
         deleted: 0,
       });
-      expect(receiptsFor(f.filename, 'EvUnorderedOlder')).toEqual([]);
+      expect(receiptsFor(f.filename, 'EvUnorderedOlder')).toHaveLength(1);
       expect(gapRecords(f.logs)).toEqual(
         Array.from({ length: 2 }, () =>
           gapRecord({

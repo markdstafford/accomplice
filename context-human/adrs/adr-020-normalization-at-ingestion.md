@@ -1,6 +1,6 @@
 ---
 created: 2026-12-17
-last_updated: 2026-12-17
+last_updated: 2026-12-31
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -21,7 +21,7 @@ The same content feeds several readers. An identifier may arrive long before a u
 
 Store the original and normalized bodies together when accepting a source revision. A reader
 must never see a new original paired with an older normalized body. Keep the source evidence
-needed to distinguish formatting, mentions, links and files. The physical schema remains open.
+needed to distinguish formatting, mentions, links and files.
 
 When a message references an unknown account or place, record its source identity immediately.
 Fetch permitted names and profile details in the background. Group the reply with its thread

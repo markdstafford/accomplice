@@ -1,5 +1,7 @@
 # Conversation lifecycle
 
+- Defaults are in `packages/lifecycle/src/tuning.ts`: a conversation is inactive after 7 days without
+  qualifying activity, and the summarizing boundary is 30 days.
 - View identity is `rowItemId(address)`, using the **current projected** address, never a selector
   or redirect. A move across visible cohorts bumps the durable topology generation; appends and
   ordinary ACL loss are not topology clocks. The row's visible-input and consumed permission

@@ -80,7 +80,8 @@ Produced from the palette by the derivation function.
   and a lighter shadow. The shared key-cap edge, dividers, scrims, and shadows have no standalone
   ratio target. Overlay text and indicators still pass against `overlay-bg`.
 - Derivation runs at build time for shipped palettes and in the client for a user's accent or
-  an imported palette. It adjusts colors silently and never prompts the user.
+  an imported palette. It adjusts colors silently and never prompts the user. A screen that
+  accepts a palette from the user says that its colors may be adjusted for readability.
 - The same code generates shipped CSS and runtime preview overrides. Consumers can use
   semantic CSS variables (for example, `--color-bg`) or Tailwind utilities such as `bg-ui-bg`.
   Scope explicit colors with `data-ui-theme="light|dark|system"`, and density with
@@ -99,6 +100,40 @@ Produced from the palette by the derivation function.
 | Motion | Fast 120ms, base 180ms, edge peek 220ms, ease-out `cubic-bezier(.2, .8, .2, 1)`. |
 
 Density is one global user setting with two steps (ADR-013). It is a block of token overrides.
+
+### User settings
+
+These are the settings for choices of taste. ADR-013 says why there are few and why they live in the service.
+Adding one needs the owner's approval. Once you have it, add a row here in the same change.
+
+| Setting | Options | Default | Scope |
+| --- | --- | --- | --- |
+| Theme mode | system, light, dark | system | global |
+| Accent | a hue from the theme's palette | mauve | global |
+| App icon | Check or Stack | Check | global (Mac) |
+| Typeface | Inter, or the system typeface | Inter | global |
+| Density | compact, regular | compact | global |
+| Motion style | slide, lift, crossfade in place, calm | slide | global |
+| Motion speed | slow, relaxed, normal, brisk, fast | normal | per motion style, except calm |
+| Keyboard shortcuts | any allowed binding per action | the shipped set | global |
+| Preview width | a share of the content area's width | 44% | per view |
+| Avatars | show or hide the avatar column | show | global |
+| Dates | relative and calendar, relative only, calendar only | relative and calendar | global |
+| Times | system, 12-hour, 24-hour | system | global |
+| Place divider alignment | right or center | right | global |
+| Follow-up times | hover or keyboard focus, always | hover or keyboard focus | global |
+| Log rejected events | on, off | off | global |
+
+- The service stores and returns these without interpreting them. The client applies them as token overrides
+  and to its shortcut registry. Log rejected events is the exception: it is a diagnostic setting, and the
+  service reads it.
+- Changing a set of options needs a mapping for values already saved.
+- Code and secrets are always in Fira Code. Every typeface on offer is bundled or comes from the system.
+- With reduced motion on, the client plays calm and leaves the saved style alone.
+- Every combination of conversation settings keeps timestamps reachable by keyboard, links visible and
+  completed tasks recognizable. They are the same in list, reading and triage modes, so Catch up and To do
+  show times alike. Each view decides which properties appear under Details.
+- The brief trial's selector is temporary and isn't a setting.
 
 ### Themes, accent, icons
 
@@ -434,8 +469,9 @@ lab in every state listed.
 
 ### States
 
-- **Empty:** centered in the content area, preview hidden; a green mark, a title, one line, at most one
-  button.
+- **Empty:** centered in the content area, preview hidden; a mark, a title, one line, at most one
+  button. The line says why: Slack is still importing, the import stopped, To do needs AI, or there are
+  no items. Only the last has the green mark; the others use a neutral one.
 - **Loading:** skeleton rows and preview, with a gentle pulse that stops under reduced motion. Show only
   if loading takes more than a moment.
 - **View error and service down:** one shared layout, centered, preview hidden: a red mark, a title, a
@@ -591,7 +627,7 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
 - Keep only the intrinsic-height, end-aligned progress above the scroller. Anchor Done (E)
   and Mute (M) below it. Put Open in source beside the title as an icon with its name and shortcut in a tooltip. A
   decision saves at once and moves to the next item. J and K move without deciding, which is how an item
-  is skipped; there is no Skip action and no undo, because the user goes back and decides again.
+  is skipped; there is no Skip action. Undo works here too (see `decisions/attention-undo-session.md`).
 - The end has one Back to the source view action. Show a green check and “<view> is clear” when
   no item is undecided; otherwise show “N left undecided” and add the undecided count to the tally.
   Return and Escape use the same exit and return focus to the list or empty view heading.
@@ -599,6 +635,12 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
   The Grouped views, pins and triage lab specimen covers the multi-topic list, empty and pending
   headings, both sidebar states, the long rail, a narrow action row, and both tallies. The lab
   gives each landmark a name that distinguishes its theme and state from the other specimens.
+
+### Reading mode
+
+Not built yet (#165). It uses the same page as triage. The left column, the list and the search field leave,
+but search still opens over the page and the conversation's actions stay in reach. Undo is offered in a
+notice at the bottom of the page. Leaving returns to the list at the same item.
 
 ## View settings menu
 

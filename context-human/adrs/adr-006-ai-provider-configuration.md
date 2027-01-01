@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-27
+last_updated: 2026-12-31
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -14,192 +14,55 @@ Accepted
 
 ## Context
 
-Accomplice calls AI models for a fixed set of tasks (`spec.md`): the grouping judge, generated
-conversation properties, outcome evidence, topic assignment, unstructured attention rules and asks, and
-embeddings. These tasks differ a great deal: some run on almost every change and must be cheap and
-fast; summaries become the record of a conversation once its messages are dropped, and need a stronger
-model.
+Accomplice calls AI models for a fixed set of tasks (`spec.md`), and the tasks differ a lot. Some run on
+almost every change and need to be cheap and fast. Others, such as summaries, need a stronger model.
 
-What matters most:
-
-- **The user chooses** which provider and model does which task. People pay for AI differently, by
-  subscription or by use, and companies route it differently: a provider's own API, a company gateway
-  that speaks a provider's protocol, or a cloud account.
-- **Change without code.** Moving a task to another model is a settings change.
-- **Secrets stay secret.** API keys never appear in configuration responses, logs, or the client.
-- **Every result is explainable.** Provenance records which provider, model, and settings produced each
-  value (`properties`).
-- **Cost stays visible**, because high-volume tasks multiply quickly.
+- **People pay for AI in different ways:** by subscription or by use. Companies may require their own
+  gateway or cloud account.
+- **Models change often.** Moving a task to another one shouldn't need a release.
+- **Every result has to be explainable,** including which model and settings produced it (`properties`).
 
 ## Decision
 
-AI use is configured as data in the service, in four linked records:
+AI use is **configured as data** in the service. The configuration has four parts:
 
-- **Credentials**: a named reference to a secret in the keychain (or the host's secret store), never the
-  secret itself.
-- **Providers**: a connected way to use a company's models. It is either a subscription the user signs
-  in to, or an address with a protocol (initially the Anthropic Messages protocol and the
-  OpenAI-compatible protocol) and usually an API key. A subscription and an API key differ only in how
-  the user signs in and pays. The user can connect several, including two of the same kind, such as a
-  work and a personal subscription.
-- **Profiles**: a model and where it runs, with its settings. A profile's **target** is either:
-  - **remote**: a provider, and any model that provider offers; or
-  - **local**: a runtime inside the service (node-llama-cpp, ADR-007) and a pinned model file with its
-    checksum, needing no provider or credential.
+- **Credential:** a reference to a secret. The secret itself stays in the keychain or the host's secret
+  store.
+- **Provider:** a connected account that can run models. It is either a subscription the user signs in to
+  or an address, usually with an API key. The user can connect several, including two of the same kind.
+- **Profile:** a model with its settings, run by a provider or on the user's machine (ADR-007). Each
+  change makes a new revision, and every result records the revision that produced it.
+- **Routing:** the profile each task uses. A language task uses the main model unless the user picks
+  another. Embeddings use the local model (ADR-007).
 
-  Settings include effort and thinking where the model supports them, output limits, and for embedding
-  profiles the dimension and the input recipe (ADR-007).
-- **Revisions.** Every change to a profile creates a new revision. Jobs record the revision they
-  resolved when they started, and so does every result's provenance, so a past result always shows the
-  settings it actually used. For embedding profiles, a change to the model, its version, the dimension,
-  the input recipe, or local versus remote defines a **new embedding space**, with its own vectors and a
-  rebuild (ADR-007). Rotating a credential keeps the space. Moving to a different provider address keeps
-  it only when the configuration establishes that both destinations serve the same pinned embedding
-  model and version with the same recipe; when that is unknown (for example, two gateways that accept
-  the same model name), it is a new space with a rebuild. Either way, provenance records the target
-  revision actually used.
-- **Spaces during a rebuild.** While a rebuild runs, two embedding spaces accept results: the one
-  **serving** queries and the one **being built**. Each result goes only to the space of the revision
-  that produced it, under the usual access and freshness checks (ADR-009), so a topic edit made
-  mid-rebuild is embedded into both. If the user switches again before the rebuild finishes (from B to
-  C while A is serving), A keeps serving, C becomes the space being built, and late results for B are
-  discarded and never count toward C's coverage.
-- **Routing**: each check uses the model chosen for it, or the main model if none is chosen. The
-  embedding route points to the local profile (ADR-007).
+Every provider implements **one interface**. The code that sends, retries, records and shows model calls
+uses only that interface, so adding a provider means writing one adapter.
 
-Every provider implements **one interface**, which covers signing in, listing models, limits, and
-recognizing the account. The code that sends, retries, records, and shows model calls uses only that
-interface, so a new provider needs one adapter. Each call takes two steps:
-
-1. **Get ready:** the provider confirms the account and measures the request.
-2. **Send:** the provider sends the request that was measured.
-
-The service records that it is about to send between the two steps, so after a crash it knows whether a
-call may have been sent.
-
-Each subscription has **its own sign-in**, separate from the provider's other apps on the same Mac and
-held by the provider's own software. Using Claude Code for other work leaves Accomplice's account
-unchanged.
-
-How it's used:
-
-- The service resolves a task to its profile when it starts a job, and records the profile, model, and
-  settings in the result's provenance.
-- Model output is requested in a structured form and validated against a schema before it is used;
-  invalid output is retried or treated as a failed attempt, never published.
-- Configuration is validated when written: references must resolve; for a remote target, a connection
-  test confirms the provider and credential work and, where the provider allows it, that the chosen
-  model is available to that account and supports the task's operation; for a local target, that the
-  runtime loads, the model file matches its checksum, and the settings match the model. Failures are
-  reported without revealing secrets.
-- **The user turns AI on.** On a fresh installation the local embedding profile works once its model
-  file is downloaded. The language tasks start once the user has connected a provider, chosen a model,
-  and turned AI on, so the user decides who reads their conversations. Turning AI off keeps those
-  choices. While AI is off, everything that works without a language model continues (structural
-  grouping, formal attention rules, embeddings, views), and model jobs wait.
-- **Each provider stops on its own.** If a provider is signed out, over its limit, or not answering, the
-  tasks that use it wait for it, the others continue, and the user is shown what to fix. If the
-  signed-in account changes, that provider stops until the user confirms the new account.
-- Changing a language-model route or profile affects future generations; existing values keep their
-  provenance and are regenerated only as they would be anyway. A change that defines a new embedding
-  space starts a rebuild (ADR-007).
-- Each call records its usage (tokens, where reported) against its task and profile revision. A
-  monetary cost is shown only when it can be known: a charge the provider reports, or an estimate from
-  known rates, labeled as such; otherwise cost is shown as unknown. Local embeddings have no per-call
-  charge.
+Each subscription has **its own sign-in**, separate from the provider's other apps on the same Mac. Using
+Claude Code for other work doesn't affect Accomplice's account.
 
 ## Consequences
 
 **Positive:**
 
-- A user or company can point any task at the provider and model they allow, including through a
-  gateway or a subscription, with no code change.
-- Most users choose one model once. Those who want to can give high-volume tasks a cheaper model and
-  summaries a stronger one.
-- Supporting another provider means writing one adapter.
-- A problem with one provider leaves the tasks on other providers running.
-- Provenance makes every generated value traceable to the model that produced it.
-- Secrets stay in the keychain or secret store; configuration can be shown and exported safely.
-- Usage per task makes spend visible where rates are known, and tuning measurable.
+- The user or their company can use any supported provider for any language task, with no code change.
+- Most users choose one model once. Others can give frequent tasks a cheaper model.
+- Every generated value can be traced to the model and settings that made it.
+- Configuration can be shown and exported without exposing a secret.
 
 **Negative:**
 
-- Supporting two protocols means two client paths to test, and features (structured output, thinking
-  settings) differ between them.
-- Users can choose a model that does a task poorly, and a new user has to choose one before AI does
-  anything.
-- Tasks wait while their provider is stopped, even when another provider is connected.
-- Providers differ in what they can promise. Some can't limit the length of an answer or measure a
-  request exactly, so limits on them are approximate.
-- Prompts are tuned for particular models; moving a task to a very different model may need prompt work.
-- More configuration surface to validate, migrate, and present.
+- Providers differ. Each has to be tested, and some can't limit an answer's length or measure a request
+  exactly.
+- A user can choose a model that does a task poorly, and prompts may need work for a very different model.
+- There is more configuration to validate, migrate and explain.
 
 ## Alternatives considered
 
-### Option 1: One fixed provider and model per task, in code
-
-Each task calls a specific model chosen by the developers.
-
-**Pros:**
-
-- Simplest to build and test.
-- Prompts are tuned for exactly one model.
-
-**Cons:**
-
-- Companies that must route AI through their own gateway or account can't use Accomplice.
-- Changing models needs a release.
-
-**Why not chosen:** Configurable providers are a stated requirement from the start.
-
-### Option 2: A separate AI gateway service
-
-Run a gateway (such as LiteLLM's proxy) that all calls go through, with routing configured there.
-
-**Pros:**
-
-- One place for many providers, with retries and spend tracking built in.
-
-**Cons:**
-
-- Another service to install and run beside each user's service.
-- Provenance and per-task cost would have to be reconciled across two systems.
-
-**Why not chosen:** The routing Accomplice needs is small; keeping it in the service keeps provenance,
-secrets, and cost in one place. A company gateway can still be used as a provider.
-
-### Option 3: Default models shipped with the app
-
-Send high-volume tasks to a fast, inexpensive model and summaries to a stronger one, from the moment a
-provider is connected.
-
-**Pros:**
-
-- One less choice when setting up.
-- Frequent tasks start on an inexpensive model.
-
-**Cons:**
-
-- The defaults name one provider's models, so a user of any other provider has to choose anyway.
-- Model names go out of date between releases.
-- Conversations go to a model the user didn't pick.
-
-**Why not chosen:** Users connect different providers, often several, and choosing one model takes a
-single step.
-
-### Option 4: Automatic fallback to another provider
-
-When a provider stops, send its tasks to another connected one.
-
-**Pros:**
-
-- AI work continues while a provider is stopped.
-
-**Cons:**
-
-- Work can move from a subscription to a provider that charges by use, without the user knowing.
-- Conversations go to a provider the user didn't pick for that task.
-- Results change with the model.
-
-**Why not chosen:** Waiting is safe, because the tasks resume when the provider does. The user can move
-them to another provider in Settings.
+- **One model per task, set in code.** This is the simplest to build, and prompts could be tuned for
+  exactly one model. But changing a model would need a release, and a company that requires its own
+  gateway couldn't use Accomplice.
+- **A separate gateway service,** such as LiteLLM's proxy. It supports many providers and tracks spending
+  already. But it is another service to run beside each user's own, and the record of which model made a
+  value would be split across two systems. The routing Accomplice needs is small. A company's gateway can
+  still be connected as a provider.

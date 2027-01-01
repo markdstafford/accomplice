@@ -1,6 +1,6 @@
 ---
 created: 2026-12-17
-last_updated: 2026-12-17
+last_updated: 2026-12-31
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -31,31 +31,11 @@ and check the reader's access before showing labels or links.
 For a list row that needs a fallback title, extract short text from the body. Mounting a
 document renderer for every row would add work just to display a line of text.
 
-## Evidence
-
-The December 16, 2026 comparison used six synthetic messages on one machine. Each Node workload
-had 30 warmups and 120 samples. Each cell gives the median and the 95th percentile in
-milliseconds.
-
-| Workload | Remark | Tiptap |
-| --- | --- | --- |
-| Extract three messages | 0.212 / 0.671 | 0.026 / 0.041 |
-| Static rendering of six messages | 0.679 / 1.260 | 0.619 / 0.791 |
-| Extract 240 repeated messages | 22.655 / 31.233 | 3.336 / 5.814 |
-
-Both stacks extracted the same text from the examples. Both preserved the meaning of links,
-tables, task lists, code, line breaks and emoji. When writing Markdown back, remark preserved
-reference definitions. Tiptap replaced them with inline links. Remark also rendered disabled
-task checkboxes by default.
-
-Extraction included a step that supplied display labels. These timings do not measure the
-final account-based inputs, browser layout, scrolling, application I/O or embedding inference.
-
 ## Consequences
 
 - Remark preserves the reference links used in conversation assembly (ADR-022).
   The client can display tasks without loading an editor.
-- Tiptap extracted the repeated batch about 6.8 times faster. Revisit this choice if profiling
+- In a small comparison, Tiptap extracted text several times faster. Revisit this choice if profiling
   shows that parsing limits throughput on representative imports.
 - This choice leaves editing and collaboration tools open.
 

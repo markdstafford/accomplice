@@ -92,3 +92,7 @@ design. Check the code for implementation status.
   loopback listener. `pnpm verify --list` ran; full static-unit, browser and
   integration groups were not run under the one-file restriction, and native-mac
   and packaging were not run under the installed-app limits.
+
+Topic names in an open conversation come from `topicAssignmentSteps`, because Topics has no stored
+value to read. Its cost grows with every topic in the catalog, so it pauses after each one. Don't
+call the one-pass `viewTopicAssignments` from a read that has a time limit.

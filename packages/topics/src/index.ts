@@ -15,6 +15,7 @@ export {
 } from './assignment/judge.js';
 
 export {
+  topicAssignmentSteps,
   viewTopicAssignments,
   viewTopicNames,
 } from './assignment/projection.js';

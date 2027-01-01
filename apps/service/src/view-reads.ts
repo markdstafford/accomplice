@@ -38,7 +38,7 @@ import { lifecycleRuleProperties } from '@accomplice/lifecycle';
 import {
   conversationTopicProperty,
   topicMaterial,
-  viewTopicAssignments,
+  topicAssignmentSteps,
   viewTopicNames,
 } from '@accomplice/topics';
 import {
@@ -600,15 +600,14 @@ export function viewPresentation(
     );
     const topics =
       binding && names.includes('topics')
-        ? viewTopicAssignments(
-            db(),
+        ? yield* topicAssignmentSteps(
+            db,
             { ...binding, workspaceId: binding.workspaceId ?? '' },
             candidates
               .filter(({ reconstructed }) => !reconstructed)
               .map(({ ref }) => ref.itemId.slice(2)),
           )
         : undefined;
-    if (topics) yield;
     const staged: Staged[] = [];
     const refs: ItemRef[] = [];
     const excerpts: Lead[] = [];

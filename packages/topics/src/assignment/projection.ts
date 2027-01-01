@@ -594,8 +594,22 @@ export function viewTopicAssignments(
   addresses: readonly string[],
   viewer = 'local',
 ) {
+  const steps = topicAssignmentSteps(() => db, live, addresses, viewer);
+  for (;;) {
+    const next = steps.next();
+    if (next.done) return next.value;
+  }
+}
+
+/** The same read, pausing after each topic because its cost grows with the catalog. */
+export function* topicAssignmentSteps(
+  db: () => ReadDatabase,
+  live: SourceBinding,
+  addresses: readonly string[],
+  viewer = 'local',
+) {
   const results = new Map<string, { itemKind: 'topic'; itemId: string }[]>();
-  const topics = db
+  const topics = db()
     .select()
     .from(personalTopics)
     .where(
@@ -604,7 +618,7 @@ export function viewTopicAssignments(
     .orderBy(personalTopics.topicId)
     .all();
   if (!topics.length || !addresses.length) return results;
-  const rows = db
+  const rows = db()
     .select()
     .from(projected)
     .where(
@@ -615,20 +629,23 @@ export function viewTopicAssignments(
     )
     .all();
   if (!rows.length) return results;
-  const byAddress = rowPageMembers(db, live, addresses);
-  for (const topic of topics)
+  const byAddress = rowPageMembers(db(), live, addresses);
+  yield;
+  for (const topic of topics) {
     for (const { address } of assignedPage(
-      db,
+      db(),
       viewer,
       topic,
       live,
       rows,
       byAddress,
-      mappingReader(db, topic, live),
+      mappingReader(db(), topic, live),
     )) {
       const refs = results.get(address) ?? [];
       refs.push({ itemKind: 'topic', itemId: topic.topicId });
       results.set(address, refs);
     }
+    yield;
+  }
   return results;
 }

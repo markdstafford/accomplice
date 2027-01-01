@@ -400,9 +400,9 @@ test('parses 240 mounted bodies once and measures unrelated and one-body commits
   );
 });
 
-test('local emoji slots have exact wording, never split a permitted link, and leave code and generic images alone', () => {
-  const shortcode = ':shipit:';
-  const marker = '![:shipit:](accomplice://emoji/shipit-id)';
+test('escaped local emoji slots use the exact shortcode and leave links, code and generic images intact', () => {
+  const shortcode = ':_x_:';
+  const marker = String.raw`![:\_x\_:](accomplice://emoji/emoji-x)`;
   const source = reader(
     [
       '# Heading ' + marker,
@@ -429,7 +429,7 @@ test('local emoji slots have exact wording, never split a permitted link, and le
         source={source}
         openExternal={openExternal}
         emoji={(id, label) =>
-          id === 'shipit-id' && label === shortcode ? slot : undefined
+          id === 'emoji-x' && label === shortcode ? slot : undefined
         }
       />,
     );
@@ -457,7 +457,7 @@ test('local emoji slots have exact wording, never split a permitted link, and le
     original: 'blob:original',
     still: 'blob:still',
   });
-  expect(host.querySelectorAll('img[alt=":shipit:"]')).toHaveLength(10);
+  expect(host.querySelectorAll('img[alt=":_x_:"]')).toHaveLength(10);
   expect(host.querySelectorAll('[data-box]')).toHaveLength(5);
   expect(host.querySelector('code')?.textContent).toContain('reference');
   expect(

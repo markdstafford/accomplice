@@ -153,6 +153,29 @@ export interface DisplayBody {
   readonly emoji: ReadonlyMap<number, { id: string; shortcode: string }>;
 }
 
+const emojiShortcode = /^:[A-Za-z0-9_+-]{1,512}:$/;
+
+function localEmojiShortcode(raw: string, label: string, address: string) {
+  if (emojiShortcode.test(label)) return label;
+  // Removing only underscore escapes leaves any other backslash (including
+  // a doubled one) outside the shortcode alphabet.
+  const alt = label.replace(/\\_/g, '_');
+  if (
+    emojiShortcode.test(alt) &&
+    raw ===
+      serializeMarkdown({
+        type: 'root',
+        children: [
+          {
+            type: 'paragraph',
+            children: [{ type: 'image', url: address, alt }],
+          },
+        ],
+      })
+  )
+    return alt;
+}
+
 export function parseDisplayBody(
   prefix: string,
   clipped = false,
@@ -187,10 +210,14 @@ export function parseDisplayBody(
     const token = /^\s*(<[^>]*>|[^\s)]+)/.exec(raw.slice(i + 1))?.[1];
     if (token === address || token === '<' + address + '>')
       candidates.set(start, candidate.target);
-    if (localEmoji && candidate.target.kind === 'emoji') {
-      const match = /^!\[(:[A-Za-z0-9_+-]{1,512}:)\]\(/.exec(raw);
-      if (match && raw === '![' + match[1] + '](' + address + ')')
-        emoji.set(start, { id: candidate.target.id, shortcode: match[1]! });
+    if (
+      localEmoji &&
+      candidate.target.kind === 'emoji' &&
+      opener === 1 &&
+      raw.slice(i) === '(' + address + ')'
+    ) {
+      const shortcode = localEmojiShortcode(raw, raw.slice(2, i - 1), address);
+      if (shortcode) emoji.set(start, { id: candidate.target.id, shortcode });
     }
   }
   return { tree, clipped, candidates, emoji };

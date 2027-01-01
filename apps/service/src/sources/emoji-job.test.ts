@@ -25,6 +25,7 @@ import {
   downloadEmoji,
   type SlackReadTransport,
 } from '@accomplice/source-slack';
+import { logSlackHistory } from './history-log.js';
 
 const minute = 60_000;
 const day = 86_400_000;
@@ -93,6 +94,11 @@ function harness(read: SlackReadTransport) {
     validators: { etag: '"invented"', modified: null },
   }));
   const intakeOrder: string[] = [];
+  const log = { info: vi.fn(), debug: vi.fn() };
+  const refusals = () =>
+    log.info.mock.calls
+      .map(([fields]) => fields)
+      .filter((fields) => fields.code === 'emoji-picture-refused');
   const demand = (name: string, place?: string) =>
     db.transaction(({ db }) => {
       db.run(sql`INSERT INTO source_emoji (id, shortcode, workspace_id, source_id, place_identifier)
@@ -139,6 +145,7 @@ function harness(read: SlackReadTransport) {
       () => 'private-test-slot',
       read,
       clock.now,
+      (event) => logSlackHistory(log, event),
     );
     const emoji = new SlackEmojiJob(session, jobs, pictures);
     jobs.start();
@@ -160,7 +167,17 @@ function harness(read: SlackReadTransport) {
       },
     };
   };
-  return { db, id, start, pictures, clock, intakeOrder, demand, saved };
+  return {
+    db,
+    id,
+    start,
+    pictures,
+    clock,
+    intakeOrder,
+    demand,
+    saved,
+    refusals,
+  };
 }
 
 test('a finished failure is durable: startup, minute checks, Recheck, reconnect and daily are distinct triggers', async () => {
@@ -437,7 +454,7 @@ test('a failed address waits for daily retry through minutes, Recheck and restar
   const list = vi
     .fn<SlackReadTransport>()
     .mockResolvedValue(catalog({ shipit: asset }));
-  const { db, start, clock, demand, pictures, saved } = harness(list);
+  const { db, start, clock, demand, pictures, saved, refusals } = harness(list);
   demand('shipit');
   pictures.mockResolvedValueOnce({ kind: 'retry' });
   let worker = start();
@@ -479,8 +496,150 @@ test('a failed address waits for daily retry through minutes, Recheck and restar
       clock.now,
     );
     expect(saved()).toEqual([{ ...verified, outcome: 'unchanged' }]);
+    expect(refusals()).toEqual([]);
   } finally {
     await worker.stop();
+    db.close();
+  }
+});
+
+test('recovers a retained old refusal on the normal daily pass without conditional headers', async () => {
+  const list = vi
+    .fn<SlackReadTransport>()
+    .mockResolvedValue(catalog({ _x_: asset }));
+  const { db, id, start, clock, demand, pictures, saved, refusals } =
+    harness(list);
+  const frame = Buffer.from(gif.subarray(19, -1));
+  frame[3] = 4; // Keep both colors opaque so alternating frames visibly differ.
+  frame[4] = 10;
+  const white = Buffer.from(frame);
+  white[20] = 0x4c; // Clear, white pixel, end (the first frame has a black pixel).
+  const still = Buffer.concat([gif.subarray(0, 19), frame, gif.subarray(-1)]);
+  const animation = Buffer.concat([
+    gif.subarray(0, 19),
+    ...Array.from({ length: 134 }, (_, i) => (i % 2 ? white : frame)),
+    gif.subarray(-1),
+  ]);
+  const send = vi.fn<NonNullable<Parameters<typeof downloadEmoji>[4]>>(
+    async () =>
+      streamReply(Readable.from([animation]), 200, { etag: '"checked"' }),
+  );
+  pictures.mockImplementation((address, validators, signal, now) =>
+    downloadEmoji(address, validators, signal, now, send),
+  );
+  const worker = start();
+  try {
+    const started = clock.now();
+    const due = started + day;
+    await clock.to(); // Establish the retained binding and catalog without demand.
+    db.transaction(({ db }) =>
+      db.run(sql`
+        INSERT INTO slack_emoji_picture
+          (source_id, asset_key, outcome, try_again_after, etag, modified, version, original, still)
+        VALUES (${id}, ${asset}, 'unavailable', ${due}, NULL, NULL, NULL, NULL, NULL)`),
+    );
+    demand('_x_');
+    expect(saved()).toEqual([
+      { asset, outcome: 'unavailable', version: null, original: null },
+    ]);
+    await clock.to(started + 4 * minute);
+    // Resume one discovery interval before the deadline so the worker's
+    // next minute wake lands on the ordinary daily boundary.
+    clock.ms = due - minute;
+    await clock.to(due - 1);
+    expect(send).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledOnce();
+    expect(refusals()).toEqual([]);
+
+    const fence = db.readCommitted(readViewReadFence);
+    await clock.to(due, () => saved()[0]?.version === 1);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      asset,
+      { 'accept-encoding': 'identity' },
+      expect.any(AbortSignal),
+    );
+    expect(saved()).toEqual([
+      { asset, outcome: 'picture', version: 1, original: animation },
+    ]);
+    expect(
+      db.readCommitted((db) =>
+        db.get(
+          sql`SELECT still, etag, try_again_after AS due FROM slack_emoji_picture`,
+        ),
+      ),
+    ).toEqual({ still, etag: '"checked"', due: due + day });
+    expect(db.readCommitted(readViewReadFence)).toEqual(fence);
+    expect(refusals()).toEqual([]);
+  } finally {
+    await worker.stop();
+    db.close();
+  }
+});
+
+test('logs one fixed rule for a committed refusal per daily pass, not per matching anchor', async () => {
+  const list = vi
+    .fn<SlackReadTransport>()
+    .mockResolvedValue(catalog({ shipit: asset, alias: 'alias:shipit' }));
+  const { db, start, clock, demand, pictures, saved, refusals } = harness(list);
+  demand('shipit');
+  demand('alias');
+  pictures.mockImplementation((address, validators, signal, now) =>
+    downloadEmoji(address, validators, signal, now, async () =>
+      streamReply(Readable.from([Buffer.from('GIF89a')]), 200, {
+        etag: '"private-fixture"',
+      }),
+    ),
+  );
+  const worker = start();
+  const line = {
+    stage: 'slack-emoji',
+    code: 'emoji-picture-refused',
+    rule: 'gif-invalid',
+  };
+  try {
+    const started = clock.now();
+    await clock.to(started, () => saved()[0]?.outcome === 'unavailable');
+    expect(saved()).toEqual([
+      { asset, outcome: 'unavailable', version: null, original: null },
+    ]);
+    expect(refusals()).toEqual([line]);
+    await clock.to(started + 4 * minute);
+    clock.ms = started + day - minute;
+    await clock.to(started + day - 1);
+    expect(pictures).toHaveBeenCalledOnce();
+    expect(refusals()).toEqual([line]);
+    await clock.to(started + day, () => refusals().length === 2);
+    expect(pictures).toHaveBeenCalledTimes(2);
+    expect(refusals()).toEqual([line, line]);
+  } finally {
+    await worker.stop();
+    db.close();
+  }
+});
+
+test('does not log a refusal discarded after losing access', async () => {
+  const list = vi
+    .fn<SlackReadTransport>()
+    .mockResolvedValue(catalog({ shipit: asset }));
+  const { db, start, clock, demand, pictures, saved, refusals } = harness(list);
+  const response =
+    Promise.withResolvers<Awaited<ReturnType<typeof downloadEmoji>>>();
+  demand('shipit');
+  pictures.mockImplementationOnce(() => response.promise);
+  const worker = start();
+  try {
+    await clock.to(clock.now(), () => pictures.mock.calls.length === 1);
+    db.transaction((tx) =>
+      writeObservedSlackScopes(tx, readSlackSource(tx.db)!, []),
+    );
+    response.resolve({ kind: 'unavailable', rule: 'gif-invalid' });
+    await clock.to();
+    expect(saved()).toEqual([]);
+    expect(refusals()).toEqual([]);
+  } finally {
+    response.resolve({ kind: 'retry' });
+    await worker.stop(true);
     db.close();
   }
 });
@@ -489,7 +648,7 @@ test('a picture HTTP 429 persists the shared floor across restart and blocks Rec
   const list = vi
     .fn<SlackReadTransport>()
     .mockResolvedValue(catalog({ shipit: asset, other: otherAsset }));
-  const { db, start, clock, demand, pictures, saved } = harness(list);
+  const { db, start, clock, demand, pictures, saved, refusals } = harness(list);
   demand('shipit');
   demand('other');
   pictures.mockImplementationOnce((address, validators, signal, now) =>
@@ -523,6 +682,7 @@ test('a picture HTTP 429 persists the shared floor across restart and blocks Rec
       { asset: otherAsset, original: gif, outcome: 'picture' },
       { asset, original: null, outcome: 'limited' },
     ]);
+    expect(refusals()).toEqual([]);
   } finally {
     await worker.stop();
     db.close();

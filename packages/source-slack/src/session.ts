@@ -1,4 +1,5 @@
 import type { EmojiPass } from './emoji-job.js';
+import type { EmojiRefusalRule } from './emoji-download.js';
 import type { AccessIssue } from '@accomplice/contract';
 import {
   readSlackSource,
@@ -68,6 +69,7 @@ export type SlackEventRejected = {
 } & Partial<RejectionDetail>;
 export type SlackHistoryEvent =
   | EmojiPass
+  | { code: 'emoji-picture-refused'; rule: EmojiRefusalRule }
   | SlackEventRejected
   | ({ code: 'live-gap-opened' } & LiveGapDiagnostic)
   | {

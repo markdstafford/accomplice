@@ -13,7 +13,7 @@ export type { RejectionDetail, RejectionProblem } from './live/rejection.js';
 export * from './live/socket.js';
 
 export { downloadEmoji } from './emoji-download.js';
-export { checkEmojiImage } from './emoji-image.js';
+export { checkEmojiImage, checkEmojiImageDetailed } from './emoji-image.js';
 export { SlackEmojiJob, type EmojiPass } from './emoji-job.js';
 export { emojiPlaces, sameWorkspaceDm } from './emoji-ownership.js';
 export { SlackDirectory, type VipReader } from './directory.js';

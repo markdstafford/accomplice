@@ -4,17 +4,27 @@ import type { IncomingMessage } from 'node:http';
 import { isIPv4 } from 'node:net';
 import { emojiAddress } from './emoji-catalog.js';
 import {
-  checkEmojiImage,
+  checkEmojiImageDetailed,
   emojiFileLimit,
   type CheckedEmoji,
+  type EmojiImageRefusal,
 } from './emoji-image.js';
 import { retryAfter } from './read.js';
 
 type Validators = { etag: string | null; modified: string | null };
+export type EmojiRefusalRule =
+  | EmojiImageRefusal
+  | 'address-policy'
+  | 'destination-policy'
+  | 'http-status'
+  | 'content-encoding'
+  | 'body-format'
+  | 'incomplete-body';
 export type EmojiDownload =
   | { kind: 'picture'; image: CheckedEmoji; validators: Validators }
   | { kind: 'limited'; until: number | null }
-  | { kind: 'unchanged' | 'unavailable' | 'retry' };
+  | { kind: 'unavailable'; rule: EmojiRefusalRule }
+  | { kind: 'unchanged' | 'retry' };
 export type EmojiPictureTransport = (
   address: string,
   headers: Record<string, string>,
@@ -76,7 +86,8 @@ export async function downloadEmoji(
   now: () => number,
   transport: EmojiPictureTransport = send,
 ): Promise<EmojiDownload> {
-  if (!emojiAddress(address)) return { kind: 'unavailable' };
+  if (!emojiAddress(address))
+    return { kind: 'unavailable', rule: 'address-policy' };
   const signal = AbortSignal.any([stop, AbortSignal.timeout(5000)]);
   let response: IncomingMessage | undefined;
   // DNS itself is not cancellable. Do not let it postpone the job outcome
@@ -113,11 +124,9 @@ export async function downloadEmoji(
       };
     if (status === 304) return { kind: 'unchanged' };
     if (status >= 500) return { kind: 'retry' };
-    if (
-      status !== 200 ||
-      (response.headers['content-encoding'] ?? 'identity') !== 'identity'
-    )
-      return { kind: 'unavailable' };
+    if (status !== 200) return { kind: 'unavailable', rule: 'http-status' };
+    if ((response.headers['content-encoding'] ?? 'identity') !== 'identity')
+      return { kind: 'unavailable', rule: 'content-encoding' };
     const stream = response;
     return await Promise.race([
       abort,
@@ -125,31 +134,29 @@ export async function downloadEmoji(
         let size = 0;
         const chunks: Buffer[] = [];
         for await (const chunk of stream) {
-          if (
-            !Buffer.isBuffer(chunk) ||
-            (size += chunk.length) > emojiFileLimit
-          )
-            return { kind: 'unavailable' };
+          if (!Buffer.isBuffer(chunk))
+            return { kind: 'unavailable', rule: 'body-format' };
+          if ((size += chunk.length) > emojiFileLimit)
+            return { kind: 'unavailable', rule: 'file-size' };
           chunks.push(chunk);
         }
-        if (!stream.complete) return { kind: 'unavailable' };
-        const image = checkEmojiImage(Buffer.concat(chunks, size));
-        return image
-          ? {
-              kind: 'picture',
-              image,
-              validators: {
-                etag: validator(stream.headers.etag),
-                modified: validator(stream.headers['last-modified']),
-              },
-            }
-          : { kind: 'unavailable' };
+        if (!stream.complete)
+          return { kind: 'unavailable', rule: 'incomplete-body' };
+        const checked = checkEmojiImageDetailed(Buffer.concat(chunks, size));
+        if (checked.kind === 'unavailable') return checked;
+        return {
+          ...checked,
+          validators: {
+            etag: validator(stream.headers.etag),
+            modified: validator(stream.headers['last-modified']),
+          },
+        };
       })(),
     ]);
   } catch (error) {
-    return {
-      kind: error instanceof RefusedDestination ? 'unavailable' : 'retry',
-    };
+    return error instanceof RefusedDestination
+      ? { kind: 'unavailable', rule: 'destination-policy' }
+      : { kind: 'retry' };
   } finally {
     if (cancel) signal.removeEventListener('abort', cancel);
     response?.destroy();

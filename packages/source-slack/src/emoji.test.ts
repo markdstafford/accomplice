@@ -4,7 +4,11 @@ import type { IncomingMessage } from 'node:http';
 import { expect, test, vi } from 'vitest';
 import { resolveEmojiAddress } from './emoji-catalog.js';
 import { downloadEmoji, publicEmojiAddress } from './emoji-download.js';
-import { checkEmojiImage, emojiFileLimit } from './emoji-image.js';
+import {
+  checkEmojiImage,
+  checkEmojiImageDetailed,
+  emojiFileLimit,
+} from './emoji-image.js';
 import { createSlackReadTransport, validatePage } from './read.js';
 
 const asset = 'https://emoji.slack-edge.com/made-up/shipit.gif';
@@ -81,43 +85,139 @@ test('aliases are exact, bounded, and do not expand host policy', () => {
   ).toBeUndefined();
 });
 
-test('checks logical screens, frame rectangles, compressed pixels and extracts the first GIF frame', () => {
-  expect(checkEmojiImage(gif)).toEqual({
-    mediaType: 'image/gif',
-    original: gif,
-  });
-  const animation = Buffer.concat([gif.subarray(0, -1), gif.subarray(19)]);
-  expect(checkEmojiImage(animation)).toEqual({
-    mediaType: 'image/gif',
-    original: animation,
-    still: gif,
-  });
-  const tooMany = Buffer.concat([
-    gif.subarray(0, 19),
-    ...Array.from({ length: 51 }, () => gif.subarray(19, -1)),
-    gif.subarray(-1),
+function imageBlock(color: number, x = 0, y = 0, w = 1, h = 1) {
+  const frame = Buffer.alloc(10);
+  frame[0] = 0x2c;
+  for (const [i, field] of [x, y, w, h].entries())
+    frame.writeUInt16LE(field, 1 + 2 * i);
+  // A clear before each pixel keeps all LZW codes three bits wide.
+  const raster = Buffer.alloc(Math.ceil((w * h * 6 + 3) / 8));
+  let bit = 0;
+  const write = (code: number) => {
+    for (let i = 0; i < 3; i++, bit++)
+      if (code & (1 << i))
+        raster[bit >> 3] = raster[bit >> 3]! | (1 << (bit & 7));
+  };
+  for (let i = 0; i < w * h; i++) {
+    write(4);
+    write(color);
+  }
+  write(5);
+  return Buffer.concat([
+    Buffer.from([0x21, 0xf9, 4, 4, 10, 0, 0, 0]), // 100 ms, no transparency
+    frame,
+    Buffer.from([2, raster.length]),
+    raster,
+    Buffer.from([0]),
   ]);
-  expect(checkEmojiImage(tooMany)).toBeUndefined();
-  const outside = Buffer.from(gif);
-  outside[28] = 2; // frame taller than the logical screen
-  expect(checkEmojiImage(outside)).toBeUndefined();
-  expect(checkEmojiImage(gif.subarray(0, -3))).toBeUndefined();
+}
+
+function inventGif(w: number, h: number, frames: Buffer[]) {
+  const header = Buffer.from(gif.subarray(0, 19));
+  header.writeUInt16LE(w, 6);
+  header.writeUInt16LE(h, 8);
+  const loop = Buffer.from('21ff0b4e45545343415045322e300301000000', 'hex');
+  return Buffer.concat([
+    header,
+    ...(frames.length > 1 ? [loop] : []),
+    ...frames,
+    Buffer.from([0x3b]),
+  ]);
+}
+
+test.each([134, 200])(
+  'validates an animation of %i distinct alternating frames',
+  (count) => {
+    const frames = Array.from({ length: count }, (_, i) =>
+      imageBlock(i % 2, 0, 0, 4, 4),
+    );
+    const original = inventGif(4, 4, frames);
+    expect(checkEmojiImage(original)).toEqual({
+      mediaType: 'image/gif',
+      original,
+      still: inventGif(4, 4, [frames[0]!]),
+    });
+  },
+);
+
+test('keeps a valid first-frame overflow in the original and its extracted still', () => {
+  const first = imageBlock(1, 1, 0, 4, 4);
+  const still = inventGif(4, 4, [first]);
+  const original = inventGif(4, 4, [first, imageBlock(0, 0, 0, 4, 4)]);
+  expect(checkEmojiImage(original)).toEqual({
+    mediaType: 'image/gif',
+    original,
+    still,
+  });
+  expect(checkEmojiImage(still)).toEqual({
+    mediaType: 'image/gif',
+    original: still,
+  });
+});
+
+test('checks frame count before the pixel budget when both cross on frame 201', () => {
+  const frames = Array.from({ length: 200 }, (_, i) => imageBlock(i % 2));
+  for (const last of [imageBlock(0), imageBlock(0, 400)]) {
+    expect(
+      checkEmojiImageDetailed(inventGif(144, 144, [...frames, last])),
+    ).toEqual({
+      kind: 'unavailable',
+      rule: 'gif-frames',
+    });
+  }
+});
+
+test('charges the entire canvas or overflow for each frame without 32-bit wraparound', () => {
+  const refusal = { kind: 'unavailable', rule: 'gif-pixels' };
+  const frames = Array.from({ length: 16 }, (_, i) => imageBlock(i % 2));
+  // Sixteen 512×512 canvases exactly exhaust the allowance, even though
+  // the individual frames each encode one pixel.
+  expect(checkEmojiImage(inventGif(512, 512, frames))).toBeDefined();
   expect(
-    checkEmojiImage(Buffer.from('<svg width="1" height="1"/>')),
-  ).toBeUndefined();
-  expect(checkEmojiImage(Buffer.alloc(emojiFileLimit + 1))).toBeUndefined();
+    checkEmojiImageDetailed(inventGif(512, 512, [...frames, imageBlock(0)])),
+  ).toEqual(refusal);
+  const exact = imageBlock(1, 2047, 2047); // 2048 × 2048
+  expect(checkEmojiImage(inventGif(1, 1, [exact]))).toBeDefined();
+  expect(
+    checkEmojiImageDetailed(inventGif(1, 1, [exact, imageBlock(0)])),
+  ).toEqual(refusal);
+  const over = imageBlock(0, 65535, 65535);
+  over[19] = 0; // No raster data: the valid descriptor is refused first.
+  expect(checkEmojiImageDetailed(inventGif(1, 1, [over]))).toEqual(refusal);
+});
+
+test('reports fixed rules for invalid GIFs, canvases, file sizes and signatures', () => {
+  const badRaster = imageBlock(1, 0, 0, 2);
+  badRaster[20] = 0; // Missing initial LZW clear.
+  for (const [bytes, rule] of [
+    [inventGif(4, 4, [badRaster]), 'gif-invalid'],
+    [inventGif(4, 4, [imageBlock(0, 0, 0, 0)]), 'gif-invalid'],
+    [gif.subarray(0, -3), 'gif-invalid'],
+    [inventGif(513, 4, [imageBlock(0)]), 'gif-canvas'],
+    [inventGif(0, 4, [imageBlock(0)]), 'gif-canvas'],
+    [Buffer.from('<svg width="1" height="1"/>'), 'unsupported-format'],
+    [Buffer.alloc(0), 'file-size'],
+    [Buffer.alloc(emojiFileLimit + 1), 'file-size'],
+  ] as const) {
+    expect(checkEmojiImageDetailed(bytes)).toEqual({
+      kind: 'unavailable',
+      rule,
+    });
+    expect(checkEmojiImage(bytes)).toBeUndefined();
+  }
 });
 
 test('streams only permitted artwork without credentials, no redirects, and uses one safe rate floor outcome', async () => {
   const reply = (
     statusCode: number,
     headers: IncomingMessage['headers'],
-    chunks: Buffer[],
+    chunks: (Buffer | string)[],
+    complete = true,
   ) =>
     Object.assign(Readable.from(chunks), {
       statusCode,
       headers,
-      complete: true,
+      complete,
     }) as unknown as IncomingMessage;
   const send = vi.fn(async () =>
     reply(200, { 'content-type': 'text/ignored' }, [gif]),
@@ -139,7 +239,7 @@ test('streams only permitted artwork without credentials, no redirects, and uses
       () => 100,
       send,
     ),
-  ).toEqual({ kind: 'unavailable' });
+  ).toEqual({ kind: 'unavailable', rule: 'address-policy' });
   expect(send).toHaveBeenCalledTimes(1);
   send.mockResolvedValueOnce(
     reply(302, { location: 'https://a.slack-edge.com/elsewhere' }, []),
@@ -148,14 +248,33 @@ test('streams only permitted artwork without credentials, no redirects, and uses
   send.mockResolvedValueOnce(
     reply(200, {}, [Buffer.alloc(emojiFileLimit), gif]),
   );
-  for (let i = 0; i < 3; i++)
+  send.mockResolvedValueOnce(reply(200, {}, ['not bytes']));
+  send.mockResolvedValueOnce(reply(200, {}, [gif], false));
+  send.mockResolvedValueOnce(reply(200, {}, [Buffer.from('GIF89a')]));
+  for (const rule of [
+    'http-status',
+    'content-encoding',
+    'file-size',
+    'body-format',
+    'incomplete-body',
+    'gif-invalid',
+  ])
     expect(
       await downloadEmoji(asset, validators, stop, () => 100, send),
-    ).toEqual({ kind: 'unavailable' });
+    ).toEqual({ kind: 'unavailable', rule });
   send.mockResolvedValueOnce(reply(429, { 'retry-after': '3' }, []));
   expect(await downloadEmoji(asset, validators, stop, () => 100, send)).toEqual(
     { kind: 'limited', until: 3100 },
   );
+  for (const [status, kind] of [
+    [304, 'unchanged'],
+    [503, 'retry'],
+  ] as const) {
+    send.mockResolvedValueOnce(reply(status, {}, []));
+    expect(
+      await downloadEmoji(asset, validators, stop, () => 100, send),
+    ).toEqual({ kind });
+  }
   for (const address of [
     '127.0.0.1',
     '169.254.169.254',
@@ -192,9 +311,17 @@ test('accepts ordinary PNG and JPEG, and rejects damaged copies', () => {
   const badCrc = Buffer.from(png);
   badCrc[41] = badCrc[41]! ^ 1; // Change IDAT without fixing its CRC.
   expect(checkEmojiImage(badCrc)).toBeUndefined();
+  expect(checkEmojiImageDetailed(badCrc)).toEqual({
+    kind: 'unavailable',
+    rule: 'png-invalid',
+  });
   const badSegmentLength = Buffer.from(jpeg);
   badSegmentLength.writeUInt16BE(0xffff, 4);
   expect(checkEmojiImage(badSegmentLength)).toBeUndefined();
+  expect(checkEmojiImageDetailed(badSegmentLength)).toEqual({
+    kind: 'unavailable',
+    rule: 'jpeg-invalid',
+  });
 });
 
 test('refuses huge PNG and JPEG dimensions, APNG, and multi-picture JPEG', () => {

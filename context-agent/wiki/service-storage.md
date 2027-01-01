@@ -80,6 +80,9 @@
   cannot replay. Maintenance prunes obsolete memory bindings; it never
   removes a durable Keychain binding. A restored database without its slots
   needs credentials re-entered.
+- Once a secret's receipt is pruned, a retry with the same key applies the action again as a new request.
+  Resetting the local access secret changes the hashing key, so retrying a retained secret receipt returns
+  `409 idempotency_key_reused` and doesn't replay it.
 
 ## First-run and profile storage
 

@@ -1,241 +1,146 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-17
+last_updated: 2026-12-31
 status: active
 roadmap: foundation
 ---
 
 # Participants
 
-Who and what takes part in the user's work. A **participant** is one person, agent, or bot, however
-many accounts it has across sources: Enzo is one participant whether he writes in Slack, comments in
-Linear, or reviews in GitHub. This concept owns what a participant is, how accounts are joined into
-participants, what each user may see of a participant, the user's relationships to them, and how much
-each one matters to the user. It does not own what participants said or did (`conversations`, and the
-records in `sources`), how participant importance feeds a conversation's attention and importance
-(`attention`), or who owns a topic (`topics`).
+Who and what takes part in the user's work. A **participant** is one person, agent or bot, however many
+accounts it has: Enzo is one participant whether he writes in Slack, comments in Linear or reviews in
+GitHub. This concept owns what a participant is, how accounts are joined into one, what each user sees of
+it, its relationship to the user, and how much it matters to them.
+
+It does not own what participants said or did (`conversations` and `sources`), how their importance
+affects a conversation (`attention`), or who owns a topic (`topics`).
 
 ## What a participant is
 
-Every participant has a stable identity, one or more accounts and a **kind**:
+Every participant has a stable identity, one or more accounts, and a kind:
 
-- **Person**: a human, inside the company or outside it (a customer writing in Pylon or by email).
-- **Agent**: software that does work, such as Amp writing a pull request.
-- **Bot**: an automated account with its own purpose: reminders, alerts, integrations, and relays that
-  post another tool's events (such as Amp's notification bot in Slack).
+- **Person:** a human, inside the company or outside it.
+- **Agent:** software that does work, such as Amp writing a pull request.
+- **Bot:** an automated account that posts reminders, alerts or another tool's events.
 
-The user is a participant too. The user's own accounts are how Accomplice knows which messages are
-theirs, which questions they answered, and which promises they made.
+The user is a participant too. Their accounts show which messages are theirs, which questions they
+answered and what they promised.
 
-A participant whose accounts are all deactivated stays a participant, marked inactive, so past
-conversations still show who said what.
+A participant whose accounts are all deactivated is marked inactive and kept, so old conversations still
+show who said what.
 
 ### Agents and the people they work for
 
-The author of a piece of work is the account the source names. When Amp writes a pull request, Amp is
-its author. When the source also says who started the agent, that **initiator** is recorded on that
-piece of work, not on Amp: if Amp opens two pull requests at once for two different engineers, each
-pull request names its own initiator, and neither changes the other. When the source doesn't say who
-started the agent, the initiator stays unknown; it is never guessed. `attention` uses the initiator,
-where known, as a signal for that specific work.
-
-An agent's own importance to the user is a single value about the agent itself, set like any
-participant's (see Importance), and doesn't change with each run.
+The author of a piece of work is the account the source names. When Amp writes a pull request, Amp is the
+author. If the source says who started it, that person is recorded as the **initiator** of that one piece
+of work, never of the agent as a whole. Two engineers can each have Amp working for them at the same time.
+If the source doesn't say, the initiator is unknown and isn't guessed.
 
 ### Relays are not the agents they report on
 
-Amp's notification bot in Slack and the Amp agent are two different actors. The bot wrote the Slack
-notification; Amp did the work it reports. When Amp is connected as a source, `sources` can establish
-that the notification and Amp's own record describe the same event, but that is event evidence, not
-identity evidence. It never joins the bot and the agent into one participant, and never changes who
-wrote past messages.
+The bot that posts Amp's notifications in Slack isn't Amp. The bot wrote the notification, and Amp did the
+work. `sources` can show that both describe one event, but that never joins the two into one participant.
 
 ## Joining accounts
 
-`sources` supplies accounts. This concept joins them into participants only on **trusted identity
-evidence**: an assertion, by a system the company trusts for identity, that two accounts belong to the
-same actor. The rule is the same for people, agents, and bots. Examples:
+Accounts are joined only on **trusted identity evidence**: a system the company trusts for identity says
+that two accounts belong to the same actor. Examples are the company directory, a source that verified an
+address belonging to one person, and a source's own record linking two accounts. The same rule applies to
+people, agents and bots.
 
-- the company directory or single sign-on mapping each account to the same person;
-- a source that verified the account holder owns an email address, where that address is known to
-  belong to one individual (not a shared mailbox, an alias, or a reassigned address);
-- a source's own record linking two accounts, such as Pylon recording that an email sender is a
-  specific customer contact;
-- for software, an explicit mapping from the agent's or bot's own record to another account, such as
-  Amp's record of the GitHub account it authors pull requests as.
+These are not enough:
 
-What is not enough:
+- **Similar names.** Two people named Alex stay two participants.
+- **The same email text.** It may be a shared mailbox, or nobody may have confirmed whose it is.
+- **The same product or operator.** Two bots from one vendor are different actors.
+- **The same event.** Two records of one event say nothing about who the actors are.
+- **Conflicting evidence.** If two trusted systems disagree, the accounts stay separate.
 
-- **Similar names.** Two people named Alex stay two participants, and a GitHub account `alex-k` stays
-  separate from both until there is evidence.
-- **A matching string alone.** Two records with the same email text are joined only if the address is
-  established as one person's identity. If Curtis's email sender and a Pylon contact share an address
-  and Pylon confirms that contact is the customer, they are one external participant; if the address is
-  a shared support mailbox, or nothing confirms it, they stay separate accounts.
-- **Shared vendor, product, or operator.** Two bots from the same product, or two agent installations
-  run by the same team, are different actors unless a mapping says they are one.
-- **A reported event.** Two records describing the same event say nothing about who the actors are
-  (see Relays).
-- **Conflicting evidence.** If two trusted systems disagree, the join stays unresolved and the accounts
-  stay separate.
-
-Keeping two accounts apart costs little; joining two people wrongly mixes their messages,
-relationships, and importance.
+Keeping two accounts apart costs little. Joining two people by mistake mixes their messages, relationships
+and importance.
 
 ### What survives a join
 
-So that a join can be explained now and corrected later without losing anything, Accomplice keeps from
-the start:
+A join can be explained now and undone later, because Accomplice keeps:
 
-- the original account behind every message and activity, whatever participant it is now shown under;
-- every join: which participant identities were combined, when, and on what evidence;
-- for every choice a user makes about a participant (a label, importance, name or photo), the
-  accounts the user acted on, as the participant appeared to that user at the time, and when.
+- the original account behind every message and activity
+- what each join combined, when, and on what evidence
+- the accounts the user was acting on each time they made a choice about a participant, such as a label or
+  an importance
 
-Because choices are anchored to the accounts the user acted on, each user's choices follow the
-participants as that user sees them. A later split returns each account's actions, and each choice, to
-the participant holding those accounts. If Curtis marked one Alex as VIP before a mistaken join,
-splitting them gives the VIP label back to that Alex only. A choice the user made about a participant
-whose accounts were all joined when they chose can't be attributed to one account automatically; a
-split keeps it and asks the user which participant it belongs to.
+Choices follow those accounts. If Curtis marked one Alex as a VIP and the two were later joined by
+mistake, splitting them gives the label back to that Alex only. If he made the choice while the accounts
+were already joined, Accomplice can't tell which one he meant, so it keeps the choice and asks him.
 
 ### Conflicting choices on one participant
 
-When a join (or newly visible join evidence) brings together accounts the user had made different
-choices about, the participant still shows one effective value, decided the same way every time:
-
-- **Importance, display name and photo** each use the latest direct choice on the visible
-  accounts. An initial value from a profile never outranks a direct choice.
-- **Labels**: per label, the user's most recent addition or removal on any of its visible accounts
-  wins.
-
-If Priya set Enzo's Slack account to high importance last week and his GitHub account to low
-yesterday, then once trusted evidence joins them she sees low, with a "why" naming both settings and
-which one won. Both original choices are kept, so a later split restores each.
-
-### Choices when a join isn't visible to the user
-
-Slack and Pylon accounts may be joined as Enzo while Curtis, who can't see the joining evidence, sees
-them as two participants. If Curtis marks only the Pylon contact as VIP, his choice is anchored to that
-account:
-
-- While the accounts appear separate to him, only the Pylon contact carries his VIP label.
-- If he gains access to the joining evidence, he sees one participant, and his VIP label applies to it,
-  combined with any other choices of his by the rules above.
-- If he loses that access again, the participant splits back into two for him, and his VIP label
-  returns to the Pylon contact only.
+A join can bring together accounts the user made different choices about. The most recent choice wins for
+importance, name and photo, and separately for each label. A value the user chose always wins over one
+that came from a profile. The explanation names both choices, and both are kept so a split can restore
+them.
 
 ## What a user sees of a participant
 
-A participant is shared, but each user sees only what their own access supports. Everything Accomplice
-shows a user about a participant (its name, which accounts it includes, its relationships, its
-importance, and the "why" behind each) must be supported by material that user can see, the same rule
-`properties` applies to every value.
+A participant is shared, but each user sees only what their own access supports: its name, its accounts,
+its relationships, its importance, and the reasons for each.
 
-Walking through Curtis, who has no GitHub access through Accomplice:
+- **Accounts:** an account from a source the user can't see doesn't appear.
+- **Joins:** two accounts appear as one participant only if the user can see the evidence that joins them.
+  Otherwise they are two participants for that user, each with its own choices. If the user gains access
+  to the evidence, they become one and the choices combine by the rule above. If they lose it, the two
+  separate again.
+- **Reasons:** an explanation never mentions something the user can't see.
 
-- **Accounts**: he sees Enzo's Slack and Pylon accounts. The GitHub account doesn't appear.
-- **Joined together**: he sees the Slack and Pylon accounts as one participant only if the evidence
-  joining them is visible to him (for example, a company directory entry he can see). If the only
-  evidence came through a source he can't access, the two accounts appear to him as separate
-  participants.
-- **Display name and photo**: his own choices or the permitted initial values described below.
-- **Relationships and importance**: his own, computed from his own visible work. No explanation
-  mentions material he can't see; he never reads "high importance because Enzo reviewed your pull
-  request in GitHub."
-
-If Curtis later loses access to evidence he could see before, what depended on it is withdrawn for him
-at once, as `properties` requires.
+When a user loses access, what depended on it is withdrawn at once (see `properties`).
 
 ## Personal names and photos
 
-When Accomplice first creates a participant, it takes the initial display name and photo from
-the account that introduced them. Either can arrive after the first message. Until then, use
-a fallback (see `content`, When a name is missing). Each reader can edit the name and photo for
-themselves. A later profile update or a second account never replaces a value already set.
+A participant's first name and photo come from the account that introduced it. They can arrive after the
+first message, and a fallback shows until then (see `content`, When a name is missing).
 
-Readers can see a name or photo copied from a source only while they have access to it.
-Withdraw that value as soon as access ends. A personal edit cannot grant access to a
-participant. The same rules for [conflicting choices](#conflicting-choices-on-one-participant)
-apply to names and photos. After a split, ask the reader where an ambiguous choice belongs.
+Each user can change the name and photo for themselves. A later profile update or another account never
+replaces a value that is already set. A name or photo that came from a source is withdrawn when the user
+loses access to that source. Editing one never gives access to anything.
 
-Suppose Accomplice mistakenly groups Alex's GitHub account with Priya's manager. Correcting
-the mistake leaves Alex's messages attributed to the same GitHub account. Accomplice rechecks
-“Your manager is part of it” for the affected conversations. Changing Alex's display name
-alone has no effect on that rule.
+A name is only a label. Changing it affects no judgment. Correcting which accounts belong to someone does:
+if Alex's account was mistakenly grouped with Priya's manager, every conclusion that her manager took part
+is checked again.
 
 ## Relationships to the user
 
-Each participant can have relationships to the user. Relationships are personal: Enzo can be Priya's
-peer and Curtis's team member. They form one labels property (see `properties`), so one participant can
-hold several:
+Relationships are personal, and a participant can have several. They cover where someone sits in the
+company: **manager**, **report**, **peer** (shares the user's manager) and **team** (on the user's team,
+at any level). They also cover whether the user marked them as especially important (**VIP**), and whether
+they are outside the company (**external**).
 
-- **Manager**: the user's manager.
-- **Report**: someone the user manages.
-- **Peer**: someone at the user's level who shares the user's manager.
-- **Team**: someone on the user's team, whatever their level.
-- **VIP**: someone the user marks as especially important to them.
-- **External**: someone outside the company, such as a customer.
-
-Each label on a participant has its own evidence:
-
-- **The source**: Manager, Report, and Peer from the company directory; VIP from a Slack VIP the user
-  already set; External from the account's organization.
-- **Inference**: patterns in the user's work, such as who the user reports status to.
-- **The user**: a label added or removed directly in Accomplice.
-
-The user's word wins per label. Walking through Priya's manager, who is both Manager (from the
-directory) and VIP (from Slack): if Priya removes VIP in Accomplice, VIP is gone and Manager stays,
-with its own provenance. A later Slack sync that still reports her manager as a Slack VIP doesn't bring
-VIP back; Priya's removal stands until she adds it again. If the directory later names a different
-manager, the Manager label moves to the new person, because that label came from the directory and
-Priya never set it herself. When Priya adds VIP to a peer, that peer gains the VIP label with Priya as
-its origin.
+Each label has its own evidence: a source such as the company directory, a pattern in the user's work, or
+the user's own word. The user's word wins for each label separately. If Priya removes a peer label that
+came from the directory, it stays off even though the directory still reports it, and other labels on the
+same person aren't affected. A label she never touched keeps following its source, so a new manager in the
+directory gets the label automatically.
 
 ## Importance of a participant
 
-Each participant has an importance to the user: low, medium, or high. It is personal. The computed
-value comes from:
+Each participant has a low, medium or high importance to the user. Accomplice works this out from the
+relationship and from how the user behaves: whom they reply to, how fast, and whose conversations they
+open. Managers and VIPs start high, and bots start low. Behavior moves the value over time.
 
-- **Relationships**: a Manager or VIP label starts high. A VIP counts once, whether it came from Slack
-  or from the user.
-- **How the user behaves**: who they reply to, how quickly, and how often; whose conversations they
-  open. Behavior moves the computed value over time from where relationships started it.
-
-Bots start low unless the user raises them. The user can also set a participant's importance directly,
-and that value wins over the computed one, as for any correctable property (see `properties`). Setting
-importance is separate from adding a label: marking a peer VIP raises the computed value; setting the
-peer to high importance fixes it regardless of labels or behavior. Every participant importance carries
-its "why," like every other judgment.
+The user can set it directly, and that value wins. Adding a label is different, because it only changes
+what Accomplice works out. An agent has one importance, which doesn't change with each piece of work it
+does. Every importance comes with its reason.
 
 ## Relationships
 
-- `sources` — supplies the accounts participants are built from, and the evidence used to join them;
-  links relays to native events, which never joins actors.
-- `properties` — participants' properties follow its contract; relationships use the labels kind; the
-  user's corrections win; values and explanations follow current permissions.
-- `conversations` — shows who said what, using the participant behind each account.
-- `attention` — uses who is asking, their relationship and importance, and an agent's initiator for
-  specific work, as signals for a conversation's attention and importance.
-- `topics` — uses participants as topic owners and members.
-
-## Constraints and decisions
-
-- Participants include people, agents, and bots; bots are not ignored but start low (user, 2026-11-28).
-- Importance of people is part of this concept, not a separate one (user, 2026-11-28).
-- Importance draws on inferred signals (how often the user replies), imported explicit signals (Slack
-  VIP), and the user's own choices, which win (user's coverage list, 2026-11-21).
-- Joins happen only on trusted identity evidence; uncertain or conflicting accounts stay separate,
-  matching "link rather than merge" for conversations (experiment 9).
-- What a user sees of a participant follows source permissions (`app.md`, `properties`).
-- User corrections to account joins, including merges and splits, come after the first release, but
-  join history and the accounts behind every choice are kept from the start (user, 2026-11-21).
-  Relationship and importance corrections are not deferred.
+- `sources`: supplies accounts and the evidence for joining them.
+- `properties`: sets how labels behave, how the user's value wins, and how access applies.
+- `conversations`: shows who said what.
+- `attention`: uses who is asking, their relationship and importance, and an agent's initiator, as
+  signals.
+- `topics`: names participants as the people on a topic.
 
 ## Open edges
 
-- **The user correcting a join** (merging or splitting participants) builds on what survives a join;
-  only choices made about a combined participant need the user's help.
-- **Richer relationships** (skip-level manager, stakeholder of a project) fit the labels property.
-- **Shared knowledge about participants**, such as a company-wide directory on a shared server, can
-  supply source evidence without changing that relationships are personal.
+- **Correcting a join.** Letting the user merge or split participants would build on what survives a join.
+- **More relationships,** such as a manager's manager or a project's stakeholder, would be more labels.
+- **A company-wide directory** on a shared server could supply evidence. Relationships would stay
+  personal.

@@ -75,9 +75,9 @@ lost, the affected material is withdrawn, along with anything that drew on it.
 ### Takes in history and live activity together
 
 Live activity starts when the user connects, without waiting for history. History loads newest first, so
-recent work appears first. It reaches back at least to the summarizing boundary, the recent period in
-which `lifecycle` keeps conversations in full. For a thread still active in that period, the connector
-also fetches the earlier messages the user can read, and says so if the beginning is missing.
+recent work appears first. It reaches back at least to the summarizing boundary, the age at which
+`lifecycle` can reduce a conversation to a summary. For a thread still active in that period, the
+connector also fetches the earlier messages the user can read, and says so if the beginning is missing.
 
 Where a tool sends events as they happen, changes appear within seconds. Where it doesn't, the connector
 checks on a schedule and states how far behind it can be.
@@ -125,9 +125,9 @@ After any gap, such as sleep or a lost network, the connector:
 
 `lifecycle` asks for this when it needs the messages of a summarized conversation back. The request names
 the messages, or a place and a period. The connector fetches what the user can still see. For each named
-message it couldn't recover, it says whether the message was deleted or is no longer visible. It calls the
-result complete only when every expected message came back, or the source guarantees that nothing in that
-period is missing.
+message it couldn't recover, it says whether the message was deleted, is no longer visible, or couldn't be
+fetched for another reason. It calls the result complete only when every expected message came back, or
+the source guarantees that nothing in that period is missing.
 
 ### Sends only what the user approved
 

@@ -225,6 +225,28 @@ verification rule; `pnpm verify --only packaging --all` reported the host
 packaging safety block. The busy-machine streak and isolated Mac check
 remain operator work.
 
+**Held-history fixture wake on `bab84a6`.** In the reviewer's runs on a
+10-core Mac with 14 copies at a time, the fixture without a committed-change
+wake lost 9 of 112 directory reads to `view_reconciliation_timeout` at
+about 1,302 ms. Several already had `behind: []` at expiry. Wiring
+`DatabaseWorker` to call `LiveTransport.wake()` as in service boot brought
+that to 0 of 112; the old transport refused 7 of 112 with
+`views_unsettled`. The All snapshot had a separate refusal under the
+same load: 18 of 112 on the old transport and 5 of 112 with the wake
+connected. That is the 1 s permit queue limit in `live/permit.ts`,
+logged only as `publication_unavailable`. It is outside #284; leave
+the limit and the test's retry behavior unchanged.
+
+With the fixture wired, the unchanged held-history case passed the
+exact-one-pass check in **7.480 s** invocation wall time (**5,252.420 ms**
+case time); the unmatched filter was rejected. The separate emitted-views
+and history-resume cases passed, as did service build, type check and format
+check. Direct lint with Node globals declared passed; default direct lint
+reported the same `no-undef` errors in the history script as on
+`bab84a6`. Full static-unit, browser, integration and native-mac groups
+were not run under the single-file rule; the packaging verifier reported
+its host safety block. The operator still needs to repeat the busy streak.
+
 Shards are planned from recorded durations since #182
 ([decision](../decisions/integration-shard-durations.md)), so these numbers move
 when the record is refreshed. `tools/verify/shards.mjs` keeps the two scale

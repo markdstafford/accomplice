@@ -334,6 +334,10 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `sources.test-support.ts` owns per-test processes, protocol fixtures and copies of a closed
   empty migrated database. The legacy migration and fresh import cases opt out. The large
   import test also reports time and enforces zero queued model work without setup.
+  Like `boot.ts`, the built-in REST fixtures in `sources.test-support.ts`,
+  `history-process.test-support.mjs` and `views.int.test.ts` forward
+  `DatabaseWorker`'s committed-change callback to `LiveTransport.wake()`.
+  The first probe cannot see commits that happen after it.
   Fixtures that call `buildApp` directly and probe `/health` (including
   `sources.test-support.ts`, `history-process.test-support.mjs` and
   `ai-process.test-support.mjs`) pass the dev version `0.0.0`. The versioned response

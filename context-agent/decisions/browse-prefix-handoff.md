@@ -1,10 +1,14 @@
 ---
 date: 2026-12-13
-status: accepted
-superseded_by: null
+status: superseded
+superseded_by: rest-view-reconciliation-wait.md
 ---
 
 # Browse prefix handoff
+
+The proof and its writer still work as described below. The
+[REST wait decision](rest-view-reconciliation-wait.md) replaces the wait
+policy, including the import exclusion and the 750 ms allowance.
 
 **Decision:** Wait once outside the publication permit for a proven terminal
 rebuild handoff, then perform the normal authorized settled read.

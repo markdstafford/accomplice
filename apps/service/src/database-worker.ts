@@ -171,8 +171,10 @@ async function start({
       conversationFixture === true &&
       tracePrefixRebuild === true;
     const rebuildReconcileHold = 'fixture-prefix-rebuild-reconcile';
+    const viewReconcileHold = 'fixture-view-reconcile';
     let armRebuildReconcileHold = false;
     let holdRebuildReconcile = false;
+    let holdViewReconcile = false;
     let awaitingSettlement = false;
     let tagged: RebuildWrite | undefined;
     const monotonicMs = () => Number(process.hrtime.bigint()) / 1_000_000;
@@ -946,10 +948,15 @@ async function start({
     const viewWriter = attachConversationViews(db, jobs, formation, records, {
       participants,
       topics,
-      ...(traceRebuild && {
-        holdReconcile: () =>
-          holdRebuildReconcile ? rebuildReconcileHold : undefined,
-      }),
+      ...(composition === 'development' &&
+        conversationFixture && {
+          holdReconcile: () =>
+            holdViewReconcile
+              ? viewReconcileHold
+              : holdRebuildReconcile
+                ? rebuildReconcileHold
+                : undefined,
+        }),
     });
     formation.initialize();
     registerDeadAudit(
@@ -1556,6 +1563,24 @@ async function start({
                 holdRebuildReconcile = false;
                 db.transaction((tx) => jobs.unblock(tx, rebuildReconcileHold));
               }
+              value = null;
+            } else if (command.kind === 'view-reconcile') {
+              holdViewReconcile = command.held;
+              if (!command.held)
+                db.transaction((tx) => jobs.unblock(tx, viewReconcileHold));
+              value = null;
+            } else if (command.kind === 'judge-attention') {
+              db.transaction((tx) =>
+                jobs.enqueue(tx, {
+                  type: 'attention.judge',
+                  key: 'attention.judge:' + command.address,
+                  payload: {
+                    address: command.address,
+                    acceptedAt: Date.now(),
+                    reply: false,
+                  },
+                }),
+              );
               value = null;
             } else if (command.kind === 'grouping-inputs') {
               value = db.transaction((tx) => {

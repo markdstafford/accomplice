@@ -599,6 +599,203 @@ test('a high-fan-out row is proved and grouped across turns without truncating v
   }
 });
 
+test.each([
+  'all-importing',
+  'all-import-starts',
+  'directory-prefix-import-starts',
+  'access-while-parked',
+  'same-head-access-at-admission',
+  'snapshot',
+  'preview',
+  'emoji',
+] as const)('guarded REST wait: %s', async (scenario) => {
+  const folder = mkdtempSync(join(tmpdir(), 'view-rest-wait-'));
+  const path = join(folder, 'views.sqlite');
+  const writer = new ApplicationDatabase(path);
+  writer.migrate();
+  referenceFixture(writer);
+  writer.transaction((tx) => {
+    addMessage(tx, 0, 'Fresh synthetic message');
+    tx.db.run(
+      sql`UPDATE view_projection_state SET input_revision = input_revision + 1`,
+    );
+  });
+  const reader = openCommittedReader(path);
+  const settings = readSettings({});
+  const bearer = Buffer.alloc(32, 31);
+  const waiting = Promise.withResolvers<void>();
+  const startImport = () =>
+    writer.transaction(({ db }) =>
+      db.run(sql`INSERT INTO slack_history_run
+      (id, source_id, from_ms, to_ms, depth, phase, window_ms, window_to_ms, discovery_complete)
+      VALUES ('fixture', ${fixtureSource}, 0, 1, 0, 'history', 1, 1, 1)`),
+    );
+  const settle = () =>
+    writer.transaction(({ db }) =>
+      db.run(
+        sql`UPDATE view_projection_state SET applied_revision = input_revision`,
+      ),
+    );
+  const closeAccess = () =>
+    writer.transaction(({ db }) =>
+      db.run(sql`INSERT INTO slack_live_state (source_id, binding, held)
+      VALUES (${fixtureSource}, 'fixture', 1)`),
+    );
+  const debug = vi.fn();
+  const transport = new LiveTransport(
+    reader,
+    new PublicationPermit(),
+    new LiveProviders([
+      {
+        ...attentionLive,
+        ...(scenario === 'directory-prefix-import-starts' && {
+          restHandoff: (db) => ({
+            databaseId: readLogHead(db).databaseId,
+            publication: 'p-1',
+            state: 'pending',
+          }),
+        }),
+      },
+    ]),
+    1000,
+    { debug, warn: vi.fn() },
+    undefined,
+    () => 0,
+    {
+      trace(event, reply) {
+        if (event.kind === 'waiting') {
+          expect(reply.raw.headersSent).toBe(false);
+          waiting.resolve();
+        }
+      },
+      afterPrepare() {
+        if (scenario !== 'same-head-access-at-admission') return;
+        const head = writer.read(readLogHead);
+        closeAccess();
+        expect(writer.read(readLogHead)).toEqual(head);
+      },
+    },
+  );
+  const app = buildApp({
+    settings,
+    live: transport,
+    now: Date.now,
+    accessSecret: bearer,
+    database: {
+      async probe() {
+        return true;
+      },
+      async list() {
+        return { ok: true, value: [] };
+      },
+      async mutate() {
+        throw new Error('Read-only fixture');
+      },
+    },
+    lifecycle: { status: 'ready' },
+    version: 'test',
+    logger: { level: 'silent' },
+  });
+  const request = (url: string, emoji = false) =>
+    app.inject({
+      url,
+      headers: {
+        host: '127.0.0.1:' + settings.port,
+        authorization: 'Bearer ' + bearer.toString('base64url'),
+      },
+      ...(emoji && {
+        method: 'POST' as const,
+        payload: {
+          entries: [
+            { messageId: 'message-0', emojiId: 'fixture-emoji', version: 1 },
+          ],
+        },
+      }),
+    });
+  const all = '/v1/views/local-all/snapshot';
+  const preview = '/v1/items/' + itemId + '/preview';
+  try {
+    if (scenario === 'all-importing') {
+      startImport();
+      const response = await request(all);
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error.code).toBe('view_catching_up');
+      expect(debug).not.toHaveBeenCalled();
+      settle();
+      const current = await request(all);
+      expect(current.statusCode, current.body).toBe(200);
+      expect(current.json()).toMatchObject({ catchingUp: true, count: 1 });
+      return;
+    }
+
+    const response =
+      scenario === 'snapshot' || scenario === 'all-import-starts'
+        ? request(all)
+        : scenario === 'preview'
+          ? request(preview + '?view=local-all')
+          : scenario === 'emoji'
+            ? request(preview + '/emoji?view=local-all', true)
+            : request('/v1/views');
+    expect(await Promise.race([waiting.promise, response])).toBeUndefined();
+
+    if (
+      scenario === 'all-import-starts' ||
+      scenario === 'directory-prefix-import-starts'
+    )
+      startImport();
+    if (scenario === 'access-while-parked') closeAccess();
+    transport.wake();
+    if (scenario === 'directory-prefix-import-starts') {
+      expect(debug).toHaveBeenCalledWith(
+        { code: 'view_handoff_wait', route: 'directory' },
+        expect.any(String),
+      );
+      // Keep the views behind until a probe observes the active import.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    if (
+      scenario !== 'all-import-starts' &&
+      scenario !== 'access-while-parked'
+    ) {
+      settle();
+      transport.wake();
+    }
+    const result = await response;
+    if (scenario === 'all-import-starts') {
+      expect(result.statusCode).toBe(409);
+      expect(result.json().error.code).toBe('view_catching_up');
+    } else if (
+      scenario === 'access-while-parked' ||
+      scenario === 'same-head-access-at-admission'
+    ) {
+      expect(result.statusCode).toBe(503);
+      expect(result.json().error.code).toBe('storage_unavailable');
+    } else {
+      expect(result.statusCode, result.body).toBe(200);
+      if (scenario === 'snapshot')
+        expect(result.json()).toMatchObject({ count: 1 });
+      if (scenario === 'preview')
+        expect(result.json()).toMatchObject({
+          title: 'Fresh synthetic message',
+        });
+      if (scenario === 'emoji') expect(result.json()).toEqual({ pictures: [] });
+      if (scenario === 'directory-prefix-import-starts')
+        expect(result.json().views).toContainEqual(
+          expect.objectContaining({
+            key: 'all',
+            counts: { unread: 1, total: 1 },
+          }),
+        );
+    }
+  } finally {
+    transport.closeStreams();
+    await app.close();
+    reader.close();
+    writer.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test.each(['account', 'dm'] as const)(
   'preview retries when %s access is revoked after preparation',
   async (lost) => {

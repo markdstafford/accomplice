@@ -109,7 +109,7 @@ barriers; neither performs a Browse read.
 **Probe retries (#182).** The probe retries a read up to four times, only for a 503 with a work-budget or `view_request_timeout` diagnostic,
 or a `local-all` snapshot 409 `view_catching_up` that carries
 `view_request_timeout`. That 409 is how the transport answers a `local-all`
-snapshot that misses its 2 s request deadline (`handoffRequestMs`); other
+snapshot that misses its 2 s request deadline (`viewRequestMs`); other
 routes answer 503. Hosted cold `local-all` snapshots took 1.85–1.97 s and
 failed at 2,006 and 2,014 ms after #170. Forcing the miss by skewing
 `performance.now` in the probe process (the deadline's clock; reader CPU
@@ -128,27 +128,31 @@ warning's `code` to the parent over IPC, and a failing test prints them as
 `History service warnings: …`. A Browse refusal names its cause there:
 `directory_unsafe_projection` / `snapshot_unsafe_projection` (views not settled
 or routing coverage behind publication, or a member failing proof),
-`*_work_budget_exceeded`, `view_request_timeout`, `view_read_invalidated`.
-An `*_unsafe_projection` raised because views were not settled also carries, from the
-refusing read's own database snapshot (`readViewLag`):
+`*_work_budget_exceeded`, `view_request_timeout`, `view_read_invalidated`,
+`view_handoff_timeout` (prefix wait) and `view_reconciliation_timeout` (ordinary wait).
+`views_unsettled` means there was no eligible first park; `wait_ineligible`
+means the wait lost eligibility before the views settled. Initial readiness
+refusals use the refusing read's snapshot for lag. Ordinary expiries
+record route, import state, duration and restarts, and share a separate
+sample (`lagObserved: at_or_after_expiry`) per provider batch when storage
+and the diagnostic budget allow it. Lag fields (`readViewLag`):
 
-- `reason`: `views_unsettled` (no handoff to wait for), `handoff_replaced` (another
-  publication, an import or a serving write superseded the one it waited for) or
-  `handoff_unready` (that handoff settled, but views fell behind again).
 - `behind`: each unsettled built-in view with `ready`, `input` and `applied`. `ready: false`
   is a rebuild; `ready: true` with `input` above `applied` is newer input not applied yet.
 - `dirtyItems`: how many conversations wait to be applied. 0 with `ready: true` means only
   grouping was invalidated.
 - `recent`: the kinds of the last 32 change-log rows, newest first, with runs counted. This is
-  what most likely put the views behind. A time zone change writes no row.
-- `importing`, `waitedForHandoff`, and `firstHead` against `head` (what committed during the read).
+  evidence of what else committed, not proof that it caused the delay. A time zone change
+  writes no row.
+- `head`: the observed log position. Initial readiness refusals also include
+  `importing`, `waitedForHandoff`, and `firstHead`.
 
 Without a `reason`, the read failed a member, placement or routing-coverage proof instead.
 The line never holds item ids or content.
 Every one of them reaches the client as 503 `storage_unavailable` (only a
 `local-all` snapshot gets 409 `view_catching_up`).
 
-**Unexplained: the held-history-page directory 503.** `sources.int.test.ts` ›
+**Held-history-page directory 503 (#284).** `sources.int.test.ts` ›
 "browse and setup stay usable during a held history import page" failed 2 times
 in CI (PR #187 heads, 2026-12-19) and 2 of 20 throwaway shard loops the next
 evening; then 0 of 100 a day later, including the same code. Both captured
@@ -167,7 +171,45 @@ failed 14 of 80 times on `be0230b` and 3 of 52 on the #234 branch, always with t
 `views_unsettled`, `importing: true`, `waitedForHandoff: false`, one dirty item, and
 `attention.judgment.changed` as the newest change after two `property.changed`. So a judgment that
 commits after the test's snapshot reopens the gap that was thought to stay closed, and during an
-import `ready` in `live/transport.ts` refuses at once instead of waiting for the handoff. Not fixed.
+import the old transport refused at once. The same gap can occur outside
+import: a judgment does not create a prefix proof. The bounded REST reader
+now waits for those built views to settle and prepares a fresh response,
+without holding back the next import commit.
+
+**#284 implementation evidence (2026-12-31).** On base `b9420f2` with the
+new synthetic fixture, both the in-import and outside-import judgments
+produced `503 storage_unavailable` with built, behind views and no handoff.
+The import case still produced that 503 after removing only the two old
+import exclusions. The candidate passed both; the import case committed
+its terminal history page while all 16 directory reads remained parked.
+It then released reconciliation and received 16 fresh directories.
+
+The unchanged held-history case passed once on the isolated build-round-1
+working tree based on `b9420f2`: **8.484 s** invocation wall time and
+**7,053.521 ms** Vitest case time. The exact-one-pass JSON validator rejected
+an intentionally unmatched filter even though Vitest exited zero. To
+repeat, build with `NX_DAEMON=false pnpm nx run @accomplice/service:build --parallel=1`,
+unset `ACCOMPLICE_VERIFY_SHARD`, then run:
+
+```sh
+pnpm --dir apps/service exec vitest run --config ../../vitest.config.ts \
+  --project=integration --reporter=json --outputFile="$work/result.json" \
+  src/sources/sources.int.test.ts -t '^browse and setup stay usable during a held history import page$'
+```
+
+Use a fresh report and the validator in the approved #284 spec. The
+operator still needs to record the candidate commit and busy-machine
+conditions for the 50-run streak, and check the view buttons and All's
+catching-up state in an isolated Mac preview. The installed app was not used.
+
+The service build, type check, focused lint, and the transport (53),
+guarded view REST (18), and app (15) unit cases passed. The isolated
+judgment cases and the held-history timing case are not a full integration
+pass. The existing prefix grouped-result, revocation and timeout cases
+and the integration verification preflight were blocked by IPv4 loopback
+`EPERM`. The full static-unit, browser, native-mac and packaging groups
+were not run; this round used one test file at a time and did not run an
+installed or native service.
 
 Shards are planned from recorded durations since #182
 ([decision](../decisions/integration-shard-durations.md)), so these numbers move

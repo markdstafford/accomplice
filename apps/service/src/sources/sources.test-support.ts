@@ -38,7 +38,7 @@ import type {
   ConversationFixture,
   RebuildTrace,
 } from '../database-protocol.js';
-import type { RestReadTrace } from '../live/transport.js';
+import type { RestReadFixture, RestReadTrace } from '../live/transport.js';
 // eslint-disable-next-line @nx/enforce-module-boundaries -- Shared synthetic protocol fixture; not a runtime edge.
 import {
   fakeSlack,
@@ -244,6 +244,9 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     vectors,
     reconciliationFixtureStart,
     logLevel,
+    rest,
+    onJobEvent,
+    onHistoryCommit,
   }: {
     start?: boolean;
     collect?: boolean;
@@ -271,6 +274,9 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     vectors?: VectorFixture;
     reconciliationFixtureStart?: number;
     logLevel?: 'debug';
+    rest?: RestReadFixture;
+    onJobEvent?: ConstructorParameters<typeof DatabaseWorker>[2];
+    onHistoryCommit?: (event: SlackHistoryEvent) => void;
     afterRead?: (...args: Parameters<SlackReadTransport>) => Promise<void>;
   } = {}) {
     const read = createSlackReadTransport(
@@ -289,6 +295,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     const onHistoryEvent = (event: SlackHistoryEvent) => {
       events.push(JSON.stringify(event));
       logHistory(event);
+      onHistoryCommit?.(event);
     };
     const database = new DatabaseWorker(
       {
@@ -320,7 +327,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       () => {
         throw new Error('Worker exited');
       },
-      undefined,
+      onJobEvent,
       views
         ? {
             wake: () => liveTransport?.wake(),
@@ -384,6 +391,9 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
             onLiveWarning?.(value);
           },
         },
+        undefined,
+        undefined,
+        rest,
       );
     const covered =
       permit &&
@@ -560,6 +570,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     }
     return {
       database,
+      permit,
       sources,
       secrets,
       wire,

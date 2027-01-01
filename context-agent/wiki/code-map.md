@@ -909,9 +909,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   separate reconcile, while the old publication is still current. On later
   samples the snapshot polls first if it has not yet crossed publication.
   A first read at the terminal head can wait for reconciliation and return
-  fresh data but cannot prove a crossing. The fixture hold parks
+  fresh data but cannot prove a crossing. The prefix fixture hold parks
   `views.reconcile` only after a committed pending handoff, not the earlier
-  witness-edit work. The witness's edit timestamp stays below the separate
+  witness-edit work. The separate `view-reconcile` conversation fixture
+  command holds the same job for a saved judgment in `sources.int.test.ts`.
+  The witness's edit timestamp stays below the separate
   Catch up filter now that the writer publishes Last activity eagerly. The
   shutdown probe takes the canonical Accomplice directory under the fixture
   account home and the fixture's data directory directly (the
@@ -1523,8 +1525,13 @@ job and foreground replay reconcile generated work from that suffix. The separat
   fragments and fills one response buffer in bounded copies.
   For #100, the view writer adds narrowly scoped private provenance at the
   successful terminal rebuild publication and when its existing job settles
-  the dirty views. The transport can drop its read and wait once for that
-  exact provenance, then build a new response through ordinary authorization.
+  the dirty views. `live/providers.ts` selects the same REST provider for
+  readiness and the built-state check. `transport.ts` shares one coalesced
+  committed wake probe across directory, snapshot, preview and emoji REST
+  waiters, without taking the publication permit. A first park can use
+  prefix proof; later parks need ordinary built-state eligibility. One
+  cutoff survives fallback and restarts. Only fresh, fenced turns can
+  prepare and admit responses.
   When shutdown cancels an active REST preparation, the refusal disables
   keep-alive so its connection cannot stall the HTTP drain.
 - `apps/service/src/reference-resolution.ts` resolves normalized preview bodies newest first

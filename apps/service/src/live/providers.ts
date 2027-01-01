@@ -145,33 +145,16 @@ export class LiveProviders {
   hasDirectory(viewId: string) {
     return !!this.#views.get(viewId)?.directory;
   }
+  restProvider(viewId?: string) {
+    return viewId === undefined
+      ? this.#kinds.get('conversation')
+      : this.#views.get(viewId);
+  }
   prepareRest(viewId?: string) {
-    return (
-      viewId === undefined
-        ? this.#kinds.get('conversation')
-        : this.#views.get(viewId)
-    )?.prepareRest;
+    return this.restProvider(viewId)?.prepareRest;
   }
   restReady(db: ReadDatabase, viewId?: string) {
-    const provider =
-      viewId === undefined
-        ? this.#kinds.get('conversation')
-        : this.#views.get(viewId);
-    return provider?.ready?.(db) ?? true;
-  }
-  restHandoff(db: ReadDatabase, viewId?: string) {
-    return (
-      viewId === undefined
-        ? this.#kinds.get('conversation')
-        : this.#views.get(viewId)
-    )?.restHandoff?.(db);
-  }
-  restLag(db: ReadDatabase, viewId?: string) {
-    return (
-      viewId === undefined
-        ? this.#kinds.get('conversation')
-        : this.#views.get(viewId)
-    )?.lag?.(db);
+    return this.restProvider(viewId)?.ready?.(db) ?? true;
   }
   directory(db: ReadDatabase, check: CheckBudget, defer?: boolean) {
     return this.#kinds.get('conversation')?.directory?.(db, check, defer);

@@ -31,6 +31,7 @@ import {
   LiveProviders,
   UnsafeProjection,
   ViewCatchingUp,
+  type LiveProvider,
   type PrepareViewRead,
   type RestViewRead,
 } from './providers.js';
@@ -80,8 +81,8 @@ const turnTargetMs = 12;
 const fullSnapshotTargetMs = 16;
 const previewOptionalMs = 1200;
 const maxPreparing = 16;
-const handoffWaitMs = 750;
-const handoffRequestMs = 2000;
+const restWaitMs = 1300;
+const viewRequestMs = 2000;
 class ViewReadInvalidated extends Error {}
 /** Views were not settled. The detail is logged and holds no content. */
 class ReadinessRefused extends UnsafeProjection {
@@ -89,12 +90,27 @@ class ReadinessRefused extends UnsafeProjection {
     super();
   }
 }
-class HandoffTimeout extends Error {}
-class HandoffPending extends Error {
-  constructor(readonly handoff: ViewHandoff) {
+class ViewRequestTimeout extends Error {}
+class RestWaitExpired extends Error {}
+type WaitState = {
+  databaseId: string;
+  importing: boolean;
+  handoff: ViewHandoff | undefined;
+};
+class RestWaitPending extends Error {
+  constructor(readonly state: WaitState) {
     super();
   }
 }
+type WaitProbe =
+  | { databaseId: string; access: false }
+  | (WaitState & { access: true; settled: boolean; built: boolean });
+type RestWaiter = {
+  provider: LiveProvider;
+  state: WaitState;
+  observe(probe: WaitProbe): void;
+  fail(error: unknown): void;
+};
 function browseGateOpen(db: ReadDatabase) {
   const binding = currentConversationBinding(db);
   return !binding || slackAccessOpen(db, binding.sourceId);
@@ -162,6 +178,9 @@ export class LiveTransport {
   readonly #listeners = new Set<() => void>();
   readonly #streams = new Set<() => void>();
   readonly #preparing = new Set<AbortController>();
+  readonly #restWaiters = new Set<RestWaiter>();
+  #restProbeScheduled = false;
+  readonly #restExpiries = new Map<LiveProvider, object[]>();
   #closed = false;
   #proofFlight: Promise<void> | undefined;
   #proofWork: 'placement' | 'directory' = 'placement';
@@ -169,8 +188,8 @@ export class LiveTransport {
   #continueBrowse(work: 'placement' | 'directory') {
     if (!this.#proofFlight || work === 'directory') this.#proofWork = work;
     if (this.#proofFlight) return this.#proofFlight;
-    const deadline = this.elapsedNow() + handoffRequestMs;
-    const signal = AbortSignal.timeout(handoffRequestMs);
+    const deadline = this.elapsedNow() + viewRequestMs;
+    const signal = AbortSignal.timeout(viewRequestMs);
     const defer = () => {
       throw new BrowseProofPending(this.#proofWork);
     };
@@ -261,6 +280,80 @@ export class LiveTransport {
 
   wake(): void {
     for (const listener of this.#listeners) listener();
+    this.#scheduleRestProbe();
+  }
+
+  #scheduleRestProbe() {
+    if (this.#closed || this.#restProbeScheduled || !this.#restWaiters.size)
+      return;
+    this.#restProbeScheduled = true;
+    setImmediate(() => {
+      // Clear before opening the scope so a wake during observation isn't lost.
+      this.#restProbeScheduled = false;
+      if (this.#closed || !this.#restWaiters.size) return;
+      const waiters = [...this.#restWaiters];
+      // Built-in views (and their directory) share the conversation provider.
+      const provider = waiters[0]!.provider;
+      try {
+        const check = budget(this.workNow(), this.workNow);
+        const probe = this.reader.readCommitted((db): WaitProbe => {
+          const access = browseGateOpen(db);
+          const { databaseId } = readLogHead(db);
+          if (!access) return { databaseId, access };
+          const importing = currentConversationHistoryImport(db);
+          const settled = provider.ready?.(db) ?? true;
+          return {
+            databaseId,
+            access,
+            importing,
+            settled,
+            built: !settled && (provider.reconciling?.(db) ?? false),
+            handoff:
+              !settled &&
+              !importing &&
+              waiters.some(({ state }) => state.handoff)
+                ? provider.restHandoff?.(db)
+                : undefined,
+          };
+        });
+        check();
+        for (const waiter of waiters) waiter.observe(probe);
+      } catch (error) {
+        for (const waiter of waiters) waiter.fail(error);
+      }
+    });
+  }
+
+  #recordRestExpiry(provider: LiveProvider, detail: object) {
+    const batch = this.#restExpiries.get(provider);
+    if (batch) {
+      batch.push(detail);
+      return;
+    }
+    this.#restExpiries.set(provider, [detail]);
+    setImmediate(() => {
+      const expiries = this.#restExpiries.get(provider)!;
+      this.#restExpiries.delete(provider);
+      let lag: ReturnType<NonNullable<LiveProvider['lag']>> | undefined;
+      if (!this.#closed && provider.lag) {
+        try {
+          const check = budget(this.workNow(), this.workNow);
+          const observed = this.reader.readCommitted(provider.lag);
+          check();
+          lag = observed;
+        } catch {
+          // The refusal does not depend on diagnostics.
+        }
+      }
+      for (const expiry of expiries)
+        this.log.warn(
+          {
+            ...expiry,
+            ...(lag && { lagObserved: 'at_or_after_expiry', ...lag }),
+          },
+          'view read not admitted',
+        );
+    });
   }
 
   closeStreams(): void {
@@ -437,13 +530,25 @@ export class LiveTransport {
         : viewId === undefined
           ? 'directory'
           : 'snapshot';
-    let handoffStarted: number | undefined;
-    let handoffWaitedMs: number | undefined;
+    const provider = this.providers.restProvider(viewId);
+    const builtIn =
+      provider?.kind === 'conversation' &&
+      (viewId === undefined || viewIds.includes(viewId));
+    const allSnapshot = previewId === undefined && viewId === 'local-all';
+    let wait:
+      | (WaitState & {
+          started: number;
+          cutoff: number;
+          beganWithHandoff: boolean;
+        })
+      | undefined;
+    let waitedMs: number | undefined;
+    let restart = 0;
     let firstHead: number | undefined;
-    const requestDeadline = started + handoffRequestMs;
+    const requestDeadline = started + viewRequestMs;
     const requestSignal = AbortSignal.any([
       signal,
-      AbortSignal.timeout(handoffRequestMs),
+      AbortSignal.timeout(viewRequestMs),
     ]);
     let waitMs = 0;
     let workMs = 0;
@@ -475,12 +580,9 @@ export class LiveTransport {
         (requestSignal.aborted && !signal.aborted) ||
         this.elapsedNow() >= requestDeadline
       )
-        throw new HandoffTimeout();
+        throw new ViewRequestTimeout();
     };
-    const acquire = async <T>(
-      fn: () => Synchronous<T>,
-      turnSignal = requestSignal,
-    ) => {
+    const acquire = async <T>(fn: () => Synchronous<T>) => {
       const queued = this.elapsedNow();
       checkRequestDeadline();
       try {
@@ -491,7 +593,7 @@ export class LiveTransport {
             checkRequestDeadline();
             return fn();
           },
-          turnSignal,
+          requestSignal,
           route === 'preview_emoji' ? 'emoji' : route,
         );
       } catch (error) {
@@ -499,132 +601,156 @@ export class LiveTransport {
         throw error;
       }
     };
-    const refuseReadiness = (
-      db: ReadDatabase,
-      reason: 'views_unsettled' | 'handoff_replaced' | 'handoff_unready',
-    ) => {
-      if (previewId === undefined && viewId === 'local-all')
-        throw new ViewCatchingUp();
-      throw new ReadinessRefused({
-        reason,
-        importing: !!currentConversationHistoryImport(db),
-        waitedForHandoff: handoffStarted !== undefined,
-        firstHead,
-        ...this.providers.restLag(db, viewId),
-      });
-    };
+    const unavailable = () =>
+      allSnapshot ? new ViewCatchingUp() : new PublicationUnavailable();
     const ready = (
       db: ReadDatabase,
+      current: Fence,
       changed: boolean,
       finish: () => number,
     ) => {
       if (
-        (viewId === undefined || viewIds.includes(viewId)) &&
-        !browseGateOpen(db)
+        ((viewId === undefined || viewIds.includes(viewId)) &&
+          !browseGateOpen(db)) ||
+        (wait && wait.databaseId !== current.databaseId)
       )
         throw new PublicationUnavailable();
       if (!this.providers.restReady(db, viewId)) {
-        if (
-          handoffStarted === undefined &&
-          !currentConversationHistoryImport(db)
-        ) {
-          const handoff = this.providers.restHandoff(db, viewId);
-          if (handoff?.state === 'pending') {
+        if (allSnapshot && current.importing) throw new ViewCatchingUp();
+        if (builtIn) {
+          if (!current.covered) throw new UnprovedBrowseProjection();
+          const proof =
+            !wait && !current.importing
+              ? provider.restHandoff?.(db)
+              : undefined;
+          const handoff =
+            proof?.state === 'pending' &&
+            proof.databaseId === current.databaseId
+              ? proof
+              : undefined;
+          if (handoff || provider.reconciling?.(db)) {
             if (finish() >= maxWorkMs) throw new WorkBudgetExceeded();
-            throw new HandoffPending(handoff);
+            throw new RestWaitPending({
+              databaseId: current.databaseId,
+              importing: current.importing,
+              handoff,
+            });
           }
         }
-        if (!changed) refuseReadiness(db, 'views_unsettled');
+        if (!changed) {
+          if (allSnapshot) throw new ViewCatchingUp();
+          throw new ReadinessRefused({
+            reason: 'views_unsettled',
+            importing: current.importing,
+            waitedForHandoff: wait?.beganWithHandoff ?? false,
+            firstHead,
+            ...provider?.lag?.(db),
+          });
+        }
       }
       if (changed) throw new ViewReadInvalidated();
     };
-    const importInProgress = (db: ReadDatabase) =>
-      previewId === undefined &&
-      viewId === 'local-all' &&
-      currentConversationHistoryImport(db);
 
-    const waitForHandoff = async (handoff: ViewHandoff) => {
-      handoffStarted = this.elapsedNow();
-      checkRequestDeadline();
-      const deadline = Math.min(
-        requestDeadline,
-        handoffStarted + handoffWaitMs,
-      );
-      const timeout = AbortSignal.timeout(Math.ceil(deadline - handoffStarted));
-      const waiting = AbortSignal.any([requestSignal, timeout]);
-      let changed = Promise.withResolvers<void>();
-      const wake = () => changed.resolve();
-      // Register before the first recheck. Settlement always records a
-      // committed wake, including an otherwise empty reconciliation.
-      this.#listeners.add(wake);
-      waiting.addEventListener('abort', wake, { once: true });
+    const park = async (pending: WaitState) => {
+      const now = this.elapsedNow();
+      const state = (wait ??= {
+        ...pending,
+        started: now,
+        cutoff: Math.min(requestDeadline, now + restWaitMs),
+        beganWithHandoff: !!pending.handoff,
+      });
+      state.handoff = pending.handoff;
+      state.importing = pending.importing;
+      checkOpen();
+      if (now >= state.cutoff || requestSignal.aborted)
+        throw new RestWaitExpired();
+      const result = Promise.withResolvers<void>();
+      const cancelWait = () =>
+        result.reject(
+          signal.aborted ? new PublicationUnavailable() : new RestWaitExpired(),
+        );
+      const waiter: RestWaiter = {
+        provider: provider!,
+        state,
+        fail: result.reject,
+        observe: (probe) => {
+          if (signal.aborted) return cancelWait();
+          if (probe.databaseId !== state.databaseId || !probe.access)
+            return result.reject(new PublicationUnavailable());
+          state.importing = probe.importing;
+          if (!probe.settled && allSnapshot && probe.importing)
+            return result.reject(new ViewCatchingUp());
+          if (!probe.settled) {
+            const sameHandoff =
+              state.handoff &&
+              probe.handoff?.state === 'pending' &&
+              probe.handoff.databaseId === state.handoff.databaseId &&
+              probe.handoff.publication === state.handoff.publication;
+            if (!sameHandoff) state.handoff = undefined;
+            if (!state.handoff && !probe.built)
+              return result.reject(
+                allSnapshot
+                  ? new ViewCatchingUp()
+                  : new ReadinessRefused({
+                      reason: 'wait_ineligible',
+                      importing: state.importing,
+                      waitedForHandoff: state.beganWithHandoff,
+                      firstHead,
+                    }),
+              );
+          }
+          if (this.elapsedNow() >= state.cutoff || requestSignal.aborted)
+            return cancelWait();
+          if (probe.settled) result.resolve();
+        },
+      };
+      const timer = setTimeout(cancelWait, Math.ceil(state.cutoff - now));
+      timer.unref();
+      this.#restWaiters.add(waiter);
+      requestSignal.addEventListener('abort', cancelWait, { once: true });
       try {
+        // Register before rechecking, even if settlement won the race between
+        // the admission turn and waiter registration.
+        this.#scheduleRestProbe();
         this.log.debug(
-          { code: 'view_handoff_wait', route },
+          {
+            code: state.handoff
+              ? 'view_handoff_wait'
+              : 'view_reconciliation_wait',
+            route,
+          },
           'waiting for view reconciliation',
         );
         this.fixture?.trace(
           { kind: 'waiting', path: reply.request.url },
           reply,
         );
-        for (;;) {
-          checkOpen();
-          if (waiting.aborted || this.elapsedNow() >= deadline)
-            throw new HandoffTimeout();
-          const next = changed.promise;
-          const settled = await acquire(() => {
-            const { finish } = measure();
-            const result = this.reader.readCommitted((db) => {
-              const ready = this.providers.restReady(db, viewId);
-              if (ready) return true;
-              const current = this.providers.restHandoff(db, viewId);
-              if (
-                current?.databaseId !== handoff.databaseId ||
-                current.publication !== handoff.publication ||
-                currentConversationHistoryImport(db)
-              )
-                return refuseReadiness(db, 'handoff_replaced');
-              if (current.state === 'settled')
-                return refuseReadiness(db, 'handoff_unready');
-              return ready;
-            });
-            if (finish() >= maxWorkMs) throw new WorkBudgetExceeded();
-            return result;
-          }, waiting);
-          if (this.elapsedNow() >= deadline) throw new HandoffTimeout();
-          if (settled) {
-            handoffWaitedMs = this.elapsedNow() - handoffStarted;
-            return;
-          }
-          await next;
-          changed = Promise.withResolvers<void>();
-        }
-      } catch (error) {
-        if (
-          !signal.aborted &&
-          (timeout.aborted || this.elapsedNow() >= deadline)
-        )
-          throw new HandoffTimeout();
-        throw error;
+        await result.promise;
+        checkOpen();
+        waitedMs = this.elapsedNow() - state.started;
+        state.handoff = undefined;
       } finally {
-        this.#listeners.delete(wake);
-        waiting.removeEventListener('abort', wake);
+        clearTimeout(timer);
+        requestSignal.removeEventListener('abort', cancelWait);
+        this.#restWaiters.delete(waiter);
       }
     };
 
     try {
-      for (let restart = 0; restart <= 2;) {
-        const body = new RestBody();
-        let scope: ReadDatabase | undefined;
-        let elapsedInScope: (() => number) | undefined;
-        const target =
-          viewId !== undefined && previewId === undefined
-            ? fullSnapshotTargetMs
-            : turnTargetMs;
-        let fence: Fence | undefined;
-        let plan: RestViewRead | undefined;
-        let catchingUp = false;
+      while (restart <= 2) {
+        let began = false;
+        let pending: WaitState | undefined;
         try {
+          const body = new RestBody();
+          let scope: ReadDatabase | undefined;
+          let elapsedInScope: (() => number) | undefined;
+          const target =
+            viewId !== undefined && previewId === undefined
+              ? fullSnapshotTargetMs
+              : turnTargetMs;
+          let fence: Fence | undefined;
+          let plan: RestViewRead | undefined;
+          let catchingUp = false;
           while (
             !(await acquire(() => {
               const { elapsed, finish } = measure();
@@ -634,14 +760,16 @@ export class LiveTransport {
                 if (fence)
                   ready(
                     db,
+                    current,
                     !sameFence(fence, current) || plan!.expired(),
                     finish,
                   );
                 if (!fence) {
-                  ready(db, false, finish);
+                  ready(db, current, false, finish);
                   if (!current.covered) throw new UnprovedBrowseProjection();
-                  catchingUp = importInProgress(db);
+                  catchingUp = allSnapshot && current.importing;
                   fence = current;
+                  began = true;
                   plan = prepare(
                     () => {
                       if (!scope) throw new Error('View read outside its turn');
@@ -705,12 +833,8 @@ export class LiveTransport {
               const { finish } = measure();
               let chunks: readonly Buffer[] | undefined;
               this.reader.readCommitted((db) => {
-                ready(
-                  db,
-                  !sameFence(fence!, fenceAt(db)) ||
-                    catchingUp !== importInProgress(db),
-                  finish,
-                );
+                const current = fenceAt(db);
+                ready(db, current, !sameFence(fence!, current), finish);
                 if (plan!.finalize) chunks = plan!.finalize(db, data);
               });
               if (plan!.expired()) throw new ViewReadInvalidated();
@@ -727,9 +851,7 @@ export class LiveTransport {
                   path: reply.request.url,
                   firstHead: firstHead!,
                   head: fence!.head,
-                  ...(handoffWaitedMs !== undefined && {
-                    waitedMs: handoffWaitedMs,
-                  }),
+                  ...(waitedMs !== undefined && { waitedMs }),
                 },
                 reply,
               );
@@ -755,7 +877,7 @@ export class LiveTransport {
             responseMs: this.elapsedNow() - started,
             submissionMs,
             ...(plan?.preview && { totalCpuMs, fenceChecks, ...plan.preview }),
-            ...(handoffWaitedMs !== undefined && { handoffWaitedMs }),
+            ...(waitedMs !== undefined && { waitedMs }),
           };
           if (submissionMs >= maxWorkMs)
             this.log.warn(
@@ -769,31 +891,39 @@ export class LiveTransport {
             );
           return;
         } catch (error) {
-          if (error instanceof HandoffPending) {
-            if (fence && restart++ === 2) throw new ViewReadInvalidated();
-            await waitForHandoff(error.handoff);
-            continue;
+          if (error instanceof RestWaitPending) {
+            if (began && restart++ === 2) throw new ViewReadInvalidated();
+            pending = error.state;
+          } else {
+            if (!(error instanceof ViewReadInvalidated) || restart++ === 2)
+              throw error;
           }
-          if (!(error instanceof ViewReadInvalidated)) throw error;
-          if (restart++ === 2) throw error;
-          await yieldTurn();
         }
+        // No staged bytes, generator, or fence from this attempt survive a park.
+        if (pending) await park(pending);
+        else await yieldTurn();
       }
     } catch (error) {
-      if (error instanceof HandoffTimeout) {
+      if (error instanceof RestWaitExpired) {
+        const detail = {
+          code: wait!.handoff
+            ? 'view_handoff_timeout'
+            : 'view_reconciliation_timeout',
+          route,
+          importing: wait!.importing,
+          durationMs: this.elapsedNow() - wait!.started,
+          restarts: restart,
+        };
+        if (wait!.handoff) this.log.warn(detail, 'view read not admitted');
+        else this.#recordRestExpiry(provider!, detail);
+        throw unavailable();
+      }
+      if (error instanceof ViewRequestTimeout) {
         this.log.warn(
-          {
-            code:
-              handoffStarted === undefined
-                ? 'view_request_timeout'
-                : 'view_handoff_timeout',
-            route,
-          },
+          { code: 'view_request_timeout', route },
           'view read not admitted',
         );
-        if (previewId === undefined && viewId === 'local-all')
-          throw new ViewCatchingUp();
-        throw new PublicationUnavailable();
+        throw unavailable();
       }
       if (
         error instanceof WorkBudgetExceeded ||
@@ -839,7 +969,7 @@ export class LiveTransport {
     let tick = false;
     let cancelHeartbeat = () => {};
     let gateTimer: ReturnType<typeof setTimeout> | undefined;
-    const proofDeadline = this.elapsedNow() + handoffRequestMs;
+    const proofDeadline = this.elapsedNow() + viewRequestMs;
     let checkpoint = after;
     const browse = viewIds.some((id) => views.has(id));
 

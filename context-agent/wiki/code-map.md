@@ -1738,8 +1738,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   fresh authenticated HTTP probes. The two integration files keep the cold
   join-heavy/recovery and large-closure cases separate. The large template
   writes normalized pairs; both preview probes require the exact title, text
-  and display Markdown with zero placeholders. They share the bounded retry
-  for temporary refusals and separately allow one retry for partial content
+  and display Markdown with zero placeholders. The exact pin array contains
+  just the proved Places fact with a display label, without a raw ref or an
+  unproved State placeholder. The probes share the bounded retry for temporary
+  refusals and separately allow one retry for partial content
   after a witnessed optional-work cutoff. `tools/verify/parity.test.mjs`
   checks their shard ownership. `browse-preparation.test.ts` models the shipped
   supervisor exit/load policy. Its rotation fixtures pin the older build's

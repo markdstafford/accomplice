@@ -1280,7 +1280,9 @@ test('oversize recovery restores fresh wording, selection and both scroll anchor
     const pane = preview()!;
     expect(pane.textContent).toContain('Participants');
     expect(pane.textContent).toContain('Former name, Juno +2');
-    expect(pane.textContent).toContain('Former excerpt');
+    expect(pane.textContent).toContain(
+      "Accomplice hasn't finished reading this.",
+    );
     list().scrollTop = 23;
     pane.scrollTop = 27;
     await send(service, {
@@ -1305,7 +1307,9 @@ test('oversize recovery restores fresh wording, selection and both scroll anchor
     expect(options()[1]?.textContent).toContain('Current peer');
     expect(options()[1]?.textContent).toContain('Participants: Robin, Juno +2');
     expect(preview()?.textContent).toContain('Current message');
-    expect(preview()?.textContent).toContain('Current excerpt');
+    expect(preview()?.textContent).toContain(
+      "Accomplice hasn't finished reading this.",
+    );
     expect(list().scrollTop).toBe(23);
     expect(preview()?.scrollTop).toBe(27);
     expect(animate).not.toHaveBeenCalled();
@@ -3690,8 +3694,10 @@ test('the browser fixture serves To do, preview pins, and live Done, Mute and Un
   expect(selection()).toContain('Approve launch checklist');
   expect(preview()?.textContent).toContain('The draft is ready for review.');
   expect(
-    [...preview()!.querySelectorAll('dt')].map((el) => el.textContent),
-  ).toEqual(['State', 'Priority']);
+    [...preview()!.querySelectorAll('.ac-ui-conversation-fact-label')].map(
+      (el) => el.textContent?.trim(),
+    ),
+  ).toEqual(['Priority:']);
   await act(async () =>
     preview()?.querySelector<HTMLButtonElement>('[aria-label="Done"]')!.click(),
   );
@@ -4165,6 +4171,40 @@ test('a withdrawn off-view decision leaves the triage rail and tally', async () 
   ).toContain('To do is clear2 done · 0 muted');
   await press('Escape', document.activeElement as HTMLElement);
   expect(document.activeElement).toBe(heading());
+});
+
+test('triage clears preview wording and rail tooltips on a hard content notice without changing the queue', async () => {
+  const { native, fetch, viewFixture } = createSettingsFixture(
+    new URLSearchParams({ orderedHeader: '1' }),
+  );
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('button[aria-label="Triage"]')!
+      .click(),
+  );
+  const triage = host.querySelector<HTMLElement>('[aria-label="Triage item"]')!;
+  expect(triage.textContent).toContain('Confirm which package goes out first');
+  expect(triage.querySelector('[data-conversation-dock] h2')?.textContent).toBe(
+    'Approve launch checklist',
+  );
+  await act(async () => {
+    viewFixture.holdPreview();
+    viewFixture.purgePreview();
+  });
+  expect(viewFixture.previewWaiting()).toBe(true);
+  expect(triage.textContent).toContain('1 of 3');
+  expect(triage.textContent).not.toContain(
+    'Confirm which package goes out first',
+  );
+  expect(triage.querySelector('[data-conversation-dock]')).toBeNull();
+  expect(triage.querySelector('[aria-describedby]')).toBeNull();
+  await act(async () => viewFixture.releasePreview());
+  expect(triage.querySelector('[data-conversation-dock] h2')?.textContent).toBe(
+    'Approve launch checklist',
+  );
 });
 
 test('Catch up triage ignores quick passes and keeps a post-dwell row reachable', async () => {

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import {
   Button,
   IconButton,
@@ -8,7 +8,11 @@ import {
   ListOption,
   OverlayScope,
   NavItem,
-  PreviewProperties,
+  ConversationHeader,
+  ConversationTimeline,
+  PreviewPane,
+  Select,
+  type ConversationFact,
   RowGroup,
   RowList,
   SectionLabel,
@@ -23,6 +27,113 @@ const entries = Array.from({ length: 15 }, (_, i) => ({
   title: 'Sample conversation ' + (i + 1),
   outcome: i < 3 ? ('done' as const) : i === 3 ? ('mute' as const) : undefined,
 }));
+
+const cases = [
+  { value: 'ready', label: 'Ask leads' },
+  { value: 'no-ask', label: 'State leads' },
+  { value: 'pending-ask', label: 'Unfinished ask' },
+  { value: 'pending-state', label: 'Unfinished state' },
+  { value: 'stale', label: 'Stale ask, with another ask' },
+  { value: 'numeric', label: 'Numeric lead' },
+  { value: 'empty-details', label: 'Empty Details' },
+];
+const places = new Map([
+  ['release', { key: 'release', name: '#release', sourceKind: 'slack' }],
+]);
+const sampleDate = Date.UTC(2026, 11, 30, 15);
+function OrderedHeaderSample({ example }: { example: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const sampleId = useId();
+  const ask: ConversationFact = {
+    key: 'topAsk',
+    generated: example !== 'pending-ask',
+    value:
+      example === 'pending-ask'
+        ? "Accomplice hasn't finished reading this."
+        : 'Confirm which package should go out first and whether the release notes should ship with it.',
+    pending: example === 'pending-ask',
+    stale: example === 'stale',
+    ask: true,
+  };
+  const askAbsent = ['no-ask', 'empty-details'].includes(example);
+  const above: ConversationFact[] = [
+    ...(example === 'numeric'
+      ? [{ key: 'messageCount', label: 'Message count', value: '12' }]
+      : []),
+    ...(!askAbsent ? [ask] : []),
+    {
+      key: 'state',
+      value:
+        example === 'pending-state'
+          ? "Accomplice hasn't finished reading this."
+          : 'Waiting for your reply',
+      pending: example === 'pending-state',
+      generated: askAbsent,
+      ...(!askAbsent && example !== 'pending-state' && { label: 'State' }),
+    },
+  ];
+  const details: ConversationFact[] =
+    example === 'empty-details'
+      ? []
+      : [
+          {
+            key: 'whyHeadline',
+            label: 'Why',
+            value: 'The package order has not been decided.',
+          },
+          { key: 'places', label: 'Places', value: '#release' },
+          {
+            key: 'participants',
+            label: 'Participants',
+            value: 'Robin, Juno +2',
+          },
+          ...(example === 'stale'
+            ? [{ ...ask, key: 'extra-ask', label: 'Also asked' }]
+            : []),
+        ];
+  return (
+    <ConversationHeader
+      title="Release checklist for the sample build and the next deployment window"
+      above={above}
+      details={details}
+      actions={
+        <IconButton
+          label="Open in source"
+          variant="ghost"
+          icon={viewIcons.openInSource}
+          hint={{ kind: 'key', keys: ['V'] }}
+        />
+      }
+      expanded={expanded}
+      onExpandedChange={setExpanded}
+    >
+      <ConversationTimeline
+        places={places}
+        preferences={{
+          locale: 'en-US',
+          timeZone: 'UTC',
+          showAvatar: true,
+          showRelativeDate: false,
+          showCalendarDate: true,
+          centerPlace: false,
+          alwaysShowFollowUpTime: true,
+        }}
+        sampleNow={sampleDate}
+        messages={Array.from({ length: 12 }, (_, i) => ({
+          id: sampleId + '-release-' + i,
+          shown: true,
+          author: i % 2 ? 'Juno' : 'Robin',
+          authorKey: i % 2 ? 'juno' : 'robin',
+          placeKey: 'release',
+          at: sampleDate + i * 60_000,
+          body: i
+            ? 'The sample release is still in review.'
+            : 'Which package should go out first?',
+        }))}
+      />
+    </ConversationHeader>
+  );
+}
 
 /** Its own scope, so the notice uses this specimen's place and no other's. */
 function NoticeSpecimen({ children }: { children: ReactNode }) {
@@ -50,6 +161,7 @@ function NoticeSpecimen({ children }: { children: ReactNode }) {
 }
 
 export function GroupedViewsSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
+  const [example, setExample] = useState('ready');
   return (
     <section
       aria-label={`Grouped views, pins and triage specimens (${scheme})`}
@@ -85,10 +197,20 @@ export function GroupedViewsSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
         <NavItem count={0}>All</NavItem>
         <NavItem>All conversations</NavItem>
       </nav>
+      <Select
+        label="Conversation header example"
+        value={example}
+        onValueChange={setExample}
+        options={cases}
+      />
+      <div className="ui-lab-open-conversation" data-mode="list">
+        <PreviewPane aria-label="List preview example">
+          <OrderedHeaderSample example={example} />
+        </PreviewPane>
+      </div>
       <div className="ui-lab-triage-narrow">
         <NoticeSpecimen>
           <TriagePanel
-            place="#release"
             label={`Triage item (${scheme})`}
             messagesLabel={`Conversation messages (${scheme})`}
             entries={entries}
@@ -107,20 +229,14 @@ export function GroupedViewsSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
               </TriageActions>
             }
           >
-            <div className="ac-ui-triage-title">
-              <h4>Review the release notes</h4>
-              <IconButton
-                label="Open in source"
-                variant="ghost"
-                icon={viewIcons.openInSource}
-                hint={{ kind: 'key', keys: ['V'] }}
-              />
-            </div>
-            <PreviewProperties
-              pins={[{ label: 'State', value: 'Ready for review' }]}
-            />
+            <OrderedHeaderSample example={example} />
           </TriagePanel>
         </NoticeSpecimen>
+      </div>
+      <div className="ui-lab-open-conversation" data-mode="reading">
+        <PreviewPane aria-label="Reading mode example">
+          <OrderedHeaderSample example={example} />
+        </PreviewPane>
       </div>
       <NoticeSpecimen>
         <TriageCompletion

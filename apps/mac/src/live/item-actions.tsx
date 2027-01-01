@@ -7,6 +7,7 @@ import {
 } from 'react';
 import {
   shortcutAction,
+  defaultPreviewDetails,
   type ItemPreview,
   type ItemRef,
   type ShortcutOverrides,
@@ -18,8 +19,6 @@ import {
   ActionFailure,
   Badge,
   IconButton,
-  PreviewHeader,
-  PreviewProperties,
   SelectValue,
   Tag,
   ToastStack,
@@ -39,6 +38,8 @@ import {
   type TimelineEnvironment,
 } from './conversation-timeline.js';
 import { occurrenceKey, type Occurrence } from './occurrences.js';
+import { headerFacts, OpenConversation } from './conversation-header.js';
+import type { PreviewAnchorMemory } from './scroll-anchor.js';
 import { itemKey } from './reducer.js';
 import {
   accessIsCurrent,
@@ -68,6 +69,7 @@ type Failure = {
 };
 type PreviewValue = {
   stamp: string;
+  fields: ReadonlySet<string>;
   documentStamp: string;
   preview: ItemPreview;
   profileEpoch: number | undefined;
@@ -261,6 +263,7 @@ export function useItemActions({
     controller?.state.get ?? getEmpty,
   );
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const previewMemory: PreviewAnchorMemory = useRef(undefined);
   const opened = useRef<string | undefined>(undefined);
   const consumedDwell = useRef<number | undefined>(undefined);
   const binding =
@@ -297,16 +300,38 @@ export function useItemActions({
     (live?.previewResetAt ?? '') +
     ':' +
     (purgeAt ?? '');
-  const stamp =
+  const anchorScope = JSON.stringify([
+    session?.id,
+    live?.viewId,
+    key,
+    key && live?.withdrawnAt.get(key),
+    live?.previewResetAt,
+    purgeAt,
+  ]);
+  const profileEpoch =
+    timeline?.profile.held === false ? timeline.profile.epoch : undefined;
+  const contentStamp =
     documentStamp +
     ':' +
     (live?.previewContentAt ?? '') +
     ':' +
     (key ? (live?.projection.invalidations?.get(key) ?? '') : '') +
     ':' +
-    JSON.stringify(preset?.definition.pinnedPreviewProperties) +
+    reload +
     ':' +
-    reload;
+    choiceRead +
+    ':' +
+    (profileEpoch ?? '');
+  // These fields are already part of every preview projection (Top ask is
+  // assembled from asks, not from a pin). Only a newly requested field needs
+  // a read; omitted fields from a checked response still count as checked.
+  const requested = (preset?.definition.pinnedPreviewProperties ?? []).filter(
+    (name) => !['title', 'topAsk', ...defaultPreviewDetails].includes(name),
+  );
+  const missing = requested.filter(
+    (name) => preview?.stamp !== contentStamp || !preview.fields.has(name),
+  );
+  const stamp = contentStamp + ':' + JSON.stringify(missing.sort());
   const current =
     preview?.documentStamp === documentStamp &&
     selection &&
@@ -316,16 +341,21 @@ export function useItemActions({
       ? preview.preview
       : undefined;
   // Retaining the document is presentation only, not permission to act.
-  const fresh = preview?.stamp === stamp ? current : undefined;
-  const profileEpoch =
-    timeline?.profile.held === false ? timeline.profile.epoch : undefined;
+  const fresh =
+    preview?.stamp === contentStamp && !missing.length ? current : undefined;
   useLayoutEffect(() => {
+    if (
+      live &&
+      (key || live.previewResetAt !== undefined) &&
+      previewMemory.current?.scope !== anchorScope
+    )
+      previewMemory.current = undefined;
     setPreview((value) =>
       value?.documentStamp === documentStamp && !previewHeld
         ? value
         : undefined,
     );
-  }, [documentStamp, previewHeld]);
+  }, [anchorScope, documentStamp, key, live, previewHeld, previewMemory]);
   const documentScope = current
     ? JSON.stringify([documentStamp, current.marker])
     : undefined;
@@ -426,7 +456,15 @@ export function useItemActions({
   }, [session, binding]);
 
   useEffect(() => {
-    if (!selection || !live || previewHeld || !session || !row || !shown)
+    if (
+      fresh ||
+      !selection ||
+      !live ||
+      previewHeld ||
+      !session ||
+      !row ||
+      !shown
+    )
       return;
     const controller = new AbortController();
     const profile = timeline?.profile.read();
@@ -463,7 +501,8 @@ export function useItemActions({
           )
         ) {
           setPreview({
-            stamp,
+            stamp: contentStamp,
+            fields: new Set(requested),
             documentStamp,
             preview: detail,
             profileEpoch: admittedEpoch,
@@ -1004,15 +1043,34 @@ export function useItemActions({
 
   const previewNode =
     current && row ? (
-      <>
-        {!triage && (
-          <PreviewHeader
-            overflow={{
-              items: [...previewActions, undoItem('preview')],
-              focusOwner: stamp,
-              onFocusFallback: onPreviewFocusFallback,
-            }}
-            actions={previewActions.map(
+      <OpenConversation
+        key={documentStamp}
+        scope={anchorScope}
+        marker={current.marker}
+        memory={previewMemory}
+        title={current.title}
+        {...headerFacts(current, preset, shownProperty)}
+        overflow={
+          triage
+            ? undefined
+            : {
+                items: [...previewActions, undoItem('preview')],
+                focusOwner: documentStamp,
+                onFocusFallback: onPreviewFocusFallback,
+              }
+        }
+        actions={
+          triage ? (
+            <IconButton
+              variant="ghost"
+              icon={icons.openInSource}
+              label={shortcutAction('openInSource').label}
+              {...(shortcuts ? controlHint(shortcuts, 'openInSource') : {})}
+              disabled={!openSource || !current.links.length}
+              onClick={() => openInSource(row)}
+            />
+          ) : (
+            previewActions.map(
               ({
                 id,
                 icon,
@@ -1036,56 +1094,10 @@ export function useItemActions({
                     : { pressed: checked, onPressedChange: onSelect })}
                 />
               ),
-            )}
-          >
-            {current.place && <bdi>{current.place}</bdi>}
-          </PreviewHeader>
-        )}
-        {triage ? (
-          <div className="ac-ui-triage-title">
-            <h2 dir="auto">{current.title}</h2>
-            <IconButton
-              variant="ghost"
-              icon={icons.openInSource}
-              label={shortcutAction('openInSource').label}
-              {...(shortcuts ? controlHint(shortcuts, 'openInSource') : {})}
-              disabled={!openSource || !current.links.length}
-              onClick={() => openInSource(row)}
-            />
-          </div>
-        ) : (
-          <h2 dir="auto">{current.title}</h2>
-        )}
-        <PreviewProperties
-          pins={current.pins
-            .filter((p) => p.property !== 'title')
-            .flatMap((p) => {
-              const definition = preset?.catalog.find(
-                (c) => c.property === p.property,
-              );
-              const value = shownProperty(p, definition);
-              return value
-                ? [{ label: definition?.label ?? p.property, value }]
-                : [];
-            })}
-        />
-        {current.attention?.state !== 'pending' &&
-          current.attention?.headline &&
-          !current.pins.some(
-            (p) => p.property === 'whyHeadline' && p.state === 'set',
-          ) && <p>{current.attention.headline}</p>}
-        {current.asks?.state === 'set' &&
-          current.asks.value
-            .filter(
-              (ask) =>
-                !current.pins.some(
-                  (pin) =>
-                    pin.property === 'topAsk' &&
-                    pin.state === 'set' &&
-                    pin.value === ask.text,
-                ),
             )
-            .map((ask) => <p key={ask.id}>{ask.text}</p>)}
+          )
+        }
+      >
         {linkFailure !== undefined && linkFailure === documentScope && (
           <ActionFailure action="open link" />
         )}
@@ -1126,7 +1138,7 @@ export function useItemActions({
             focusFallback={onPreviewFocusFallback}
           />
         )}
-      </>
+      </OpenConversation>
     ) : previewFailed === stamp && selection ? (
       <ActionFailure
         action="load preview"

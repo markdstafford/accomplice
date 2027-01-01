@@ -373,9 +373,7 @@ export function MacShell({
   const previewId = useId();
   const [previewShown, setPreviewShown] = useState(true);
   const [preview, setPreview] = useState<HTMLElement | null>(null);
-  const previewPort = useRef<HTMLElement | null>(null);
   const attachPreview = useCallback((node: HTMLElement | null) => {
-    previewPort.current = node;
     setPreview(node);
   }, []);
   const [listPane, setListPane] = useState<HTMLDivElement | null>(null);
@@ -918,7 +916,6 @@ export function MacShell({
             key={`${connection.session?.id}:${viewIdentity ?? ''}`}
             session={connection.session}
             previewShown={previewShown}
-            previewPort={previewPort}
             openSource={openSource}
             openMarkdownLink={openMarkdownLink}
             timeline={timeline}

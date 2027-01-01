@@ -92,7 +92,6 @@ export function ScratchList({
   shortcuts,
   session,
   previewShown,
-  previewPort,
   openSource,
   openMarkdownLink,
   timeline,
@@ -114,7 +113,6 @@ export function ScratchList({
   shortcuts?: ShortcutOverrides;
   session?: Session | undefined;
   previewShown?: boolean;
-  previewPort?: RefObject<HTMLElement | null>;
   openSource?: ((url: string) => Promise<void>) | undefined;
   openMarkdownLink?: ((url: string) => Promise<void>) | undefined;
   timeline?: TimelineEnvironment | undefined;
@@ -708,19 +706,7 @@ export function ScratchList({
       port={() => list.current}
       kind="list"
     >
-      <ScrollAnchor
-        scope={
-          databaseChanged
-            ? undefined
-            : selectedRow
-              ? itemKey(selectedRow.itemRef)
-              : selectedItem
-        }
-        port={() => previewPort?.current ?? null}
-        kind="preview"
-      >
-        {children}
-      </ScrollAnchor>
+      {children}
     </ScrollAnchor>
   );
   if (!live || !keys || !rows) return pane();

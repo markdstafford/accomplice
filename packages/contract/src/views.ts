@@ -38,7 +38,13 @@ export const sortKey = z.strictObject({
 });
 const properties = z.array(propertyName).max(32);
 export const defaultPreviewWidth = 0.44;
-export const viewDefinition = z.strictObject({
+export const defaultPreviewDetails = [
+  'whyHeadline',
+  'places',
+  'participants',
+  'topics',
+] as const;
+const viewShape = z.strictObject({
   id: identifier,
   ownerId: identifier,
   itemKind: identifier,
@@ -49,15 +55,22 @@ export const viewDefinition = z.strictObject({
   hideEmptyGroups: z.boolean().optional(),
   rowProperties: properties,
   pinnedPreviewProperties: properties,
+  previewFold: z.int().min(0).max(32).optional(),
   pinned: z.boolean(),
   shipped: z.boolean(),
   previewWidth: z.number().gt(0).lt(1).optional(),
 });
-export const viewPatch = viewDefinition
+export const viewDefinition = viewShape.refine(
+  ({ previewFold, pinnedPreviewProperties }) =>
+    previewFold === undefined || previewFold <= pinnedPreviewProperties.length,
+  { path: ['previewFold'], message: 'Details divider is outside the order' },
+);
+export const viewPatch = viewShape
   .pick({
     sort: true,
     rowProperties: true,
     pinnedPreviewProperties: true,
+    previewFold: true,
     previewWidth: true,
     hideEmptyGroups: true,
     pinned: true,

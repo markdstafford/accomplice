@@ -1572,6 +1572,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
   each shortcode is a separate atomic token even when adjacent to prose or another shortcode.
   Compact wording shares the reference/destination walk without Markdown serialization.
   The same read-attempt name cache serves preview headings, pins and the timeline.
+  For #159, `view-rest.ts` also stages ordered pins and the fixed Details defaults.
+  `asks/view-read.ts` keeps unproved/withdrawn asks null and hands only checked ledger
+  descriptions and their private formats to the projector. `headerProjection` projects
+  normalized wording or resolves literal mentions against paced cohort account witnesses.
+  Named facts pass only permitted names and remainder counts, not reference payloads.
 - Migration 0042 extends the existing fence; Store's `preview-content-changes.ts`
   uses TEMP triggers with transaction-local keys and compares former and current
   rows for changed pairs against recorded item invalidations. Unplaced bodies
@@ -1649,9 +1654,13 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `triage-mode.tsx` refreshes session-local titles from authorized rows and previews and owns
   revalidation, item entry focus and dispatch. It counts visits, so the dwell records one open per
   visit however often the view reloads. The UI package’s `triage.tsx` measures rail capacity
-  from the available height and circle pitch. Only the thread scrolls between header and actions.
-  The synthetic live-view stream mirrors service heartbeats so idle previews stay connected. `view-settings.tsx`
-  saves Group, Hide empty groups and Pin. `shell/mac-shell.tsx` owns focus return, navigation
+  from the available height and circle pitch. The shared conversation opening and thread
+  scroll between progress and decisions. The synthetic live-view stream mirrors service
+  heartbeats so idle previews stay connected. `view-settings.tsx` saves Group, Hide empty
+  groups, Pin and the ordered Shown when open split. `conversation-header.tsx` assembles
+  admitted fields in confirmed order, while `scroll-anchor.tsx` handles the disclosure,
+  compact viewport, focus and the opaque position across an ordinary hold.
+  `shell/mac-shell.tsx` owns focus return, navigation
   origin and splitters; `shell/views-column.tsx` uses the live directory for pin shortcuts.
   `settings/time-zone.ts` reports an absent or changed OS zone and exposes the effective zone
   from accepted config reads and confirmed reports. It falls back to the OS zone until configured

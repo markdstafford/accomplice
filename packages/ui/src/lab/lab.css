@@ -415,3 +415,9 @@
 .ui-lab-triage-narrow .ac-ui-triage-panel {
   block-size: 360px;
 }
+.ui-lab-open-conversation .ac-ui-preview-pane {
+  block-size: 360px;
+}
+.ui-lab-open-conversation[data-mode='list'] {
+  max-inline-size: 360px;
+}

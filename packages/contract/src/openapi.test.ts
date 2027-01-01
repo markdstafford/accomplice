@@ -3,6 +3,35 @@ import { z } from 'zod';
 import { routes, validateReply, type RouteDefinition } from './routes.js';
 import { checkCompatibility } from './compatibility.js';
 import { projectOpenApi } from './openapi.js';
+import { viewDefinition, viewPatch } from './views.js';
+
+test('the optional preview fold counts stored entries, including Title', () => {
+  const legacy = {
+    id: 'local-all',
+    ownerId: 'local',
+    itemKind: 'conversation',
+    name: 'All',
+    sort: [],
+    rowProperties: ['title'],
+    pinnedPreviewProperties: ['title', 'state'],
+    pinned: false,
+    shipped: true,
+  };
+  expect(viewDefinition.parse(legacy)).toEqual(legacy);
+  for (const previewFold of [0, 1, 2])
+    expect(viewDefinition.parse({ ...legacy, previewFold }).previewFold).toBe(
+      previewFold,
+    );
+  for (const previewFold of [-1, 0.5, 3])
+    expect(viewDefinition.safeParse({ ...legacy, previewFold }).success).toBe(
+      false,
+    );
+  expect(viewPatch.parse({ previewFold: 0 })).toEqual({ previewFold: 0 });
+  expect(viewPatch.safeParse({ previewFold: 0.5 }).success).toBe(false);
+  const schemas = projectOpenApi('released').components.schemas;
+  expect(schemas.patchView_200!.required).not.toContain('previewFold');
+  expect(schemas.patchView_200!.properties!.previewFold!.type).toBe('integer');
+});
 
 test('health rejects legacy, unversioned and status-mismatched replies', () => {
   const ready = {

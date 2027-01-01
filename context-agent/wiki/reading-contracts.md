@@ -14,3 +14,40 @@ design. Check the code for implementation status.
 - The final design review supersedes the early prototype. Check Reading for navigation,
   triage recovery and block controls. The labeled place divider needs reconciliation with
   design-system rule 5 in the design lab before implementation.
+
+## Ordered conversation opening (#159)
+
+- `previewFold` counts stored entries, including Title, and is bounded by the **merged**
+  order in the strict definition schema. Absence means the full order is above the line.
+  Only new built-ins get explicit defaults. A preview settings edit publishes settings,
+  not a placement rebuild. No read or startup repairs saved omissions.
+- The exact preview stages only ordered fields, Title, fixed Details defaults and the checked
+  ask ledger. Current-route, supported attention supplies Why; admitted ask snapshots
+  distinguish pending, empty and withheld, with withheld projected to null. Asks match by
+  ID. Only the stored `normalized-v1` format runs the shared display projection. Literal
+  title/legacy mentions require a readable cohort account witness and current name permission.
+  Lookup batches are capped at 32, using attempt-local names, with no row-path changes.
+- The app splits the confirmed definition rather than pin response order. Preview field
+  coverage includes successfully checked omissions, so divider/reorder-only changes reuse
+  the admitted pins. New fields use the normal fenced request; retained text alone cannot
+  authorize actions and a hard notice unmounts the full opening. Triage also clears
+  affected cached rail wording without changing the queue.
+- `OpenConversation` is the admitted list/triage wrapper; the design lab uses the
+  same shared `ConversationHeader` in a reading specimen. `ScrollAnchor` owns preview
+  compensation across the opening and timeline. Deliberate disclosure uses the real
+  toggle; passive layout uses the first visible message below the measured dock, or a
+  visible header row. Only opaque geometry can survive ordinary snapshot recovery, and
+  a changed database, withdrawal or hard preview barrier prevents restoration.
+
+### Local verification
+
+- Built the service, Mac web app and design lab. Ran the OpenAPI artifact and released
+  baseline checks, changed-file lint, and affected type checks. Focused test files ran
+  separately: contract, SDK, store release floor, Views, Asks, shared UI, fenced preview
+  and reference reads, Mac header and app.
+- The focused Chromium test built its synthetic fixture but could not launch:
+  macOS denied Chromium's Mach port registration. Real-browser focus, short-window
+  geometry and the browser matrix remain to be checked on a host that allows Chromium.
+  The full verifier was not run: this slice allows only one test file per invocation;
+  candidate static-unit setup also requires a clean checkout. Full integration,
+  native-mac and packaging were not run. No installed service or data was used.

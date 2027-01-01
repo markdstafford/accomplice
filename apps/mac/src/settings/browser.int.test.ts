@@ -1265,7 +1265,9 @@ test.each(
         .getByRole('heading', { name: 'Approve launch checklist' })
         .waitFor();
       await preview.getByText('The draft is ready for review.').waitFor();
-      near((await preview.locator('dt').first().boundingBox())!.width, 72);
+      expect(await preview.locator('[data-header-row="state"]').count()).toBe(
+        1,
+      );
       const listBox = (await list.boundingBox())!;
       const previewBox = (await preview.boundingBox())!;
       if (width === 680)
@@ -2703,6 +2705,139 @@ test('J and K navigate the first view on launch and after reload without a click
     await page.close();
   }
 });
+
+test.each([
+  ['light', 'compact', 1260],
+  ['dark', 'regular', 720],
+] as const)(
+  'ordered preview keeps reading position and purges a withdrawn header (%s, %s)',
+  async (scheme, density, width) => {
+    const page = await browser.newPage({
+      viewport: { width, height: 740 },
+      reducedMotion: 'reduce',
+    });
+    page.setDefaultTimeout(5000);
+    try {
+      await open(page, scheme, density, 'inter', { orderedHeader: '1' });
+      const preview = page.getByRole('region', { name: 'Preview' });
+      const title = preview.getByRole('heading', {
+        name: 'Approve launch checklist',
+      });
+      const toggle = preview.getByRole('button', {
+        name: 'Details',
+        exact: true,
+      });
+      const why = preview.getByText('Check the release order.', {
+        exact: true,
+      });
+      await title.waitFor();
+      await expect
+        .poll(() => preview.evaluate((node) => node.scrollTop))
+        .toBe(0);
+      await toggle.click();
+      await why.waitFor();
+      expect(await preview.evaluate((node) => node.scrollTop)).toBe(0);
+      expect(
+        await toggle.evaluate((node) => node === document.activeElement),
+      ).toBe(true);
+      await toggle.press('Enter');
+      await why.waitFor({ state: 'hidden' });
+      expect(
+        await toggle.evaluate((node) => node === document.activeElement),
+      ).toBe(true);
+      await toggle.press('Enter');
+      await why.waitFor();
+
+      const list = page.getByRole('listbox', { name: 'Conversations' });
+      await list.press('.');
+      await page.getByRole('button', { name: /^Properties/ }).click();
+      await page.getByRole('button', { name: /Shown when open/ }).click();
+      const search = page.getByRole('textbox', { name: 'Search properties' });
+      const up = page.getByRole('button', { name: 'Move Details up' });
+      await search.fill('state');
+      expect(await up.count()).toBe(0);
+      await search.clear();
+      await page
+        .getByText('Title (always shown at the top)', { exact: true })
+        .waitFor();
+      const reads = await page.evaluate(() =>
+        window.viewFixture.previewReads(),
+      );
+      await up.press('Enter');
+      await expect
+        .poll(() =>
+          preview
+            .locator('[data-conversation-details] [data-header-row="state"]')
+            .count(),
+        )
+        .toBe(1);
+      expect(await up.evaluate((node) => node === document.activeElement)).toBe(
+        true,
+      );
+      expect(await page.evaluate(() => window.viewFixture.previewReads())).toBe(
+        reads,
+      );
+      expect(await toggle.getAttribute('aria-expanded')).toBe('true');
+      await page.keyboard.press('Escape');
+
+      const messageOffset = (id?: string) =>
+        preview.evaluate((node, item) => {
+          const dock = node.querySelector(
+            '[data-conversation-dock][data-compact]',
+          )!;
+          const top =
+            node.getBoundingClientRect().top +
+            dock.getBoundingClientRect().height;
+          const message = [
+            ...node.querySelectorAll('[id^="message-ordered-"]'),
+          ].find((row) =>
+            item ? row.id === item : row.getBoundingClientRect().bottom > top,
+          )!;
+          return {
+            id: message.id,
+            offset: message.getBoundingClientRect().top - top,
+          };
+        }, id);
+      await preview.evaluate((node) => {
+        node.scrollTop = 560;
+      });
+      await preview.locator('[data-conversation-dock][data-compact]').waitFor();
+      expect(await title.count()).toBe(1);
+      const anchor = await messageOffset();
+      const late = 'A later detail changed the reviewed wording. '
+        .repeat(12)
+        .trim();
+      await page.evaluate((value) => window.viewFixture.changeWhy(value), late);
+      await preview.getByText(late, { exact: true }).waitFor();
+      expect(
+        Math.abs((await messageOffset(anchor.id)).offset - anchor.offset),
+      ).toBeLessThanOrEqual(1);
+
+      await page.evaluate(() => {
+        window.viewFixture.holdPreview();
+        window.viewFixture.changeWhy(
+          'This late reply must not restore the old header.',
+        );
+      });
+      await page.waitForFunction(() => window.viewFixture.previewWaiting());
+      await page.evaluate(() => window.viewFixture.withdraw(0));
+      await title.waitFor({ state: 'detached' });
+      expect(await preview.getByText(late, { exact: true }).count()).toBe(0);
+      await page.evaluate(() => window.viewFixture.releasePreview());
+      await preview
+        .getByRole('heading', { name: 'Review deployment notes' })
+        .waitFor();
+      expect(await title.count()).toBe(0);
+      expect(
+        await preview
+          .getByText('This late reply must not restore the old header.')
+          .count(),
+      ).toBe(0);
+    } finally {
+      await page.close();
+    }
+  },
+);
 
 test('All keeps its list, selection, preview and scroll until coverage is held', async () => {
   const page = await browser.newPage({

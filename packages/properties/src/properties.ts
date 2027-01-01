@@ -1859,6 +1859,8 @@ export function readLastKnownMaterials(
   const batch = readMaterials(db, refs);
   return {
     capture: (ref: string) => captureExternal(db, ref, false, true, batch),
+    accessible: (entry: MaterialEvidence) =>
+      isAccessible(db, entry, true, true, batch),
     /** Distinguish a known withdrawal from material never acquired. */
     revoked: (ref: string) => {
       const row = batch.material(ref);

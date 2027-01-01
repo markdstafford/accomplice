@@ -98,6 +98,7 @@ export function createSettingsFixture(
   const viewFixture = createLiveViewsFixture(
     query.has('longAll') ? 32 : query.has('longTriage') ? 9 : 0,
     query.has('emptyTodo'),
+    query.has('orderedHeader'),
   );
   const config = new Map<string, ConfigRecordResponse>();
   function set(key: string, value: ConfigRecordResponse['value']) {

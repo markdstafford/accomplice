@@ -13,10 +13,12 @@ import {
   ExternalLink,
   ScanLine,
   Undo2,
+  Sparkle,
 } from 'lucide-react';
 import {
   useCallback,
   useContext,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -217,16 +219,20 @@ export function ViewSwitcher({
 
 export function PreviewHeader({
   children,
+  title,
   actions,
   overflow,
 }: {
-  children: ReactNode;
+  children?: ReactNode;
+  title?: string;
   actions: ReactNode;
-  overflow?: {
-    items: readonly MenuItem[];
-    focusOwner: string;
-    onFocusFallback?: (() => void) | undefined;
-  };
+  overflow?:
+    | {
+        items: readonly MenuItem[];
+        focusOwner: string;
+        onFocusFallback?: (() => void) | undefined;
+      }
+    | undefined;
 }) {
   const narrow = useContext(PreviewOverflow);
   const more = useRef<HTMLButtonElement>(null);
@@ -264,7 +270,13 @@ export function PreviewHeader({
   });
   return (
     <div className="ac-ui-preview-heading">
-      <span>{children}</span>
+      {title === undefined ? (
+        <span>{children}</span>
+      ) : (
+        <h2 dir="auto" data-header-row="title">
+          {title}
+        </h2>
+      )}
       <div>
         {overflow
           ? !narrow && (
@@ -288,6 +300,199 @@ export function PreviewHeader({
           />
         )}
       </div>
+    </div>
+  );
+}
+
+export type ConversationFact = {
+  key: string;
+  value: string;
+  label?: string;
+  generated?: boolean;
+  pending?: boolean;
+  stale?: boolean;
+  ask?: boolean;
+};
+
+function Fact({
+  fact,
+  compact = false,
+}: {
+  fact: ConversationFact;
+  compact?: boolean;
+}) {
+  return (
+    <div
+      className="ac-ui-conversation-fact"
+      data-ask={fact.ask || undefined}
+      data-pending={fact.pending || undefined}
+      data-compact-fact={compact || undefined}
+      aria-hidden={compact || undefined}
+      {...(!compact && { 'data-header-row': fact.key })}
+    >
+      {fact.generated && (
+        <>
+          <Sparkle className="ac-ui-conversation-spark" aria-hidden="true" />
+          <span className="ac-ui-conversation-generated-label">
+            Generated:{' '}
+          </span>
+        </>
+      )}
+      <span className="ac-ui-conversation-fact-wording">
+        {fact.label && (
+          <span className="ac-ui-conversation-fact-label">{fact.label}: </span>
+        )}
+        <bdi>{fact.value}</bdi>
+      </span>
+      {fact.stale && (
+        <>
+          {' '}
+          <span className="ac-ui-conversation-stale">May be out of date</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+type HeaderMeasure =
+  | '--ac-conversation-title-height'
+  | '--ac-conversation-dock-height'
+  | '--ac-conversation-focus-inset';
+function headerGeometry(
+  node: HTMLElement,
+  name: HeaderMeasure,
+  measured?: number,
+) {
+  if (measured === undefined) {
+    // eslint-disable-next-line accomplice-style/no-one-off -- Clear the measured focus inset when the dock leaves.
+    node.style.removeProperty(name);
+  } else {
+    // eslint-disable-next-line accomplice-style/no-one-off -- A measured scrollport dimension feeds library-owned layout, not a style choice.
+    node.style.setProperty(name, measured + 'px');
+  }
+}
+
+/** Measure the single title/actions row in its expanded and docked layouts. */
+export function syncConversationHeader(port: HTMLElement, remeasure = false) {
+  const dock = port.querySelector<HTMLElement>('[data-conversation-dock]');
+  if (!dock) return;
+  const opening = dock.parentElement!;
+  const compact = dock.dataset.compact === 'true';
+  const y = port.scrollTop;
+  if (!compact || remeasure) {
+    dock.removeAttribute('data-compact');
+    const full = dock.getBoundingClientRect().height;
+    headerGeometry(opening, '--ac-conversation-title-height', full);
+  }
+  const full =
+    parseFloat(
+      opening.style.getPropertyValue('--ac-conversation-title-height'),
+    ) || 0;
+  const edge = port.getBoundingClientRect().top + port.clientTop;
+  const start = opening.getBoundingClientRect().top - edge + port.scrollTop;
+  if (y > 0 && full > 0 && y >= start + full) {
+    if (!compact || remeasure) {
+      dock.dataset.compact = 'true';
+      const height = dock.getBoundingClientRect().height;
+      headerGeometry(opening, '--ac-conversation-dock-height', height);
+      headerGeometry(port, '--ac-conversation-focus-inset', height);
+    }
+  } else if (compact) {
+    dock.removeAttribute('data-compact');
+    headerGeometry(port, '--ac-conversation-focus-inset');
+  }
+  if (port.scrollTop !== y) port.scrollTop = y;
+}
+
+export function ConversationHeader({
+  title,
+  above,
+  details,
+  actions,
+  overflow,
+  expanded,
+  onExpandedChange,
+  children,
+}: {
+  title: string;
+  above: readonly ConversationFact[];
+  details: readonly ConversationFact[];
+  actions: ReactNode;
+  overflow?: Parameters<typeof PreviewHeader>[0]['overflow'];
+  expanded: boolean;
+  onExpandedChange: (value: boolean) => void;
+  children?: ReactNode;
+}) {
+  const opening = useRef<HTMLDivElement>(null);
+  const detailsId = useId();
+  useLayoutEffect(() => {
+    const region = opening.current;
+    const port = region?.closest<HTMLElement>('[data-preview-scrollport]');
+    if (!region || !port) return;
+    const scroll = () => syncConversationHeader(port);
+    const resize = () => syncConversationHeader(port, true);
+    resize();
+    port.addEventListener('scroll', scroll, { passive: true });
+    const observer =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(resize)
+        : undefined;
+    observer?.observe(port);
+    return () => {
+      observer?.disconnect();
+      port.removeEventListener('scroll', scroll);
+      headerGeometry(port, '--ac-conversation-focus-inset');
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const port = opening.current?.closest<HTMLElement>(
+      '[data-preview-scrollport]',
+    );
+    if (port) syncConversationHeader(port, true);
+  }, [title, above, actions]);
+  const [lead, ...facts] = above;
+  const ask = above.find((fact) => fact.ask && !fact.pending);
+  return (
+    <div className="ac-ui-conversation-opening" ref={opening}>
+      <div className="ac-ui-conversation-dock" data-conversation-dock="">
+        <PreviewHeader title={title} actions={actions} overflow={overflow} />
+        {ask && <Fact fact={ask} compact />}
+      </div>
+      <div className="ac-ui-conversation-title-space" aria-hidden="true" />
+      {lead && (
+        <div className="ac-ui-conversation-lead">
+          <Fact fact={lead} />
+        </div>
+      )}
+      {facts.length > 0 && (
+        <div className="ac-ui-conversation-facts">
+          {facts.map((fact) => (
+            <Fact key={fact.key} fact={fact} />
+          ))}
+        </div>
+      )}
+      {details.length > 0 && (
+        <div className="ac-ui-conversation-details">
+          <Button
+            variant="ghost"
+            aria-expanded={expanded}
+            aria-controls={detailsId}
+            data-header-row="details"
+            onClick={({ currentTarget }) => {
+              currentTarget.focus({ preventScroll: true });
+              onExpandedChange(!expanded);
+            }}
+          >
+            <Icon icon={expanded ? ChevronDown : ChevronRight} />
+            Details
+          </Button>
+          <div id={detailsId} hidden={!expanded} data-conversation-details="">
+            {expanded &&
+              details.map((fact) => <Fact key={fact.key} fact={fact} />)}
+          </div>
+        </div>
+      )}
+      {children}
     </div>
   );
 }
@@ -407,15 +612,18 @@ export function ViewSettingsPanel({
 export function ViewSettingRow({
   label,
   children,
+  divider,
   onReorder,
 }: {
   label: ReactNode;
   children: ReactNode;
-  onReorder?: { start: () => void; drop: () => void };
+  divider?: boolean;
+  onReorder?: { start: () => void; drop: () => void } | undefined;
 }) {
   return (
     <div
       className="ac-ui-view-setting-row"
+      data-divider={divider || undefined}
       draggable={!!onReorder}
       onDragStart={(event) => {
         if (!onReorder) return;

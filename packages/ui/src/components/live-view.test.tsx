@@ -9,7 +9,6 @@ test('triage renders nine full circles with independent status text and two over
   const html = renderToStaticMarkup(
     <OverlayScope target={null}>
       <TriagePanel
-        place="#launch"
         entries={Array.from({ length: 15 }, (_, i) => ({
           key: String(i),
           ...(i === 7 ? { outcome: 'done' as const, title: 'Synthetic' } : {}),
@@ -24,6 +23,8 @@ test('triage renders nine full circles with independent status text and two over
   );
   expect(html.match(/class="ac-ui-triage-circle"/g)).toHaveLength(9);
   expect(html).toContain('Item 8 of 15: Done');
+  expect(html).toContain('class="ac-ui-triage-progress" role="status">8 of 15');
+  expect(html).not.toContain('ac-ui-preview-heading');
   expect(html).toContain('aria-current="step"');
   expect(html).toContain('aria-label="3 earlier">+3');
   expect(html).toContain('aria-label="3 later">+3');

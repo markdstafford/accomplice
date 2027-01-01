@@ -2166,7 +2166,13 @@ export function* readViewAttentionSteps(
   db: () => ReadDatabase,
   binding: ConversationBinding,
   itemId: string,
-): Generator<void, ReturnType<typeof readViewAttention>> {
+): Generator<
+  void,
+  | (NonNullable<ReturnType<typeof readViewAttention>> & {
+      hasSupport: boolean;
+    })
+  | undefined
+> {
   const row = db()
     .select({
       detail: sql<string>`${projections.detail}`,
@@ -2187,5 +2193,8 @@ export function* readViewAttentionSteps(
   const detail = (yield* decodeReadJson(row.detail)) as NonNullable<
     ReturnType<typeof viewAttentionRow>
   >['detail'];
-  return projectViewAttention(db(), binding, { ...row, detail });
+  return {
+    ...projectViewAttention(db(), binding, { ...row, detail }),
+    hasSupport: support.length > 0,
+  };
 }

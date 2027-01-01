@@ -17,6 +17,7 @@ import {
 } from '@accomplice/markdown';
 import { readSlackSource } from '@accomplice/sources';
 import {
+  defaultPreviewDetails,
   itemRef,
   marker as markerSchema,
   previewBody,
@@ -32,11 +33,7 @@ import {
   type PreviewEmojiInput,
 } from '@accomplice/contract';
 import { browseInputRevision, type ReadDatabase } from '@accomplice/store';
-import {
-  readPreviewAsks,
-  readViewAttentionSteps,
-  type readViewAttention,
-} from '@accomplice/attention';
+import { readPreviewAsks, readViewAttentionSteps } from '@accomplice/attention';
 import {
   conversationViewCandidatePage,
   conversationViewHasRow,
@@ -57,6 +54,7 @@ import {
   groupingAccumulator,
   groupingDateChanged,
   matches,
+  known,
   order,
   pending,
   savedDefinition,
@@ -96,6 +94,7 @@ import {
   readCohortValues,
 } from './view-cohort.js';
 import {
+  headerProjection,
   referenceResolution,
   slackOriginalUrl,
 } from './reference-resolution.js';
@@ -201,12 +200,20 @@ function readers(
   ) {
     const ref = { itemKind, itemId };
     let detailRead = false;
-    let attention: ReturnType<typeof readViewAttention>;
-    function* detail() {
+    let attention: ReturnType<typeof readViewAttentionSteps> extends Generator<
+      void,
+      infer Value
+    >
+      ? Value
+      : never;
+    function* checkedAttention() {
       if (!detailRead && binding)
         attention = yield* readViewAttentionSteps(db, binding, itemId);
       detailRead = true;
-      return attention?.detail;
+      return attention;
+    }
+    function* detail() {
+      return (yield* checkedAttention())?.detail;
     }
     function* value(name: string): Generator<void, ViewValue> {
       const cached = cache.get(name);
@@ -234,7 +241,7 @@ function readers(
       cache.set(name, result);
       return result;
     }
-    return { detail, value };
+    return { detail, checkedAttention, value };
   }
 
   return {
@@ -258,7 +265,10 @@ function readers(
   };
 }
 
-type RestRow = ReturnType<ReturnType<typeof readers>['row']>;
+type RestRow = Pick<
+  ReturnType<ReturnType<typeof readers>['row']>,
+  'detail' | 'value'
+>;
 type StagedRow = {
   ref: ItemRef & { unread: boolean };
   row: RestRow;
@@ -544,6 +554,7 @@ function* encodePreview(
     timestamp?: string;
   };
   const entries: Entry[] = [];
+  const authors = new Set<string>();
   const byId = new Map<string, Entry>();
   let firstEligiblePlace: string | undefined;
   let firstEligibleTimestamp: string | undefined;
@@ -551,7 +562,15 @@ function* encodePreview(
     stats.slotReads++;
     const slot = previewMessageSlot(db(), binding, id);
     if (slot) {
-      const { bytes, at, place, timestamp } = slot;
+      const { bytes, at, place, timestamp, author } = slot;
+      if (author) {
+        const identity = JSON.parse(author) as {
+          sourceId: string;
+          identifier: string;
+        };
+        if (identity?.sourceId === binding.sourceId)
+          authors.add(identity.identifier);
+      }
       firstEligiblePlace ??= place;
       firstEligibleTimestamp ??= timestamp;
       const entry: Entry = {
@@ -612,10 +631,57 @@ function* encodePreview(
     id: firstId,
     place: values ? values.leadPlace : (firstEligiblePlace ?? firstPlace),
   };
-  const pinNames = savedDefinition(saved).pinnedPreviewProperties;
+  const pinNames = new Set([
+    ...savedDefinition(saved).pinnedPreviewProperties,
+    ...defaultPreviewDetails,
+  ]);
+  const orderedAsk = pinNames.delete('topAsk');
+  pinNames.delete('whyHeadline');
+  pinNames.delete('title');
   const pinValues = new Map<string, ViewValue>();
   for (const name of new Set(['title', ...pinNames]))
     pinValues.set(name, values ? values.value(name) : yield* row.value(name));
+  const presenter = ports.presentation.presenter!;
+  const wordingResolver = referenceResolution(db, binding, undefined, {
+    lookup: () => stats.referenceBatches++,
+    queried: () => stats.referenceSql++,
+    names: presenter.names,
+  });
+  const project = headerProjection(
+    wordingResolver,
+    presenter.names,
+    authors,
+    () => {
+      stats.referenceSql++;
+    },
+  );
+  const title = pinValues.get('title');
+  const checked = values ? undefined : yield* row.checkedAttention();
+  const detail =
+    checked?.current && checked.hasSupport ? checked.detail : undefined;
+  const asks = values
+    ? null
+    : yield* readPreviewAsks(db, binding, address, (entries) =>
+        project(
+          entries.map(({ askId, text, descriptionFormat }) => ({
+            key: askId,
+            text,
+            normalized: descriptionFormat === 'normalized-v1',
+          })),
+        ),
+      );
+  const headlineAsk =
+    asks?.state === 'set'
+      ? asks.value.find(({ id }) => id === asks.headlineAskId)
+      : undefined;
+  const wording = yield* project([
+    ...(title?.state === 'set' && typeof title.value === 'string'
+      ? [{ key: 'title', text: title.value }]
+      : []),
+    ...(detail && detail.state !== 'pending' && detail.headline
+      ? [{ key: 'why', text: detail.headline }]
+      : []),
+  ]);
   if (firstId) stats.bodyReads++;
   const [staged] = yield* ports.presentation.stage(
     [
@@ -623,13 +689,27 @@ function* encodePreview(
         ref,
         lead,
         reconstructed: !!values,
+        previewTitle: wording.get('title') ?? null,
         value: (name) => pinValues.get(name) ?? pending(),
       },
     ],
-    pinNames,
+    [...pinNames],
   );
-  const shown = yield* ports.presentation.wording(staged!);
-  const presenter = ports.presentation.presenter!;
+  const shown = yield* ports.presentation.wording(staged!, true);
+  const why = wording.get('why');
+  if (detail?.state === 'pending')
+    shown.properties.set('whyHeadline', { value: pending() });
+  else if (detail && (why || !detail.headline))
+    shown.properties.set('whyHeadline', {
+      value: known(why ?? null, detail.state === 'stale'),
+    });
+  if (orderedAsk && asks)
+    shown.properties.set('topAsk', {
+      value:
+        asks.state === 'pending'
+          ? pending()
+          : known(headlineAsk?.text ?? null, asks.stale),
+    });
   const place = presenter.place(lead);
   const native = presenter.leadNative(lead);
   const link =
@@ -643,8 +723,18 @@ function* encodePreview(
       title: shown.title,
       marker,
       place: place?.name ?? null,
-      asks: values ? null : yield* readPreviewAsks(db, binding, address),
-      attention: values ? null : ((yield* row.detail()) ?? null),
+      asks,
+      attention:
+        detail && (detail.state === 'pending' || why)
+          ? {
+              ...detail,
+              ...(detail.state !== 'pending' && { headline: why }),
+              topAsk:
+                detail.topAsk?.id === headlineAsk?.id
+                  ? (headlineAsk ?? null)
+                  : null,
+            }
+          : null,
       links: link ? [{ label: 'Open in Slack', url: link }] : [],
     });
   body.append('{');
@@ -655,21 +745,28 @@ function* encodePreview(
     yield* encodeJson(body, value);
   }
   body.append(',"pins":[');
-  for (const [i, [property, { value, display }]] of [
-    ...shown.properties,
-  ].entries()) {
+  let pinComma = false;
+  for (const [property, { value, display }] of shown.properties) {
+    if (
+      value.state === 'pending' &&
+      (value.pendingReason === 'withdrawn' ||
+        (!['topAsk', 'whyHeadline'].includes(property) &&
+          (values || storedViewProperties.get(property)?.origin !== 'model')))
+    )
+      continue;
     let safe = value;
     if (
       value.state === 'set' &&
       property !== 'summary' &&
-      property !== 'title' &&
       typeof value.value === 'string' &&
       storedViewProperties.get(property)?.kind === 'text'
     ) {
       const wording = yield* safePreviewField(value.value);
-      safe = wording === undefined ? pending() : { ...value, value: wording };
+      if (wording === undefined) continue;
+      safe = { ...value, value: wording };
     }
-    if (i) body.append(',');
+    if (pinComma) body.append(',');
+    pinComma = true;
     yield* encodeJson(
       body,
       viewProperty.parse(propertyRecord(property, safe, display)),

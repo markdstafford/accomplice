@@ -2044,6 +2044,10 @@ test('live view preview pins and settings use the shared layout and overlay', as
         const specimen = previewFor(page, theme).locator(
           '[data-specimen="live-view"]',
         );
+        const details = specimen.getByRole('button', {
+          name: 'Details',
+          exact: true,
+        });
         const facts = specimen.locator('[data-header-row]');
         const factOrder = () =>
           facts.evaluateAll((nodes) =>
@@ -2055,9 +2059,7 @@ test('live view preview pins and settings use the shared layout and overlay', as
           'state',
           'details',
         ]);
-        await specimen
-          .getByRole('button', { name: 'Details', exact: true })
-          .click();
+        await details.click();
         expect(await factOrder()).toEqual([
           'title',
           'topAsk',
@@ -2139,6 +2141,8 @@ test('live view preview pins and settings use the shared layout and overlay', as
         expect(await toast.isVisible()).toBe(true);
         await toast.getByRole('button', { name: /Undo/ }).click();
         await toast.waitFor({ state: 'detached' });
+        await details.click();
+        expect(await details.getAttribute('aria-expanded')).toBe('false');
       }
     }
   } finally {

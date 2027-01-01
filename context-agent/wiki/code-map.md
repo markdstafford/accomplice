@@ -1247,6 +1247,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   independent inventory, live keyboard states, open overlays, axe, and clipped toast placement
   across both theme columns. Its page and poll helpers share the same 12 s
   [hang guard](../decisions/hang-guards-not-speed-limits.md).
+  Density changes do not remount the scheme-keyed previews; the live-view
+  browser case closes each specimen's Details before the next density pass.
   `required-specimens.test-support.ts` lists expected specimen IDs (including
   `scrolling-popover`) independently of the rendered gallery.
   The browser test scopes the Settings and first-run disclosures by their independent

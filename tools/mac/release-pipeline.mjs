@@ -37,17 +37,17 @@ import {
   verifyNodeDirectory,
 } from './package.mjs';
 
-const repo = 'markdstafford/accomplice';
+export const repo = 'markdstafford/accomplice';
 const releases = 'https://github.com/' + repo + '/releases';
-const trustPath = 'tools/mac/release-trust.json';
+export const trustPath = 'tools/mac/release-trust.json';
 const imageName = 'Accomplice.dmg';
 const manifestName = 'update.json';
 const notesName = 'notes.md';
-const verifier = 'apps/mac/src-tauri/target/debug/accomplice-release-feed';
+export const verifier =
+  'apps/mac/src-tauri/target/debug/accomplice-release-feed';
 const output = 'tools/mac/dist/package/' + imageName;
 const sha = /^[a-f0-9]{40}$/;
 const text = (file) => readFileSync(file, 'utf8');
-const json = (file) => JSON.parse(text(file));
 // With inherited output there is nothing to capture, and Node returns null.
 export const execute = (program, args, options) =>
   (
@@ -141,8 +141,8 @@ export function requireCI(run, jobs, id, commit) {
   }
 }
 
-function loadTrust(file) {
-  const trust = json(file);
+export function parseTrust(source) {
+  const trust = JSON.parse(source);
   for (const key of [
     'updaterPublicKey',
     'signingLeaf',
@@ -164,6 +164,11 @@ function loadTrust(file) {
   return trust;
 }
 
+export function requireNodePin(trust) {
+  if (!sha.test(trust.nodeCdhash))
+    throw new Error('Missing reviewed bundled Node CDHash pin.');
+}
+
 const https = (url) =>
   url.protocol === 'https:' &&
   !url.username &&
@@ -178,11 +183,20 @@ const releaseUrl = (url) =>
       'objects.githubusercontent.com',
     ].includes(url.hostname));
 
-async function download(url, file, limit, allowed = releaseUrl) {
-  const signal = AbortSignal.timeout(240_000);
+export class ReleaseMismatch extends Error {}
+
+async function download(
+  url,
+  file,
+  limit,
+  allowed = releaseUrl,
+  { signal: parent, fetchAsset = fetch } = {},
+) {
+  const timeout = AbortSignal.timeout(240_000);
+  const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
   for (let i = 0; i < 5; i++) {
     if (!allowed(url)) throw new Error('Unexpected release asset host.');
-    const response = await fetch(url, { redirect: 'manual', signal });
+    const response = await fetchAsset(url, { redirect: 'manual', signal });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const next = response.headers.get('location');
       await response.body?.cancel();
@@ -190,12 +204,14 @@ async function download(url, file, limit, allowed = releaseUrl) {
       url = new URL(next, url);
       continue;
     }
-    if (
-      response.status !== 200 ||
-      !response.body ||
-      Number(response.headers.get('content-length')) > limit
-    )
+    if (response.status !== 200 || !response.body) {
+      await response.body?.cancel();
       throw new Error('Could not fetch bounded release asset.');
+    }
+    if (Number(response.headers.get('content-length')) > limit) {
+      await response.body.cancel();
+      throw new ReleaseMismatch('Release asset exceeded its size limit.');
+    }
     let total = 0;
     await pipeline(
       Readable.fromWeb(response.body),
@@ -204,7 +220,7 @@ async function download(url, file, limit, allowed = releaseUrl) {
           total += chunk.length;
           callback(
             total > limit
-              ? new Error('Release asset exceeded its size limit.')
+              ? new ReleaseMismatch('Release asset exceeded its size limit.')
               : null,
             chunk,
           );
@@ -218,45 +234,89 @@ async function download(url, file, limit, allowed = releaseUrl) {
   throw new Error('Too many release asset redirects.');
 }
 
-function verified(dir, trust, tag, image = true) {
+export function verifierArgs(dir, trust, tag, image = true) {
   const args = [trust, join(dir, manifestName), tag];
   if (image) args.push(join(dir, imageName));
-  return JSON.parse(execute(verifier, args));
+  return args;
 }
 
-function exactRelease(release, manifest) {
-  assert.equal(release.tag_name, manifest.tag);
-  requireTag(manifest.tag, manifest.commit);
-  assert.deepEqual(
-    release.assets.map((asset) => asset.name).sort(),
-    [imageName, manifestName].sort(),
-  );
-  assert.equal(
-    release.body,
-    notesMarkdown(manifest.notes[0]),
-    'Published notes differ from the signed notes.',
-  );
+function verified(...args) {
+  return JSON.parse(execute(verifier, verifierArgs(...args)));
 }
 
-async function published(release, trust, dir, image) {
+export function requirePublishedAssets(release) {
+  const names = release.assets.map((asset) => asset.name).sort();
+  if (names.length !== 2 || names[0] !== imageName || names[1] !== manifestName)
+    throw new ReleaseMismatch(
+      'Published release must have exactly Accomplice.dmg and update.json.',
+    );
+}
+
+export async function published(
+  release,
+  trust,
+  dir,
+  image,
+  { verify = verified, checkTag = requireTag, signal, fetchAsset } = {},
+) {
   requireImmutableRelease(release);
+  requirePublishedAssets(release);
   const base = releases + '/download/' + release.tag_name + '/';
   await download(
     new URL(base + manifestName),
     join(dir, manifestName),
     96 * 1024,
+    releaseUrl,
+    { signal, fetchAsset },
   );
-  const meta = verified(dir, trust, release.tag_name, false);
-  exactRelease(release, meta);
+  const meta = await verify(dir, trust, release.tag_name, false);
+  if (release.tag_name !== meta.tag)
+    throw new ReleaseMismatch('Signed manifest names a different tag.');
+  await checkTag(meta.tag, meta.commit);
+  if (release.body !== notesMarkdown(meta.notes[0]))
+    throw new ReleaseMismatch('Published notes differ from the signed notes.');
   if (image) {
     await download(
       new URL(base + imageName),
       join(dir, imageName),
       meta.image.length,
+      releaseUrl,
+      { signal, fetchAsset },
     );
-    verified(dir, trust, release.tag_name);
+    await verify(dir, trust, release.tag_name, true);
   }
   return meta;
+}
+
+export function orderPublicReleases(all) {
+  const stable = all.filter((r) => !r.draft && !r.prerelease);
+  for (const r of stable) tagVersion(r.tag_name);
+  const ordered = stable.sort((a, b) =>
+    compare(tagVersion(b.tag_name), tagVersion(a.tag_name)),
+  );
+  if (new Set(ordered.map((r) => r.tag_name)).size !== ordered.length)
+    throw new Error('Duplicate public version.');
+  return ordered;
+}
+
+export function requirePublicationHistory(prior, ordered) {
+  const versions = ordered
+    .slice(0, prior.notes.length)
+    .map((r) => tagVersion(r.tag_name));
+  if (
+    prior.notes.length !== versions.length ||
+    prior.notes.some((note, i) => note.version !== versions[i])
+  )
+    throw new ReleaseMismatch('Published history has a gap.');
+  if (
+    prior.omittedThrough !==
+    (ordered[versions.length]
+      ? tagVersion(ordered[versions.length].tag_name)
+      : null)
+  )
+    throw new ReleaseMismatch(
+      'Signed omission boundary does not match publication history.',
+    );
 }
 
 function publicReleases() {
@@ -269,20 +329,13 @@ function publicReleases() {
       '/repos/' + repo + '/releases?per_page=100',
     ),
   ).flat();
-  const stable = all.filter((r) => !r.draft && !r.prerelease);
-  for (const r of stable) tagVersion(r.tag_name);
-  const ordered = stable.sort((a, b) =>
-    compare(tagVersion(b.tag_name), tagVersion(a.tag_name)),
-  );
-  if (new Set(ordered.map((r) => r.tag_name)).size !== ordered.length)
-    throw new Error('Duplicate public version.');
-  return { ordered, all };
+  return { ordered: orderPublicReleases(all), all };
 }
 
 async function basis(tag, commit, dir, image = false) {
   const file = join(dir, 'trust.json');
   writeFileSync(file, fromCommit(commit, trustPath), { mode: 0o600 });
-  const trust = loadTrust(file);
+  const trust = parseTrust(text(file));
   const entries = changelog(fromCommit(commit, 'CHANGELOG.md'));
   const candidate = tagVersion(tag);
   section(entries, candidate);
@@ -296,8 +349,7 @@ async function basis(tag, commit, dir, image = false) {
     assert.deepEqual(meta.notes[0], section(entries, candidate));
     return { existing, trust, file, entries, all };
   }
-  if (!sha.test(trust.nodeCdhash))
-    throw new Error('Missing reviewed bundled Node CDHash pin.');
+  requireNodePin(trust);
   let prior;
   if (ordered.length) {
     const latest = api('/repos/' + repo + '/releases/latest');
@@ -308,21 +360,7 @@ async function basis(tag, commit, dir, image = false) {
     const predecessor = join(dir, 'predecessor');
     mkdirSync(predecessor, { mode: 0o700 });
     prior = await published(latest, file, predecessor, image);
-    const versions = ordered
-      .slice(0, prior.notes.length)
-      .map((r) => tagVersion(r.tag_name));
-    assert.deepEqual(
-      prior.notes.map((note) => note.version),
-      versions,
-      'Published history has a gap.',
-    );
-    assert.equal(
-      prior.omittedThrough,
-      ordered[versions.length]
-        ? tagVersion(ordered[versions.length].tag_name)
-        : null,
-      'Signed omission boundary does not match publication history.',
-    );
+    requirePublicationHistory(prior, ordered);
   }
   withHistory({ version: candidate }, entries, prior);
   return { trust, file, entries, prior, all };
@@ -395,12 +433,17 @@ export function requireImmutableSetup(confirmed) {
     );
 }
 
-function requireImmutableRelease(release) {
+export function requireImmutableRelease(release) {
   if (release.immutable !== true)
-    throw new Error(
+    throw new ReleaseMismatch(
       'The published release is not immutable. Stop rollout and have the repository owner review the release and settings. The workflow will not rewrite it.',
     );
 }
+
+export const stagedReleaseMarker = (tag, commit) =>
+  'Accomplice staged release ' + tag + ' ' + commit;
+export const isStagedRelease = (release, tag, commit) =>
+  release.draft && release.body === stagedReleaseMarker(tag, commit);
 
 async function qualify(tag, ci) {
   const run = workflow();
@@ -729,10 +772,10 @@ async function publish(tag, commit, artifact) {
   );
   const body = notesMarkdown(signed.notes[0]);
   assert.equal(text(join(artifact, notesName)), body);
-  const marker = 'Accomplice staged release ' + tag + ' ' + commit;
+  const marker = stagedReleaseMarker(tag, commit);
   const previous = b.all.find((r) => r.tag_name === tag);
   if (previous) {
-    if (!previous.draft || previous.body !== marker)
+    if (!isStagedRelease(previous, tag, commit))
       throw new Error('Refusing to replace an unrelated release.');
     gh(
       'api',

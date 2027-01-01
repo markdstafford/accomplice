@@ -47,6 +47,13 @@
 
 ## Published Mac updates (#72)
 
+- `tools/mac/release-check.mjs` reports pre-tag readiness for GitHub's current main SHA,
+  independent of the local checkout. Its paginated GET-only reads check exact-attempt
+  CI and repository policy. Only predecessor verification needs clean matching local
+  Mac release trees and a fresh locked build of the verifier. It shares the pipeline's
+  predecessor checks but peels the previous tag through GitHub, not a local tag.
+  `release-check.test.mjs` injects GitHub, Cargo, verifier and download fixtures in
+  `static-unit`; no installed app, credentials or workflow are involved.
 - `tools/mac/release-pipeline.mjs` qualifies a protected tag against exact-attempt full
   main CI, verifies published history and drafts, and orchestrates signing and draft
   promotion. The owner confirms immutable releases at dispatch; Publish checks the

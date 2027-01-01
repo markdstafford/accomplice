@@ -1,5 +1,17 @@
 # Workspace commands
 
+## Check a release before tagging
+
+From clean, up-to-date main, the owner runs `pnpm release:check 1.0.2` (substitute
+the proposed stable version). The command uses the normal `gh` login to read
+GitHub's main tip and release prerequisites. It builds only the locked
+`accomplice-release-feed` Cargo package under the ignored Mac `target` directory
+and verifies the last published release with temporary downloads. It never tags
+or dispatches a release. A blocker or an unanswered row exits 1; invalid usage
+exits 2 without requests or build work. Allow up to ten minutes for the report.
+Use the offline `tools/mac/release-check.test.mjs` fixtures for implementation;
+only the operator runs the command against the real repository.
+
 ## Verify a change
 
 Run `pnpm verify` from the checkout with the pinned Node and pnpm on `PATH`.

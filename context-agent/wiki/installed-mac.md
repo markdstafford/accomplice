@@ -449,9 +449,10 @@ missing values. Never put fixture pins in the reviewed trust file.
 | Export the existing self-signed identity and private key as a password-protected PKCS#12; verify an offline backup. | Keep the existing macOS identity. 10–15 minutes once. Stop if the original is unavailable. |
 | Generate a Tauri updater keypair with the pinned Tauri CLI and back up the private key and passphrase offline. | Authenticate the manifest and DMG. 5–10 minutes once. |
 | Export only the exact installed signed helper and put it at an owner-controlled HTTPS URL. Approve that URL, full SHA-256, helper generation, signing leaf fingerprint and Tauri public key in `tools/mac/release-trust.json`. | Keep the existing credential authorization. 10–15 minutes once. No credentials or data belong with the helper. The first release uses the copy at `tools/mac/keychain-helper-v1` on main. |
-| Protect main and stable version tags against unauthorized creation, movement, and deletion; enable immutable releases; create the `mac-release` environment restricted to main with separate named owner approval and no bypass. | Keep PRs and tag refs away from the signer. 15–25 minutes once. |
+| Protect main and stable version tags against unauthorized creation, movement, and deletion; enable immutable releases; configure `mac-release` and `mac-publish` for main only, with named owner approval and no admin bypass. | Keep PRs and tag refs away from signing and publication. 15–25 minutes once. |
 | Set `MAC_SIGNING_P12` (base64 export), `MAC_SIGNING_PASSWORD`, `TAURI_SIGNING_PRIVATE_KEY`, and optionally `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` as environment secrets. | Expose them only to the protected signing step. 5–10 minutes once. |
-| Draft notes from merged PR titles and descriptions, edit and approve the section on main, and run CI manually on that SHA. Create an existing protected `vMAJOR.MINOR.PATCH` tag on that exact SHA. | Review the same text that goes in the signed offer. 10–20 minutes per release, plus CI and hosted queues/builds. |
+| Draft notes from merged PR titles and descriptions, edit and approve the section on main, and run CI manually on that SHA. | Review the same text that goes in the signed offer. 10–20 minutes per release, plus CI and hosted queues/builds. |
+| From up-to-date main, run `pnpm release:check MAJOR.MINOR.PATCH`. Resolve blockers or missing evidence, then create the protected `vMAJOR.MINOR.PATCH` tag on the reported SHA. | Check the GitHub settings, CI attempt, and last published release before tagging. Use the normal `gh` login and allow a few minutes for the locked verifier build and downloads. |
 
 Use the last **published** release as the notes boundary, not the last attempted
 tag. `node tools/mac/release-pipeline.mjs draft HEAD` lists relevant
@@ -460,6 +461,11 @@ rather than modifying the changelog or GitHub. Remove internal-only entries and
 the draft marker after approving the dated section. For a successor, do not edit
 published entries. The native offer uses plain text; GitHub receives the same
 bullets escaped for Markdown.
+
+The readiness check is read-only and does not use the installed app or signing
+material. It covers successors of an already-published stable release, not the
+first-release seed. A ready report is only a snapshot; it does not replace
+Qualify, hosted rehearsal, signing approvals, or publication checks.
 
 Dispatch **Release Accomplice for Mac** on protected main with the tag and
 successful manual CI run ID. Confirm the immutable releases setting at dispatch

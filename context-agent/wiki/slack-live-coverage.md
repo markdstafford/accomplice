@@ -201,6 +201,11 @@ preserves it while continuity holds. The access generation changes on an actual
 break. `slack.live-access:<sourceId>` resumes the scan's persisted phase and cursor.
 
 ## Background API coverage
+Settings › Sources shows four things separately: socket status, the last accepted event, known delivery
+gaps, and checked API history. None proves another: a connected socket or no known gap doesn't show that
+every event arrived. Checks recover new messages and sample older edits and replies that Slack still
+exposes. Queued or unreadable history isn't checked history, and the checks can't find missed deletions.
+
 The reconciliation ledger is independent of known-gap recovery. Open access and a
 terminal import are required. A waiting gap or pending gap seed/history step parks all
 scheduled reads. Finishing the thread seed wakes scheduled history and discovery.

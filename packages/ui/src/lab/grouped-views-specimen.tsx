@@ -69,7 +69,6 @@ function OrderedHeaderSample({ example }: { example: string }) {
           : 'Waiting for your reply',
       pending: example === 'pending-state',
       generated: askAbsent,
-      ...(!askAbsent && example !== 'pending-state' && { label: 'State' }),
     },
   ];
   const details: ConversationFact[] =

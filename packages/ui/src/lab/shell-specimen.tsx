@@ -663,7 +663,7 @@ export function LiveViewSpecimen({
             generated: true,
             ask: true,
           },
-          { key: 'state', label: 'State', value: 'Reviewing options' },
+          { key: 'state', value: 'Reviewing options' },
         ]}
         details={[
           {

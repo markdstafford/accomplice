@@ -55,6 +55,8 @@ export type TriageEntry = {
   name: string;
   generation: number;
   baseline: ReadonlyMap<string, number>;
+  /** Content notices the captured titles already reflect. */
+  purges: { global: number; items: ReadonlyMap<string, number> };
   sessionId: number;
 };
 export function TriageMode({
@@ -232,8 +234,8 @@ export function TriageMode({
   const displayedRows = ready ? live.projection.items : undefined;
   const lastProjected = useRef(entry.initial.titles);
   const purges = useRef({
-    global: -1,
-    items: new Map<string, number>(),
+    global: entry.purges.global,
+    items: new Map(entry.purges.items),
   });
   const globalPurge = live?.previewResetAt ?? -1;
   const titlePurged = (key: string) =>

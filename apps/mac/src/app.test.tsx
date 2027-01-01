@@ -4173,6 +4173,28 @@ test('a withdrawn off-view decision leaves the triage rail and tally', async () 
   expect(document.activeElement).toBe(heading());
 });
 
+test('a content notice from before triage leaves its rail tooltips in place', async () => {
+  const { native, fetch, viewFixture } = createSettingsFixture(
+    new URLSearchParams({ orderedHeader: '1' }),
+  );
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  await act(async () => viewFixture.purgePreview());
+  await tick();
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('button[aria-label="Triage"]')!
+      .click(),
+  );
+  await tick();
+  const triage = host.querySelector<HTMLElement>('[aria-label="Triage item"]')!;
+  expect(triage.textContent).toContain('1 of 3');
+  expect(
+    triage.querySelectorAll('.ac-ui-triage-rail [tabindex="0"]'),
+  ).toHaveLength(3);
+});
+
 test('triage clears preview wording and rail tooltips on a hard content notice without changing the queue', async () => {
   const { native, fetch, viewFixture } = createSettingsFixture(
     new URLSearchParams({ orderedHeader: '1' }),
@@ -4200,7 +4222,8 @@ test('triage clears preview wording and rail tooltips on a hard content notice w
     'Confirm which package goes out first',
   );
   expect(triage.querySelector('[data-conversation-dock]')).toBeNull();
-  expect(triage.querySelector('[aria-describedby]')).toBeNull();
+  // A rail circle is focusable only while it has a title to show.
+  expect(triage.querySelector('.ac-ui-triage-rail [tabindex="0"]')).toBeNull();
   await act(async () => viewFixture.releasePreview());
   expect(triage.querySelector('[data-conversation-dock] h2')?.textContent).toBe(
     'Approve launch checklist',

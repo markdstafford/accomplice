@@ -126,6 +126,7 @@ test('order is independent of the wire order, Title counts and matching wording 
     'whyHeadline',
     'also-asked:second',
   ]);
+  expect(result.details[0]).toMatchObject({ key: 'state', label: 'State' });
   const unlisted = headerFacts(
     preview(ready),
     preset(['title', 'state'], 0),
@@ -152,7 +153,7 @@ test('only the first eligible unfinished slot shows pending wording; an empty or
   ] satisfies ViewProperty[];
   expect(headerFacts(preview(pending), definition, format).above).toEqual([
     expect.objectContaining({ key: 'topAsk', pending: true }),
-    expect.objectContaining({ key: 'state', value: 'Waiting for you' }),
+    { key: 'state', value: 'Waiting for you', stale: false },
   ]);
   expect(
     headerFacts(preview(ready, statePending), definition, format).above,

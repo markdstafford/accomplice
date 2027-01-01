@@ -81,10 +81,11 @@ export function headerFacts(
       : [];
   }
   const above = order.slice(0, fold).flatMap(fact);
-  const lead = above[0];
-  if (lead?.key === 'state' && !lead.pending) {
-    delete lead.label;
-    lead.generated = true;
+  // State reads as a sentence above the line. Details keeps its label.
+  const state = above.find(({ key }) => key === 'state');
+  if (state && !state.pending) {
+    delete state.label;
+    if (state === above[0]) state.generated = true;
   }
   const details = [
     ...order.slice(fold),

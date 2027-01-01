@@ -599,9 +599,7 @@ export function viewPresentation(
         .map(({ ref }) => ref.itemId.slice(2)),
     );
     const topics =
-      binding &&
-      names.includes('topics') &&
-      candidates.some(({ previewTitle }) => previewTitle === undefined)
+      binding && names.includes('topics')
         ? viewTopicAssignments(
             db(),
             { ...binding, workspaceId: binding.workspaceId ?? '' },

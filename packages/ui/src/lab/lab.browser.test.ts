@@ -2068,21 +2068,23 @@ test('live view preview pins and settings use the shared layout and overlay', as
           'participants',
           'summary',
         ]);
-        const { width, lines } = await specimen
+        const { width, lines, text } = await specimen
           .locator(
             '[data-header-row="participants"] .ac-ui-conversation-fact-label',
           )
           .filter({ hasText: /^Participants:\s*$/ })
           .evaluate((label) => {
-            // An inline box has one rectangle per line, however many text
-            // nodes the label and its colon render as.
+            // The label and its colon are separate text nodes, each with its
+            // own rectangle. Boxes on one line share a top edge.
+            const rects = Array.from(label.getClientRects());
             return {
               width: label.getBoundingClientRect().width,
-              lines: Array.from(label.getClientRects(), (rect) => rect.width),
+              lines: new Set(rects.map((rect) => rect.top)).size,
+              text: rects.reduce((sum, rect) => sum + rect.width, 0),
             };
           });
-        expect(lines).toHaveLength(1);
-        expect(lines[0]).toBeLessThanOrEqual(width);
+        expect(lines).toBe(1);
+        expect(text).toBeLessThanOrEqual(width + 1);
         const done = specimen.getByRole('button', { name: 'Done' });
         await done.hover();
         const portal = portalFor(page, theme);

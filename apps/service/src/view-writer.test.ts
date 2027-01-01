@@ -1485,7 +1485,20 @@ test('record writes patch only the rows consuming a changed channel, peer or han
             routes.getItemPreview.responses[200].schema.parse(
               JSON.parse(result.value.toString()),
             ),
-          ).toMatchObject({ title, place });
+          ).toMatchObject({
+            title,
+            place,
+            // Topics is a default detail, so no view setting asks for it here.
+            pins: expect.arrayContaining([
+              {
+                property: 'topics',
+                state: 'set',
+                stale: false,
+                value: null,
+                displayLabels: { names: ['Release renamed'], more: 0 },
+              },
+            ]),
+          });
           break;
         }
       });

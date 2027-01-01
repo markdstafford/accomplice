@@ -287,6 +287,10 @@ export function MacShell({
       generation: view.generation,
       sessionId: connection.session.id,
       baseline: access,
+      purges: {
+        global: view.previewResetAt ?? -1,
+        items: view.previewPurges ?? new Map(),
+      },
     });
   }
   const afterMenu = useRef<'settings' | 'viewSettings' | null>(null);

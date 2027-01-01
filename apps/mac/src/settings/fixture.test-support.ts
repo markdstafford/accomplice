@@ -14,7 +14,11 @@ import {
   type ConfigRecordResponse,
   type Source,
 } from '@accomplice/contract';
-import type { NativeClient, ReleaseState } from '../connection/native.js';
+import type {
+  NativeClient,
+  ReleaseState,
+  UpdateProgress,
+} from '../connection/native.js';
 import { aiScenarios, createAiFixture } from './ai.test-support.js';
 
 export const sampleSlackReconciliation = {
@@ -139,46 +143,67 @@ export function createSettingsFixture(
     requiredFreeBytes: 4 * 1024 ** 3,
   });
   const updateMode = query.get('update');
+  const updating = (
+    step: UpdateProgress['step'],
+    received = 85_400_000,
+  ): UpdateProgress => ({
+    state: 'preparing',
+    step,
+    received,
+    version: '1.0.2',
+    total: 85_400_000,
+    notes: [
+      { version: '1.0.2', date: '2000-01-03', bullets: ['An improvement.'] },
+    ],
+    missingHistory: false,
+  });
   let savingUpdate = false;
+  const offered: ReleaseState = {
+    state: 'available',
+    id: 'invented-offer',
+    version: '1.0.2',
+    installedVersion: '1.0.0',
+    missingHistory: true,
+    notes: [
+      {
+        version: '1.0.2',
+        date: '2000-01-03',
+        bullets: [
+          '<a href="https://example.invalid">Just text</a>',
+          ...Array.from(
+            { length: 25 },
+            (_, i) => 'An invented improvement ' + i,
+          ),
+        ],
+      },
+      ...(query.get('update') === 'single'
+        ? []
+        : [
+            {
+              version: '1.0.1',
+              date: '2000-01-02',
+              bullets: ['An earlier improvement.'],
+            },
+          ]),
+    ],
+  };
   let update: ReleaseState =
     updateMode === 'preparing'
-      ? { state: 'preparing' }
-      : updateMode === 'failed'
-        ? unchangedFailure()
-        : query.has('update')
-          ? {
-              state: 'available',
-              id: 'invented-offer',
-              version: '1.0.2',
-              missingHistory: true,
-              notes: [
-                {
-                  version: '1.0.2',
-                  date: '2000-01-03',
-                  bullets: [
-                    '<a href="https://example.invalid">Just text</a>',
-                    ...Array.from(
-                      { length: 25 },
-                      (_, i) => 'An invented improvement ' + i,
-                    ),
-                  ],
-                },
-                ...(query.get('update') === 'single'
-                  ? []
-                  : [
-                      {
-                        version: '1.0.1',
-                        date: '2000-01-02',
-                        bullets: ['An earlier improvement.'],
-                      },
-                    ]),
-              ],
-            }
-          : { state: 'none' };
+      ? updating('installing')
+      : updateMode === 'downloading'
+        ? updating('downloading', 34_000_000)
+        : updateMode === 'failed'
+          ? unchangedFailure()
+          : query.has('update')
+            ? offered
+            : { state: 'none' };
   let updateAttempts = 0;
   let updateChecks = 0;
   const changelogCalls: unknown[][] = [];
   let finishRetry: (() => void) | undefined;
+  let finishUpdate: ((result: ReleaseState) => void) | undefined;
+  let cancels = 0;
+  let installerHasIt = false;
   const native: NativeClient = {
     connectionInfo: async () => ({
       baseUrl: 'http://127.0.0.1:43127',
@@ -202,10 +227,21 @@ export function createSettingsFixture(
             finishRetry = resolve;
           });
           update = { state: 'none' };
-        } else if (updateMode === 'handoff') update = { state: 'preparing' };
-        else update = unchangedFailure();
+        } else if (updateMode === 'handoff') update = updating('installing');
+        else if (updateMode === 'running') {
+          update = updating('downloading', 0);
+          update = await new Promise<ReleaseState>((resolve) => {
+            finishUpdate = resolve;
+          });
+        } else update = unchangedFailure();
       } else if (id === undefined) updateChecks++;
       return update;
+    },
+    cancelUpdate: async () => {
+      cancels++;
+      if (installerHasIt || update.state !== 'preparing') return false;
+      update = { ...update, step: 'canceling' };
+      return true;
     },
     openReleaseChangelog: async (...args: unknown[]) => {
       changelogCalls.push(args);
@@ -354,6 +390,26 @@ export function createSettingsFixture(
       checks: () => updateChecks,
       attempts: () => updateAttempts,
       changelogCalls: () => changelogCalls,
+      cancels: () => cancels,
+      progress: (step: UpdateProgress['step'], received?: number) => {
+        installerHasIt = step === 'installing';
+        update = updating(step, received);
+      },
+      /** The installer took over, but the window has not heard yet. */
+      takeOver: () => {
+        installerHasIt = true;
+      },
+      /** The running update ends: canceled, handed over or failed. */
+      settle: (how: 'canceled' | 'installing' | 'failed') => {
+        const result =
+          how === 'canceled'
+            ? offered
+            : how === 'installing'
+              ? updating('installing')
+              : unchangedFailure();
+        update = result;
+        finishUpdate?.(result);
+      },
       failure: (attempt?: number) => {
         update = unchangedFailure(attempt);
       },
@@ -365,6 +421,7 @@ export function createSettingsFixture(
           state: 'available',
           id: 'invented-newer-offer',
           version: '1.0.3',
+          installedVersion: '1.0.0',
           missingHistory: false,
           notes: [
             {

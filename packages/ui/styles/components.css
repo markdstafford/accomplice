@@ -126,7 +126,25 @@
   color: var(--color-text);
   box-shadow: inset 0 0 0 var(--ui-selection-width) var(--color-accent);
 }
+.ac-ui-progress {
+  appearance: none;
+  display: block;
+  inline-size: 100%;
+  block-size: var(--spacing-ui-1);
+  border: 0;
+  border-radius: var(--radius-ui-full);
+  background: var(--color-border-control);
+  overflow: hidden;
+}
+.ac-ui-progress::-webkit-progress-bar {
+  background: transparent;
+}
+.ac-ui-progress::-webkit-progress-value {
+  border-radius: var(--radius-ui-full);
+  background: var(--color-accent);
+}
 .ac-ui-busy {
+  flex: none;
   inline-size: var(--spacing-ui-3);
   block-size: var(--spacing-ui-3);
   border: var(--ui-focus-width) solid currentColor;
@@ -498,12 +516,33 @@
 .ac-ui-popover-body time {
   color: var(--color-text-muted);
 }
+/* Header and body, status, and footer read as three groups, 24px apart. */
+.ac-ui-popover[data-layout='scrolling'] > h2 {
+  margin: 0;
+}
+.ac-ui-popover-status,
+.ac-ui-popover[data-layout='scrolling'] > .ac-ui-popover-footer {
+  margin-block-start: var(--spacing-ui-4);
+}
+.ac-ui-popover-status {
+  display: grid;
+  gap: var(--spacing-ui-2);
+  color: var(--color-text-muted);
+}
+.ac-ui-popover-status > [role='status'] {
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
 .ac-ui-popover-footer,
 .ac-ui-popover-footer > div {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-ui-1);
+}
+/* A leading ghost button starts its label, not its fill, on the text edge. */
+.ac-ui-popover-footer > div:first-child:not(:last-child) {
+  margin-inline-start: calc(-1 * (var(--spacing-ui-2) + 1px));
 }
 .ac-ui-popover-footer > div:last-child {
   margin-inline-start: auto;

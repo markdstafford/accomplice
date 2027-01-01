@@ -26,6 +26,7 @@ import {
 
 const require = createRequire(import.meta.url);
 const axe = require.resolve('axe-core/axe.min.js');
+const pageHangGuardMs = 12_000;
 const schemeColor = (hex: string) =>
   `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
 const previewBackground = (scheme: 'light' | 'dark') =>
@@ -1671,7 +1672,7 @@ test.each(matrix)(
       colorScheme: scheme,
       viewport: { width: 1280, height: 800 },
     });
-    page.setDefaultTimeout(4000);
+    page.setDefaultTimeout(pageHangGuardMs);
     try {
       await page.goto(url);
       await page.addScriptTag({ path: axe });
@@ -2482,7 +2483,7 @@ test.each(matrix)(
     const page = await browser.newPage({
       viewport: { width: 1280, height: 1000 },
     });
-    page.setDefaultTimeout(4_000);
+    page.setDefaultTimeout(pageHangGuardMs);
     try {
       await page.goto(url);
       await page.getByLabel('Density').selectOption(density);

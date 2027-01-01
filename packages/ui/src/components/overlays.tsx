@@ -460,6 +460,11 @@ export function PopoverBody({
   );
 }
 
+/** What will happen, or what is happening, between the body and the footer. */
+export function PopoverStatus({ children }: { children: ReactNode }) {
+  return <div className="ac-ui-popover-status">{children}</div>;
+}
+
 export function PopoverFooter({
   leading,
   children,

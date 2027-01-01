@@ -47,6 +47,7 @@ the client, the stack) belongs in ADRs and the technical overview, not in `conce
    ADR-014 says how a genuine exception is recorded.
 9. Run `pnpm verify` before reporting work done. Fix failures, list groups that could not run and
    why, and never report an unrun check as passed.
+10. Before starting a release, run `pnpm release:check MAJOR.MINOR.PATCH` from up-to-date main. It only reads.
 
 ## Agent decision format (`context-agent/decisions/<topic>.md`)
 

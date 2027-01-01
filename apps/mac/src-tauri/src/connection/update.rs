@@ -16,7 +16,7 @@ use std::{
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Mutex,
     },
     time::{Duration, SystemTime},
@@ -69,6 +69,14 @@ struct Offer {
     id: String,
     installed_hash: String,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Step {
+    Downloading,
+    Checking,
+    Canceling,
+    Installing,
+}
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(
     tag = "state",
@@ -81,10 +89,18 @@ pub enum Display {
     Available {
         id: String,
         version: String,
+        installed_version: String,
         notes: Vec<Notes>,
         missing_history: bool,
     },
-    Preparing,
+    Preparing {
+        step: Step,
+        version: Option<String>,
+        received: u64,
+        total: Option<u64>,
+        notes: Vec<Notes>,
+        missing_history: bool,
+    },
     HandedOff,
     Busy,
     Failed {
@@ -127,13 +143,156 @@ struct Inner {
 pub struct Updater {
     inner: Mutex<Inner>,
     preparing: AtomicBool,
+    flight: Flight,
 }
 
-struct Preparing<'a>(&'a AtomicBool);
+const IDLE: u8 = 0;
+const DOWNLOADING: u8 = 1;
+const CHECKING: u8 = 2;
+const CANCELED: u8 = 3;
+const COMMITTED: u8 = 4;
+const FAILED: u8 = 5;
+
+/// The one consented attempt. Readers never wait for the lock it holds.
+///
+/// `phase` alone decides how an attempt ends. Cancel, the installer and a
+/// failure all leave DOWNLOADING or CHECKING by compare-and-swap, so exactly
+/// one can win, and no ending can become another.
+#[derive(Default)]
+struct Flight {
+    phase: AtomicU8,
+    received: AtomicU64,
+    offered: Mutex<Option<Offered>>,
+}
+
+#[derive(Clone)]
+struct Offered {
+    version: String,
+    total: u64,
+    notes: Vec<Notes>,
+    missing_history: bool,
+}
+
+impl Flight {
+    fn begin(&self) {
+        self.received.store(0, Ordering::SeqCst);
+        self.describe(None);
+        self.phase.store(DOWNLOADING, Ordering::SeqCst);
+    }
+
+    fn describe(&self, offered: Option<Offered>) {
+        if let Ok(mut current) = self.offered.lock() {
+            *current = offered;
+        }
+    }
+
+    fn canceled(&self) -> bool {
+        self.phase.load(Ordering::SeqCst) == CANCELED
+    }
+
+    fn cancel(&self) -> bool {
+        // The phase only moves forward, so trying each step in order cannot
+        // miss an attempt that moves on in between.
+        self.advance(DOWNLOADING, CANCELED).is_ok()
+            || self.advance(CHECKING, CANCELED).is_ok()
+            || self.canceled()
+    }
+
+    fn advance(&self, from: u8, to: u8) -> Result<(), Stop> {
+        self.phase
+            .compare_exchange(from, to, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| ())
+            .map_err(|_| Stop::Canceled)
+    }
+
+    /// Settle an attempt that has stopped. True if Cancel won. Otherwise a
+    /// later Cancel is refused, so it can't be answered with a failure.
+    fn end(&self) -> bool {
+        let _ = self
+            .advance(DOWNLOADING, FAILED)
+            .or_else(|_| self.advance(CHECKING, FAILED));
+        self.canceled()
+    }
+
+    fn check(&self) -> Result<(), Stop> {
+        if self.canceled() {
+            Err(Stop::Canceled)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn display(&self) -> Display {
+        let step = match self.phase.load(Ordering::SeqCst) {
+            // The attempt is over, or has not begun. There is nothing to show yet.
+            IDLE => return Display::Busy,
+            CHECKING | FAILED => Step::Checking,
+            CANCELED => Step::Canceling,
+            COMMITTED => Step::Installing,
+            _ => Step::Downloading,
+        };
+        let offered = self.offered.lock().ok().and_then(|offered| offered.clone());
+        Display::preparing(step, self.received.load(Ordering::SeqCst), offered)
+    }
+}
+
+impl Display {
+    fn preparing(step: Step, received: u64, offered: Option<Offered>) -> Self {
+        Self::Preparing {
+            step,
+            received,
+            version: offered.as_ref().map(|o| o.version.clone()),
+            total: offered.as_ref().map(|o| o.total),
+            missing_history: offered.as_ref().is_some_and(|o| o.missing_history),
+            notes: offered.map(|o| o.notes).unwrap_or_default(),
+        }
+    }
+}
+
+/// Why an attempt ended before the handoff. Canceling is not a failure, so it
+/// has no `Reason` and is never recorded.
+#[derive(Debug)]
+enum Stop {
+    Canceled,
+    Failed(Reason),
+}
+
+impl From<Reason> for Stop {
+    fn from(reason: Reason) -> Self {
+        Self::Failed(reason)
+    }
+}
+
+/// Counts image bytes as they reach the disk, and refuses more after Cancel.
+struct Counted<'a> {
+    file: &'a mut File,
+    flight: &'a Flight,
+}
+
+impl Write for Counted<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.flight.canceled() {
+            return Err(io::Error::other("canceled"));
+        }
+        let written = self.file.write(bytes)?;
+        self.flight
+            .received
+            .fetch_add(written as u64, Ordering::SeqCst);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+struct Preparing<'a>(&'a Updater);
 
 impl Drop for Preparing<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Relaxed);
+        self.0.flight.phase.store(IDLE, Ordering::SeqCst);
+        self.0.flight.describe(None);
+        self.0.preparing.store(false, Ordering::SeqCst);
     }
 }
 
@@ -218,65 +377,123 @@ fn transfer_command(feed: bool, limit: u64, headers: &Path) -> Command {
     child
 }
 
-fn request(url: &Url, limit: u64, headers: &Path, body: &mut dyn Write) -> Result<(), Reason> {
+/// Reads from curl without outwaiting Cancel. A stalled server sends nothing,
+/// so a plain read could block for the whole stall limit.
+struct Interruptible<'a, R> {
+    input: R,
+    flight: &'a Flight,
+}
+
+impl<R: Read + AsRawFd> Read for Interruptible<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.flight.canceled() {
+                return Err(io::Error::other("canceled"));
+            }
+            let mut ready = libc::pollfd {
+                fd: self.input.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid descriptor, owned by `input` for this call.
+            match unsafe { libc::poll(&mut ready, 1, 100) } {
+                0 => continue,
+                n if n < 0 => {
+                    let error = io::Error::last_os_error();
+                    if error.kind() != io::ErrorKind::Interrupted {
+                        return Err(error);
+                    }
+                }
+                // Data, end of file and errors all make the read return.
+                _ => return self.input.read(buffer),
+            }
+        }
+    }
+}
+
+/// Copies one response, or returns where it redirects. The child never
+/// outlives this call.
+fn transfer(
+    mut child: Child,
+    url: &Url,
+    limit: u64,
+    headers: &Path,
+    body: &mut dyn Write,
+    flight: &Flight,
+) -> Result<Option<Url>, Reason> {
+    let mut stdout = Interruptible {
+        input: child.stdout.take().ok_or(Reason::Download)?,
+        flight,
+    };
+    // Headers precede the first body byte. Peek once so a redirect body is never staged.
+    let mut first = [0];
+    let copied = (|| {
+        let len = stdout.read(&mut first).map_err(|_| Reason::Download)?;
+        let text = fs::read_to_string(headers).map_err(|_| Reason::Download)?;
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1));
+        match status {
+            Some("200") => {
+                let n = if len == 0 {
+                    0
+                } else {
+                    body.write_all(&first).map_err(write_failure)?;
+                    1 + copy_bounded(&mut stdout, body, limit.saturating_sub(1))?
+                };
+                if n <= limit {
+                    Ok(None)
+                } else {
+                    Err(Reason::Download)
+                }
+            }
+            Some("301" | "302" | "303" | "307" | "308") => {
+                let location = text
+                    .lines()
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case("location").then(|| value.trim())
+                    })
+                    .ok_or(Reason::Download)?;
+                Ok(Some(url.join(location).map_err(|_| Reason::Download)?))
+            }
+            _ => Err(Reason::Download),
+        }
+    })();
+    drop(stdout);
+    if !matches!(copied, Ok(None)) {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|_| Reason::Download)?;
+    match copied? {
+        None if !status.success() => Err(Reason::Download),
+        next => Ok(next),
+    }
+}
+
+fn request(
+    url: &Url,
+    limit: u64,
+    headers: &Path,
+    body: &mut dyn Write,
+    flight: &Flight,
+) -> Result<(), Reason> {
     let feed = url.path().ends_with("/update.json");
     let mut url = url.clone();
     for _ in 0..5 {
         if !trusted_url(&url) {
             return Err(Reason::Download);
         }
-        let mut child = transfer_command(feed, limit, headers)
+        let child = transfer_command(feed, limit, headers)
             .args(["--url", url.as_str()])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| Reason::Download)?;
-        let mut stdout = child.stdout.take().ok_or(Reason::Download)?;
-        // Headers precede the first body byte. Peek once so a redirect body is never staged.
-        let mut first = [0];
-        let copied = (|| {
-            let len = stdout.read(&mut first).map_err(|_| Reason::Download)?;
-            let text = fs::read_to_string(headers).map_err(|_| Reason::Download)?;
-            let status = text
-                .lines()
-                .next()
-                .and_then(|line| line.split_whitespace().nth(1));
-            match status {
-                Some("200") => {
-                    let n = if len == 0 {
-                        0
-                    } else {
-                        body.write_all(&first).map_err(write_failure)?;
-                        1 + copy_bounded(&mut stdout, body, limit.saturating_sub(1))?
-                    };
-                    if n <= limit {
-                        Ok(None)
-                    } else {
-                        Err(Reason::Download)
-                    }
-                }
-                Some("301" | "302" | "303" | "307" | "308") => {
-                    let location = text
-                        .lines()
-                        .find_map(|line| {
-                            let (key, value) = line.split_once(':')?;
-                            key.eq_ignore_ascii_case("location").then(|| value.trim())
-                        })
-                        .ok_or(Reason::Download)?;
-                    Ok(Some(url.join(location).map_err(|_| Reason::Download)?))
-                }
-                _ => Err(Reason::Download),
-            }
-        })();
-        drop(stdout);
-        if !matches!(copied, Ok(None)) {
-            let _ = child.kill();
-        }
-        let status = child.wait().map_err(|_| Reason::Download)?;
-        match copied? {
+        match transfer(child, &url, limit, headers, body, flight)? {
             Some(next) => url = next,
-            None if status.success() => return Ok(()),
-            None => return Err(Reason::Download),
+            None => return Ok(()),
         }
     }
     Err(Reason::Download)
@@ -393,13 +610,20 @@ fn installed_os_supported() -> bool {
         .is_some_and(|major| major >= 14)
 }
 
-fn feed(host: &impl UpdateHost, trust: &Trust, dir: &Path, hash: &str) -> Result<Offer, Reason> {
+fn feed(
+    host: &impl UpdateHost,
+    trust: &Trust,
+    dir: &Path,
+    hash: &str,
+    flight: &Flight,
+) -> Result<Offer, Reason> {
     let mut bytes = Vec::new();
     host.request(
         &Url::parse(&format!("{REPOSITORY}/latest/download/update.json")).unwrap(),
         ENVELOPE_LIMIT as u64,
         &dir.join("headers"),
         &mut bytes,
+        flight,
     )?;
     let (manifest, id) = verify(&bytes, trust).ok_or(Reason::Verification)?;
     if !host.os_supported() {
@@ -515,7 +739,8 @@ fn candidate(
     dir: &Path,
     offer: &Offer,
     trust: &Trust,
-) -> Result<String, Reason> {
+    flight: &Flight,
+) -> Result<String, Stop> {
     let image = dir.join(IMAGE);
     let mut file = OpenOptions::new()
         .write(true)
@@ -528,8 +753,13 @@ fn candidate(
         &Url::parse(&url).unwrap(),
         offer.manifest.image.length,
         &dir.join("headers"),
-        &mut file,
+        &mut Counted {
+            file: &mut file,
+            flight,
+        },
+        flight,
     )?;
+    flight.advance(DOWNLOADING, CHECKING)?;
     file.sync_all().map_err(write_failure)?;
     drop(file);
     offer
@@ -540,10 +770,16 @@ fn candidate(
             &trust.updater_public_key,
         )
         .ok_or(Reason::Verification)?;
-    host.inspect_image(dir, offer, trust)
+    flight.check()?;
+    host.inspect_image(dir, offer, trust, flight)
 }
 
-fn inspect_image(dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Reason> {
+fn inspect_image(
+    dir: &Path,
+    offer: &Offer,
+    trust: &Trust,
+    flight: &Flight,
+) -> Result<String, Stop> {
     let mount = dir.join("mount");
     fs::create_dir(&mount).map_err(write_failure)?;
     output(
@@ -559,7 +795,10 @@ fn inspect_image(dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Rea
             .arg(dir.join(IMAGE)),
     )
     .ok_or(Reason::Verification)?;
-    let hash = verify_bundle(&mount.join("Accomplice.app"), offer, trust);
+    // Always detach below, even when canceled.
+    let hash = flight
+        .check()
+        .map(|()| verify_bundle(&mount.join("Accomplice.app"), offer, trust));
     output(command("/usr/bin/hdiutil").arg("detach").arg(&mount))
         .or_else(|| {
             output(
@@ -570,7 +809,7 @@ fn inspect_image(dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Rea
         })
         .ok_or(Reason::Verification)?;
     let _ = fs::remove_dir(mount);
-    hash.ok_or(Reason::Verification)
+    Ok(hash?.ok_or(Reason::Verification)?)
 }
 
 fn coordinator(home: &Path, dir: &Path, attempt: &Attempt, lease: &File) -> Command {
@@ -667,6 +906,31 @@ fn due(last: Option<(SystemTime, Duration)>, now: SystemTime) -> bool {
     })
 }
 
+impl Offer {
+    fn notes(&self, installed: &str) -> Vec<Notes> {
+        self.manifest
+            .notes
+            .iter()
+            .filter(|n| newer(&n.version, installed))
+            .cloned()
+            .collect()
+    }
+    fn missing_history(&self, installed: &str) -> bool {
+        self.manifest
+            .omitted_through
+            .as_ref()
+            .is_some_and(|v| newer(v, installed))
+    }
+    fn offered(&self, installed: &str) -> Offered {
+        Offered {
+            version: self.manifest.version.clone(),
+            total: self.manifest.image.length,
+            notes: self.notes(installed),
+            missing_history: self.missing_history(installed),
+        }
+    }
+}
+
 impl Inner {
     fn render(&self, installed: &str) -> Display {
         match (&self.offer, &self.failure) {
@@ -680,20 +944,26 @@ impl Inner {
             (Some(offer), None) => Display::Available {
                 id: offer.id.clone(),
                 version: offer.manifest.version.clone(),
-                notes: offer
-                    .manifest
-                    .notes
-                    .iter()
-                    .filter(|n| newer(&n.version, installed))
-                    .cloned()
-                    .collect(),
-                missing_history: offer
-                    .manifest
-                    .omitted_through
-                    .as_ref()
-                    .is_some_and(|v| newer(v, installed)),
+                installed_version: installed.to_owned(),
+                notes: offer.notes(installed),
+                missing_history: offer.missing_history(installed),
             },
             _ => Display::None,
+        }
+    }
+    fn installing(&self, attempt: &Attempt, installed: &str) -> Display {
+        let known = self.offer.as_ref().filter(|o| o.id == attempt.offer_id);
+        match known.map(|offer| offer.offered(installed)) {
+            Some(offered) => Display::preparing(Step::Installing, offered.total, Some(offered)),
+            // A reopened app may not have read the feed yet.
+            None => Display::Preparing {
+                step: Step::Installing,
+                version: Some(attempt.version.clone()),
+                received: 0,
+                total: None,
+                notes: Vec::new(),
+                missing_history: false,
+            },
         }
     }
     fn adopt(&mut self, offer: Offer, installed: &str) {
@@ -718,6 +988,7 @@ trait UpdateHost {
         limit: u64,
         headers: &Path,
         body: &mut dyn Write,
+        flight: &Flight,
     ) -> Result<(), Reason>;
     fn os_supported(&self) -> bool;
     fn pending(&self) -> Option<bool>;
@@ -726,7 +997,13 @@ trait UpdateHost {
     fn installed_hash(&self) -> Option<String>;
     fn verify_installed(&self, trust: &Trust) -> bool;
     fn ready(&self) -> bool;
-    fn inspect_image(&self, dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Reason>;
+    fn inspect_image(
+        &self,
+        dir: &Path,
+        offer: &Offer,
+        trust: &Trust,
+        flight: &Flight,
+    ) -> Result<String, Stop>;
     fn handoff(&self, dir: &Path, attempt: &Attempt, lease: &mut Lease) -> Result<(), Reason>;
     fn late_check(&self, dir: &Path, attempt: &Attempt, lease: &Lease);
 }
@@ -738,8 +1015,9 @@ impl UpdateHost for Account {
         limit: u64,
         headers: &Path,
         body: &mut dyn Write,
+        flight: &Flight,
     ) -> Result<(), Reason> {
-        request(url, limit, headers, body)
+        request(url, limit, headers, body, flight)
     }
 
     fn os_supported(&self) -> bool {
@@ -770,8 +1048,14 @@ impl UpdateHost for Account {
         ready(self)
     }
 
-    fn inspect_image(&self, dir: &Path, offer: &Offer, trust: &Trust) -> Result<String, Reason> {
-        inspect_image(dir, offer, trust)
+    fn inspect_image(
+        &self,
+        dir: &Path,
+        offer: &Offer,
+        trust: &Trust,
+        flight: &Flight,
+    ) -> Result<String, Stop> {
+        inspect_image(dir, offer, trust, flight)
     }
 
     fn handoff(&self, dir: &Path, attempt: &Attempt, lease: &mut Lease) -> Result<(), Reason> {
@@ -835,10 +1119,11 @@ fn poll_with(
     now: impl FnOnce() -> SystemTime,
 ) -> Option<Display> {
     let _preparing = if consent.is_some() {
-        if updater.preparing.swap(true, Ordering::Relaxed) {
-            return Some(Display::Preparing);
+        if updater.preparing.swap(true, Ordering::SeqCst) {
+            return Some(updater.flight.display());
         }
-        Some(Preparing(&updater.preparing))
+        updater.flight.begin();
+        Some(Preparing(updater))
     } else {
         None
     };
@@ -849,8 +1134,8 @@ fn poll_with(
     } else {
         match updater.inner.try_lock() {
             Ok(state) => state,
-            Err(_) if updater.preparing.load(Ordering::Relaxed) => {
-                return Some(Display::Preparing);
+            Err(_) if updater.preparing.load(Ordering::SeqCst) => {
+                return Some(updater.flight.display());
             }
             Err(_) => return Some(Display::Busy),
         }
@@ -862,12 +1147,10 @@ fn poll_with(
         Ok(Some(lease)) => lease,
         Ok(None) => {
             let active = read::<Attempt>(&dir, "attempt.json", uid)
-                .is_some_and(|attempt| attempt.valid() && !attempt.candidate_hash.is_empty());
-            return Some(if active {
-                Display::Preparing
-            } else {
-                Display::HandedOff
-            });
+                .filter(|attempt| attempt.valid() && !attempt.candidate_hash.is_empty());
+            return Some(active.map_or(Display::HandedOff, |attempt| {
+                state.installing(&attempt, installed)
+            }));
         }
         Err(_) => return Some(Display::HandedOff),
     };
@@ -964,17 +1247,20 @@ fn poll_with(
         }
         cleanup(&dir);
         state.failure = None;
+        let flight = &updater.flight;
+        flight.describe(Some(offer.offered(installed)));
         let attempt_id = uuid();
-        let attempt_result = (|| {
-            let current = feed(host, trust, &dir, &offer.installed_hash)?;
+        let attempt_result: Result<_, Stop> = (|| {
+            flight.check()?;
+            let current = feed(host, trust, &dir, &offer.installed_hash, flight)?;
             if current.id != offer.id {
                 if newer(&current.manifest.version, &offer.manifest.version) {
                     state.adopt(current, installed);
                     return Ok(None);
                 }
-                return Err(Reason::Verification);
+                return Err(Reason::Verification.into());
             }
-            let hash = candidate(host, &dir, &offer, trust)?;
+            let hash = candidate(host, &dir, &offer, trust, flight)?;
             if host.pending() != Some(false)
                 || host.terminal_active()
                 || host.installed_hash().as_ref() != Some(&offer.installed_hash)
@@ -990,16 +1276,24 @@ fn poll_with(
                 candidate_hash: hash,
             };
             if !attempt.valid() {
-                return Err(Reason::Refused);
+                return Err(Reason::Refused.into());
             }
+            // The last moment to cancel. Nothing the installer reads exists
+            // yet, and after this Cancel is refused.
+            flight.advance(CHECKING, COMMITTED)?;
             record(&dir, "attempt.json", &attempt).ok_or(Reason::Refused)?;
             host.handoff(&dir, &attempt, &mut lease)?;
-            Ok(Some(Display::Preparing))
+            Ok(Some(flight.display()))
         })();
+        // A canceled transfer or check also reports its own error, so ask first.
+        let canceled = flight.end();
         match attempt_result {
+            _ if canceled => cleanup(&dir),
             Ok(Some(display)) => return Some(display),
             Ok(None) => cleanup(&dir),
-            Err(reason) => {
+            // Only Cancel ends an attempt without a reason.
+            Err(Stop::Canceled) => cleanup(&dir),
+            Err(Stop::Failed(reason)) => {
                 cleanup(&dir);
                 if host.ready()
                     && host.pending() == Some(false)
@@ -1032,10 +1326,11 @@ fn poll_with(
     } else {
         let now = now();
         if due(state.checked, now) {
+            // Consent waits for this check, so its Cancel must reach it.
             let checked = retired_hash
                 .or_else(|| host.installed_hash())
                 .ok_or(Reason::Verification)
-                .and_then(|hash| feed(host, trust, &dir, &hash));
+                .and_then(|hash| feed(host, trust, &dir, &hash, &updater.flight));
             state.checked = Some((
                 now,
                 if checked.is_ok() {
@@ -1173,6 +1468,17 @@ pub async fn release_update<R: Runtime>(
     .map_err(|_| "update-unavailable")
 }
 
+/// Answers at once: true if this attempt will stop, false if the installer
+/// already has it or none is running. Cleanup finishes in `release_update`.
+#[tauri::command]
+pub fn cancel_update<R: Runtime>(window: WebviewWindow<R>) -> Result<bool, &'static str> {
+    use tauri::Manager;
+    if window.label() != "main" {
+        return Err("not-main-window");
+    }
+    Ok(window.state::<Updater>().flight.cancel())
+}
+
 #[tauri::command]
 pub async fn open_release_changelog<R: Runtime>(
     window: WebviewWindow<R>,
@@ -1196,12 +1502,10 @@ mod flow_tests;
 mod tests {
     use super::*;
 
-    #[test]
-    fn cleanup_detaches_an_image_left_by_an_interrupted_check() {
+    fn throwaway_image() -> (std::path::PathBuf, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("accomplice-mount-{}", uuid()));
-        let (source, mount) = (dir.join("source"), dir.join("mount"));
+        let source = dir.join("source");
         fs::create_dir_all(&source).unwrap();
-        fs::create_dir(&mount).unwrap();
         fs::write(source.join("made-up"), "x").unwrap();
         output(
             command("/usr/bin/hdiutil")
@@ -1210,6 +1514,95 @@ mod tests {
                 .arg(dir.join(IMAGE)),
         )
         .expect("create a throwaway image");
+        let mount = dir.join("mount");
+        (dir, mount)
+    }
+
+    #[test]
+    fn canceling_a_check_detaches_the_image() {
+        let (dir, mount) = throwaway_image();
+        let flight = Flight::default();
+        flight.begin();
+        assert!(flight.cancel());
+        let offer = Offer {
+            manifest: Manifest {
+                format: 1,
+                version: "1.0.1".into(),
+                tag: "v1.0.1".into(),
+                commit: "d".repeat(40),
+                target: "darwin-arm64".into(),
+                minimum_os: "14.0".into(),
+                helper_sha256: "c".repeat(64),
+                image: accomplice_release_feed::Image {
+                    name: IMAGE.into(),
+                    length: 1,
+                    sha256: "c".repeat(64),
+                    signature: String::new(),
+                },
+                notes: Vec::new(),
+                omitted_through: None,
+            },
+            id: "e".repeat(64),
+            installed_hash: "a".repeat(40),
+        };
+        let trust = Trust {
+            updater_public_key: String::new(),
+            signing_leaf: "a".repeat(40),
+            helper_url: "https://example.invalid/helper".into(),
+            helper_sha256: "c".repeat(64),
+            helper_generation: 1,
+            node_cdhash: None,
+        };
+        assert!(matches!(
+            inspect_image(&dir, &offer, &trust, &flight),
+            Err(Stop::Canceled)
+        ));
+        assert!(!mount.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cancel_does_not_wait_for_a_stalled_download() {
+        struct Started(std::sync::mpsc::Sender<()>);
+        impl Write for Started {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                let _ = self.0.send(());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let headers = std::env::temp_dir().join(format!("accomplice-headers-{}", uuid()));
+        fs::write(&headers, "HTTP/2 200\r\n").unwrap();
+        // One byte, then nothing. Waiting it out would end as a good download.
+        let child = command("/bin/sh")
+            .args(["-c", "printf x; exec sleep 20"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let flight = Flight::default();
+        flight.begin();
+        let (started, first_byte) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let copy = scope.spawn(|| {
+                let url = Url::parse("https://example.invalid").unwrap();
+                transfer(child, &url, 8, &headers, &mut Started(started), &flight)
+            });
+            first_byte.recv().unwrap();
+            assert!(flight.cancel());
+            assert!(copy.join().unwrap().is_err());
+        });
+        // SAFETY: signal 0 only asks whether the process still exists.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        fs::remove_file(headers).unwrap();
+    }
+
+    #[test]
+    fn cleanup_detaches_an_image_left_by_an_interrupted_check() {
+        let (dir, mount) = throwaway_image();
+        fs::create_dir(&mount).unwrap();
         output(
             command("/usr/bin/hdiutil")
                 .args(["attach", "-readonly", "-nobrowse", "-mountpoint"])

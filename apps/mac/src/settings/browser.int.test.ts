@@ -340,13 +340,10 @@ test('in-app failure clears on retry, success and replacement by a newer offer',
     });
     await failure.waitFor();
     await keyboardClick(failure.getByRole('button', { name: 'Try again' }));
-    await page
-      .getByRole('status')
-      .filter({ hasText: 'Preparing update…' })
-      .waitFor();
+    await page.getByRole('status').filter({ hasText: 'Downloading' }).waitFor();
     expect(await failed.count()).toBe(0);
-    const preparing = page.getByRole('button', { name: 'Preparing update…' });
-    expect(await preparing.getAttribute('aria-busy')).toBe('true');
+    const preparing = page.getByRole('button', { name: 'Updating…' });
+    await preparing.waitFor();
     await page.evaluate(() => window.updateFixture.finishRetry());
     await preparing.waitFor({ state: 'hidden' });
     expect(await failed.count()).toBe(0);
@@ -382,16 +379,17 @@ test.each(['saving', 'refusal'] as const)(
         page.getByRole('button', { name: 'Restart to update' }),
       );
       const panel = page.getByRole('dialog', {
-        name: 'Accomplice update',
+        name: 'Updating Accomplice',
         exact: true,
       });
       await panel
         .getByRole('status')
-        .filter({ hasText: 'Preparing update…' })
+        .filter({ hasText: 'Installing 1.0.2…' })
         .waitFor();
-      const progress = page.getByRole('button', { name: 'Preparing update…' });
-      expect(await progress.getAttribute('aria-busy')).toBe('true');
-      await keyboardClick(progress);
+      const progress = page.getByRole('button', { name: 'Updating…' });
+      expect(await panel.getByRole('button', { name: 'Cancel' }).count()).toBe(
+        0,
+      );
       expect(await page.evaluate(() => window.updateFixture.attempts())).toBe(
         1,
       );
@@ -407,7 +405,6 @@ test.each(['saving', 'refusal'] as const)(
         });
         await page.reload();
         await progress.waitFor();
-        expect(await progress.getAttribute('aria-busy')).toBe('true');
         await page.evaluate(() => window.updateFixture.saving());
         await page.clock.fastForward(2_000);
         await saving.waitFor();
@@ -423,6 +420,85 @@ test.each(['saving', 'refusal'] as const)(
         expect(await saving.count()).toBe(0);
       }
       await progress.waitFor({ state: 'hidden' });
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+test.each([
+  ['light', 'compact'],
+  ['dark', 'regular'],
+])(
+  'in-app update can be watched, closed, reopened and canceled by keyboard (%s, %s)',
+  async (scheme, density) => {
+    const page = await browser.newPage({
+      viewport: { width: 760, height: 720 },
+      reducedMotion: 'reduce',
+    });
+    try {
+      await open(page, scheme, density, 'inter', { update: 'running' });
+      await page.addScriptTag({ path: axe });
+      const accessible = async () =>
+        expect(
+          await page.evaluate(async () => {
+            const { axe } = window as unknown as {
+              axe: typeof import('axe-core');
+            };
+            const result = await axe.run('.ac-ui-popover');
+            return result.violations.map((violation) => violation.id);
+          }),
+        ).toEqual([]);
+      await keyboardClick(
+        page.getByRole('button', { name: 'Update', exact: true }),
+      );
+      await keyboardClick(
+        page.getByRole('button', { name: 'Restart to update' }),
+      );
+      const panel = page.getByRole('dialog', { name: 'Updating Accomplice' });
+      await panel.waitFor();
+      // The pressed button is gone. The keyboard stays here, but not on Cancel.
+      await panel.and(page.locator(':focus')).waitFor({ state: 'attached' });
+      await page.evaluate(() =>
+        window.updateFixture.progress('downloading', 34_000_000),
+      );
+      const status = panel.getByRole('status');
+      await status.filter({ hasText: '34 of 85 MB' }).waitFor();
+      const bar = panel.getByRole('progressbar', { name: 'Update download' });
+      const edge = async (target: Locator) =>
+        Math.round((await target.boundingBox())!.x);
+      expect(await edge(bar)).toBe(await edge(status));
+      expect(await edge(panel.getByText('Full changelog'))).toBeGreaterThan(0);
+      await accessible();
+
+      await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'hidden' });
+      const updating = page.getByRole('button', { name: 'Updating…' });
+      await updating.and(page.locator(':focus')).waitFor({ state: 'attached' });
+      await page.keyboard.press('Enter');
+      await status.filter({ hasText: '34 of 85 MB' }).waitFor();
+      expect(await page.evaluate(() => window.updateFixture.cancels())).toBe(0);
+
+      await keyboardClick(panel.getByRole('button', { name: 'Cancel' }));
+      await status.filter({ hasText: 'Canceling…' }).waitFor();
+      await page.evaluate(() => window.updateFixture.settle('canceled'));
+      const offer = page.getByRole('dialog', {
+        name: 'Accomplice 1.0.2 is available',
+      });
+      await offer
+        .getByText('Update canceled. You’re still using 1.0.0.')
+        .waitFor();
+      expect(
+        await offer.evaluate((node) => node.contains(document.activeElement)),
+      ).toBe(true);
+      await accessible();
+      await keyboardClick(offer.getByRole('button', { name: 'Not now' }));
+      await offer.waitFor({ state: 'hidden' });
+      await keyboardClick(
+        page.getByRole('button', { name: 'Update', exact: true }),
+      );
+      await offer.waitFor();
+      expect(await offer.getByText('Update canceled').count()).toBe(0);
     } finally {
       await page.close();
     }
@@ -2934,9 +3010,10 @@ test.each(['compact', 'regular'])(
             }, triage),
           )
           .toBeGreaterThanOrEqual(0);
-        expect((await button(page, 'More').boundingBox())!.x).toBeLessThan(
-          width,
-        );
+        const more = button(page, 'More');
+        await expect
+          .poll(async () => (await more.boundingBox())?.x ?? Infinity)
+          .toBeLessThan(width);
       }
     } finally {
       await page.close();

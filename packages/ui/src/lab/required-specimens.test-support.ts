@@ -78,6 +78,7 @@ export const requiredSpecimens = [
   'banner-dismiss',
   'hover-popover',
   'scrolling-popover',
+  'progress-bar',
   'row-read',
   'row-unread',
   'row-selected',

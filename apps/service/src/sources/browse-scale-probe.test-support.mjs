@@ -132,15 +132,18 @@ const maxReadRetries = 4;
 // A local-all snapshot that misses the 2 s request deadline answers 409
 // view_catching_up instead, which the Mac live view waits through. Hosted cold snapshots
 // run close to the deadline, so retry it only with that timeout diagnostic; any
-// other 409 is a genuine readiness failure. Only a first attempt retries this;
-// the runner fails if every cold local-all snapshot missed the deadline.
-const deadlineMissed = (attempt, status, raw, stats) =>
-  attempt === 0 &&
+// other 409 is a genuine readiness failure. Large has one cold local-all read
+// and only retries the first attempt. Join-heavy shares the 503 retry budget
+// and still fails in the runner if every cold first read missed the deadline.
+const deadlineMissed = (mode, route, attempt, status, raw, stats) =>
   status === 409 &&
-  raw.includes('"view_catching_up"') &&
-  stats.some(({ code }) => code === 'view_request_timeout');
+  stats.some(({ code }) => code === 'view_request_timeout') &&
+  (mode === 'join-heavy'
+    ? route === '/v1/views/' + all + '/snapshot' &&
+      JSON.parse(raw)?.error?.code === 'view_catching_up'
+    : attempt === 0 && raw.includes('"view_catching_up"'));
 
-async function run(path, expected, kind) {
+async function run(path, expected, kind, mode) {
   const boot = performance.now();
   console.log(JSON.stringify({ phase: 'boot-start', kind }));
   const port = await loopbackPort();
@@ -230,7 +233,7 @@ async function run(path, expected, kind) {
         attempt < maxReadRetries &&
         ((response.status === 503 &&
           stats.some(({ code }) => temporary.test(code))) ||
-          deadlineMissed(attempt, response.status, raw, stats))
+          deadlineMissed(mode, route, attempt, response.status, raw, stats))
       ) {
         retries++;
         await sleep(100 * 2 ** attempt);
@@ -528,6 +531,7 @@ if (
   process.argv[1] &&
   fileURLToPath(import.meta.url) === resolve(process.argv[1])
 ) {
-  const [, , path, metadata, kind] = process.argv;
-  await run(path, JSON.parse(readFileSync(metadata, 'utf8')), kind);
+  const [, , path, metadata, kind, mode] = process.argv;
+  assert.ok(mode === 'join-heavy' || mode === 'large');
+  await run(path, JSON.parse(readFileSync(metadata, 'utf8')), kind, mode);
 }

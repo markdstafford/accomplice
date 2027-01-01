@@ -47,6 +47,15 @@
 
 ## Published Mac updates (#72)
 
+- `tools/mac/release-check.mjs` reports pre-tag readiness for GitHub's current main SHA,
+  independent of the local checkout. Its paginated GET-only reads check exact-attempt
+  CI and repository policy. Only predecessor verification needs clean matching local
+  Mac release trees and a fresh locked build of the verifier. The scoped Git check
+  tolerates ignored Tauri generation, packaging output, and Finder metadata, not
+  ignored local source or config. It shares the pipeline's
+  predecessor checks but peels the previous tag through GitHub, not a local tag.
+  `release-check.test.mjs` injects GitHub, Cargo, verifier and download fixtures in
+  `static-unit`; no installed app, credentials or workflow are involved.
 - `tools/mac/release-pipeline.mjs` qualifies a protected tag against exact-attempt full
   main CI, verifies published history and drafts, and orchestrates signing and draft
   promotion. The owner confirms immutable releases at dispatch; Publish checks the
@@ -77,8 +86,13 @@
   The installed-script suite checks definition loading even on Linux, without running
   any command from the installer.
 - `apps/mac/src/shell/release-update.tsx` presents native results in the shell toolbar.
-  Native reports preparation from consent through the coordinator's lease, so
-  the busy control survives a reload and yields to the full-window saving state.
+  Native reports the step and bytes from consent through the coordinator's lease, so
+  progress survives a reload and yields to the full-window saving state. The hook
+  polls while its own consenting call is pending, but accepts only progress then.
+  `Updater.flight` in `connection/update.rs` holds that progress outside the lock the
+  attempt keeps, and decides between `cancel_update` and the handoff
+  ([decision](../decisions/mac-release-feed.md)). "Update canceled" is known only to
+  the window that asked; native just offers the same version again.
   Its overlay observer waits for other overlays to close, then disconnects as soon as
   it auto-opens the failure for that attempt ID.
   In the offer fixture, a hidden panel does not mean focus has returned: Radix's
@@ -284,6 +298,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   invented, misplaced, or pasted destinations before canonical output validation. It is
   reusable by #173; consumers supply occurrence and access proof. No view read is wired yet.
   Emoji targets carry only the record ID; image nodes carry the shortcode alt.
+  `read-projection.ts` allows the writer's exact underscore escapes only for local emoji
+  admission, passing the unescaped shortcode into occurrence and slot matching.
   Generated text never cites emoji; the helper refuses them even when offered. Excerpts and the plain-text
   extractor keep valid shortcode alts as text rather than exposing emoji destinations.
 
@@ -686,9 +702,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   It follows a durable, bounded rowid scan of those existing anchors. `emoji-catalog.ts`,
   `emoji-download.ts`, `emoji-image.ts` and `emoji-ownership.ts` own map validation,
   the pinned download, the bounded format checks, and batched place/account proof.
+  The downloader carries a fixed refusal rule from the detailed checker or transport.
+  `emoji-job.ts` emits it only after committing an unavailable row; `history-log.ts` logs only
+  stage, code and rule. The retained row's daily revalidation still owns retry timing.
   SourceWriter forwards verified scopes and the connector forwards real socket reopens.
-  `history-transport.ts` also carries explicitly injected rehearsal image bytes; the live
-  connector has no fixture path.
+  `history-transport.ts` also carries explicitly injected rehearsal image bytes through the
+  same detailed checker; the live connector has no fixture path.
 - `apps/service/src/preview-emoji.ts` proves canonical selected occurrences against stored
   pair evidence and active local artwork. `view-rest.ts` appends approved descriptors on
   its final fenced turn; POST `/v1/items/:id/preview/emoji` reuses preview membership and

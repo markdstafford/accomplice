@@ -1,4 +1,4 @@
-import { useRef, useState, type ComponentProps } from 'react';
+import { useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import {
   defaultPreviewDetails,
   type ItemPreview,
@@ -7,6 +7,11 @@ import {
   type ViewProperty,
 } from '@accomplice/contract';
 import { ConversationHeader, type ConversationFact } from '@accomplice/ui';
+import {
+  usePreviewEmoji,
+  type PreviewArtwork,
+  type PreviewEmoji,
+} from './preview-emoji.js';
 import {
   ScrollAnchor,
   recoverPreviewAnchor,
@@ -111,11 +116,22 @@ export function OpenConversation({
   scope,
   marker,
   memory,
+  artwork,
+  children,
   ...header
 }: Omit<
   ComponentProps<typeof ConversationHeader>,
-  'expanded' | 'onExpandedChange'
-> & { scope: string; marker: ViewMarker; memory: PreviewAnchorMemory }) {
+  'children' | 'expanded' | 'onExpandedChange'
+> & {
+  scope: string;
+  marker: ViewMarker;
+  memory: PreviewAnchorMemory;
+  artwork?: PreviewArtwork | undefined;
+  children: (emoji: PreviewEmoji) => ReactNode;
+}) {
+  // A fallback can reflow the timeline. Run the update above the snapshot
+  // boundary so the anchor measures before the shortcode changes the DOM.
+  const emoji = usePreviewEmoji(artwork);
   const [expanded, setExpanded] = useState(
     () => recoverPreviewAnchor(memory, scope, marker)?.detailsOpen ?? false,
   );
@@ -137,7 +153,9 @@ export function OpenConversation({
           {...header}
           expanded={expanded}
           onExpandedChange={setExpanded}
-        />
+        >
+          {children(emoji)}
+        </ConversationHeader>
       </div>
     </ScrollAnchor>
   );

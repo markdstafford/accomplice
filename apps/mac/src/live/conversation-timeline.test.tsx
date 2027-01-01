@@ -17,6 +17,7 @@ import {
   type TimelinePreferences,
 } from '@accomplice/ui';
 import { State } from '../connection/state.js';
+import { OpenConversation } from './conversation-header.js';
 import {
   LiveConversationTimeline,
   TimelineHues,
@@ -557,37 +558,64 @@ test.each(['refused', 'request failed', 'decode rejected'] as const)(
     };
     render(
       <div data-preview-scrollport>
-        <LiveConversationTimeline
-          preview={value}
-          emojiView="local-all"
-          emojiAllowed
-          emojiCurrent={() => true}
-          timeline={fixture.make()}
-          session={fixture.session}
-          conversationKey="room"
-          withdrawnAt={undefined}
-          admittedProfileEpoch={1}
-          isCurrent={() => true}
-          failed={vi.fn()}
-        />
+        <OpenConversation
+          scope="room"
+          marker={value.marker}
+          memory={{ current: undefined }}
+          title={value.title}
+          above={[]}
+          details={[]}
+          actions={null}
+          artwork={{
+            preview: value,
+            session: fixture.session,
+            view: 'local-all',
+            allowed: true,
+            current: () => true,
+          }}
+        >
+          {(emoji) => (
+            <LiveConversationTimeline
+              preview={value}
+              emoji={emoji}
+              timeline={fixture.make()}
+              session={fixture.session}
+              conversationKey="room"
+              withdrawnAt={undefined}
+              admittedProfileEpoch={1}
+              isCurrent={() => true}
+              failed={vi.fn()}
+            />
+          )}
+        </OpenConversation>
       </div>,
     );
     const port = host.querySelector<HTMLElement>('[data-preview-scrollport]')!;
+    const dock = host.querySelector<HTMLElement>('[data-conversation-dock]')!;
     const above = host.querySelector<HTMLElement>('#message-above')!;
     const anchor = host.querySelector<HTMLElement>('#message-reading')!;
     const slot = () => above.querySelector('[data-emoji-shortcode]')!;
     const pending = () => slot().hasAttribute('data-box');
     // jsdom has no layout: simulate the preceding row wrapping to a second
-    // line when the slot becomes text. Exercise the real timeline's snapshot.
+    // line when the slot becomes text, in a preview with its title docked.
     const precedingHeight = () => (pending() ? 80 : 100);
+    Object.defineProperty(port, 'clientHeight', { value: 100 });
     port.getBoundingClientRect = () => new DOMRect(0, 10, 100, 100);
+    const inFlowTitle = () => new DOMRect(0, 10 - port.scrollTop, 100, 20);
+    dock.getBoundingClientRect = () =>
+      dock.dataset.compact ? new DOMRect(0, 10, 100, 20) : inFlowTitle();
+    dock.nextElementSibling!.getBoundingClientRect = inFlowTitle;
     above.getBoundingClientRect = () =>
-      new DOMRect(0, 10 - port.scrollTop, 100, precedingHeight());
+      new DOMRect(0, 30 - port.scrollTop, 100, precedingHeight());
     anchor.getBoundingClientRect = () =>
-      new DOMRect(0, 10 + precedingHeight() - port.scrollTop, 100, 50);
-    port.scrollTop = 90;
+      new DOMRect(0, 30 + precedingHeight() - port.scrollTop, 100, 50);
+    act(() => {
+      port.scrollTop = 90;
+      port.dispatchEvent(new Event('scroll'));
+    });
     const offset = () =>
-      anchor.getBoundingClientRect().top - port.getBoundingClientRect().top;
+      anchor.getBoundingClientRect().top - dock.getBoundingClientRect().bottom;
+    expect(dock.dataset.compact).toBe('true');
     expect(offset()).toBe(-10);
     expect(pending()).toBe(true);
     expect(slot().getAttribute('aria-label')).toBe(shortcode);

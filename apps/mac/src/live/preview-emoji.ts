@@ -58,15 +58,21 @@ export function* pictureBatches(witnesses: Iterable<EmojiDescriptor>) {
   if (batch.length) yield batch;
 }
 
-export function usePreviewEmoji(
-  preview: ItemPreview,
-  session: Session,
-  view: string | undefined,
-  allowed: boolean,
-  current: () => boolean,
-) {
+export type PreviewArtwork = {
+  preview: ItemPreview;
+  session: Session;
+  view: string | undefined;
+  allowed: boolean;
+  current: () => boolean;
+};
+
+export type PreviewEmoji = ReturnType<typeof usePreviewEmoji>;
+
+export function usePreviewEmoji(artwork: PreviewArtwork | undefined) {
+  const { preview, session, view, allowed, current } = artwork ?? {};
+  const id = preview?.itemRef.id;
   const cache = useRef(new Map<number, Cached>());
-  const active = useRef({ session, view, id: preview.itemRef.id });
+  const active = useRef({ session, view, id });
   const latest = useRef(current);
   useLayoutEffect(() => {
     latest.current = current;
@@ -75,7 +81,7 @@ export function usePreviewEmoji(
   const approvals = new Map<string, EmojiDescriptor>();
   const witnesses = new Map<number, EmojiDescriptor>();
   let encoded = 0;
-  const descriptors = allowed && view ? (preview.emoji ?? none) : none;
+  const descriptors = allowed && view ? (preview?.emoji ?? none) : none;
   for (const entry of descriptors) {
     if (!witnesses.has(entry.version)) {
       if (
@@ -100,19 +106,18 @@ export function usePreviewEmoji(
   const same =
     active.current.session === session &&
     active.current.view === view &&
-    active.current.id === preview.itemRef.id;
+    active.current.id === id;
   useLayoutEffect(() => {
-    const { id } = preview.itemRef;
     active.current = { session, view, id };
     for (const [version, slot] of cache.current)
       if (!same || !witnesses.has(version)) {
         drop(slot);
         cache.current.delete(version);
       }
-    if (!view || !witnesses.size) return;
+    if (!session || id === undefined || !view || !witnesses.size) return;
     const ctl = new AbortController();
-    const usable = () => !ctl.signal.aborted && latest.current();
-    async function fetchPictures(viewId: string) {
+    const usable = () => !ctl.signal.aborted && latest.current?.();
+    const fetchPictures = async () => {
       const needed = [...witnesses.values()].filter(
         ({ version }) => !cache.current.has(version),
       );
@@ -126,7 +131,7 @@ export function usePreviewEmoji(
         const pictures = await session.client
           .readPreviewEmoji({
             params: { id },
-            query: { view: viewId },
+            query: { view },
             body: { entries },
             signal: ctl.signal,
           })
@@ -172,10 +177,10 @@ export function usePreviewEmoji(
           }),
         );
       }
-    }
-    void fetchPictures(view);
+    };
+    void fetchPictures();
     return () => ctl.abort();
-  }, [session, view, preview.itemRef.id, descriptors]);
+  }, [session, view, id, descriptors]);
 
   return (
     message: string,

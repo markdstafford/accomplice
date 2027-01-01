@@ -42,6 +42,9 @@ design. Check the code for implementation status.
   edge. The list and reading preview put the opening inset in the content so the dock
   can meet the scrollport edge. Only opaque geometry can survive ordinary snapshot
   recovery. A changed database, withdrawal or hard preview barrier prevents restoration.
+  Emoji fallback can change line wrapping without a new preview reply. Its render
+  state must sit above the snapshot boundary: a timeline-only update does not run
+  an ancestor's React snapshot, and a port resize is not required for a line to wrap.
 
 ### Local verification (build round 2)
 
@@ -54,3 +57,16 @@ design. Check the code for implementation status.
 - Ran `pnpm verify --list`. The complete static-unit, browser and integration groups
   exceed this slice's one-file limit; native-mac and packaging were not run under
   the slice's installed-app safety rules. No installed service or data was used.
+
+### Emoji reflow repair
+
+- Both host attempts and a focused run of `5c597dc` failed the three shortcode
+  fallback cases (refused, request failed, decode rejected) in
+  `conversation-timeline.test.tsx`: the text returned, but scroll stayed at 90
+  instead of 110. The unchanged file passed all nine cases on verification base
+  `405cb02` using the pinned Node version.
+- The repaired cases use the admitted opening and a docked title, and still
+  require the exact shortcode and the original message offset. The five focused
+  files passed 126 tests. Mac typecheck and web build passed. Full static-unit,
+  browser, integration, native-mac and packaging groups were left to the host
+  under the one-file and installed-app limits.

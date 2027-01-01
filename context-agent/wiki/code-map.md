@@ -728,8 +728,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   provider settings. `emoji-job.test.ts` uses the fake clock and streamed
   downloader to exercise demand discovery, storage, pacing and restart.
 - `apps/mac/src/live/preview-emoji.ts` requests deduplicated native byte batches and owns
-  preview-lifetime object URLs. The read-only Markdown adapter decorates only canonical
-  emoji slots from the admitted preview. The shared `MarkdownEmojiPicture` and lab
+  preview-lifetime object URLs. `OpenConversation` calls the hook above its `ScrollAnchor`
+  so async shortcode fallback triggers the same pre-commit snapshot as header changes.
+  The timeline receives a slot resolver; the read-only Markdown adapter decorates only
+  canonical emoji slots from the admitted preview. The shared `MarkdownEmojiPicture` and lab
   demonstrate fixed geometry, exact shortcode fallbacks and reduced-motion stills.
   Replay uses recorded sharing and falls back to the owning message's native place ID for
   pre-0041 evidence. It cannot recover a tone the old parser discarded.

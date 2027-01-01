@@ -107,13 +107,13 @@ test('commits an empty slot immediately, waits for both variants, deduplicates, 
     preview: ItemPreview;
     allowed: boolean;
   }) {
-    const artwork = usePreviewEmoji(
+    const artwork = usePreviewEmoji({
       preview,
       session,
-      'local-all',
+      view: 'local-all',
       allowed,
-      () => allowed,
-    );
+      current: () => allowed,
+    });
     return (
       <>
         {['m-1', 'm-2'].map((message) => (

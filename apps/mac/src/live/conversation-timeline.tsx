@@ -20,7 +20,7 @@ import {
   ReadOnlyMarkdown,
   type Mention,
 } from './read-only-markdown.js';
-import { usePreviewEmoji } from './preview-emoji.js';
+import type { PreviewEmoji } from './preview-emoji.js';
 import type { Session } from './use-live-view.js';
 
 const kindLabels: Record<ParticipantIdentity['kind'], string> = {
@@ -74,9 +74,7 @@ type Person = {
 
 export function LiveConversationTimeline({
   preview,
-  emojiView,
-  emojiAllowed = false,
-  emojiCurrent = () => false,
+  emoji,
   timeline,
   session,
   conversationKey,
@@ -89,9 +87,7 @@ export function LiveConversationTimeline({
   focusFallback,
 }: {
   preview: ItemPreview;
-  emojiView?: string | undefined;
-  emojiAllowed?: boolean;
-  emojiCurrent?: () => boolean;
+  emoji?: PreviewEmoji;
   timeline: TimelineEnvironment;
   session: Session;
   conversationKey: string;
@@ -104,13 +100,6 @@ export function LiveConversationTimeline({
   focusFallback?: (() => void) | undefined;
 }) {
   const list = useRef<HTMLOListElement>(null);
-  const emoji = usePreviewEmoji(
-    preview,
-    session,
-    emojiView,
-    emojiAllowed,
-    emojiCurrent,
-  );
   const inspector = useRef<HTMLDivElement>(null);
   const request = useRef<Person | undefined>(undefined);
   const restore = useRef<HTMLElement | undefined>(undefined);
@@ -326,7 +315,7 @@ export function LiveConversationTimeline({
                   markdown,
                 }}
                 messageSelection={message.id}
-                emoji={(id, shortcode) => emoji(message.id, id, shortcode)}
+                emoji={(id, shortcode) => emoji?.(message.id, id, shortcode)}
                 openExternal={openExternal}
                 openMention={openMention}
                 canOpenMention={canOpenMention}

@@ -1048,6 +1048,34 @@ export function useItemActions({
         scope={anchorScope}
         marker={current.marker}
         memory={previewMemory}
+        artwork={
+          timeline && session && key
+            ? {
+                preview: current,
+                session,
+                view: live?.viewId,
+                allowed:
+                  !!live?.marker &&
+                  itemReadIsCurrent(
+                    current.marker,
+                    live.marker,
+                    live.previewEmojiAt,
+                  ),
+                current: () => {
+                  const access = readPreviewAccess?.(key);
+                  return (
+                    (!readPreviewAccess || !!access) &&
+                    (!access ||
+                      itemReadIsCurrent(
+                        current.marker,
+                        access.marker,
+                        access.emojiAt,
+                      ))
+                  );
+                },
+              }
+            : undefined
+        }
         title={current.title}
         {...headerFacts(current, preset, shownProperty)}
         overflow={
@@ -1098,45 +1126,29 @@ export function useItemActions({
           )
         }
       >
-        {linkFailure !== undefined && linkFailure === documentScope && (
-          <ActionFailure action="open link" />
-        )}
-        {timeline && session && key && (
-          <LiveConversationTimeline
-            key={selection}
-            preview={current}
-            emojiView={live?.viewId}
-            emojiAllowed={
-              !!live?.marker &&
-              itemReadIsCurrent(
-                current.marker,
-                live.marker,
-                live.previewEmojiAt,
-              )
-            }
-            emojiCurrent={() => {
-              const access = key && readPreviewAccess?.(key);
-              return (
-                (!readPreviewAccess || !!access) &&
-                (!access ||
-                  itemReadIsCurrent(
-                    current.marker,
-                    access.marker,
-                    access.emojiAt,
-                  ))
-              );
-            }}
-            timeline={timeline}
-            session={session}
-            conversationKey={key}
-            withdrawnAt={live?.withdrawnAt.get(key)}
-            admittedProfileEpoch={preview?.profileEpoch}
-            interactive={active}
-            isCurrent={linkIsCurrent}
-            openExternal={activateLink}
-            failed={() => setLinkFailure(documentScope)}
-            focusFallback={onPreviewFocusFallback}
-          />
+        {(emoji) => (
+          <>
+            {linkFailure !== undefined && linkFailure === documentScope && (
+              <ActionFailure action="open link" />
+            )}
+            {timeline && session && key && (
+              <LiveConversationTimeline
+                key={selection}
+                preview={current}
+                emoji={emoji}
+                timeline={timeline}
+                session={session}
+                conversationKey={key}
+                withdrawnAt={live?.withdrawnAt.get(key)}
+                admittedProfileEpoch={preview?.profileEpoch}
+                interactive={active}
+                isCurrent={linkIsCurrent}
+                openExternal={activateLink}
+                failed={() => setLinkFailure(documentScope)}
+                focusFallback={onPreviewFocusFallback}
+              />
+            )}
+          </>
         )}
       </OpenConversation>
     ) : previewFailed === stamp && selection ? (

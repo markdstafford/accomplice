@@ -1221,7 +1221,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   separate landmarks. Browser keyboard checks wait for Radix Select's deferred option focus before
   pressing Enter. The separate full-size disclosure uses the same shell specimen in a fixed
   1280×800 compact viewport; the browser test measures pane offsets there. `preview-toast.tsx`
-  computes its clipped anchor outside the scroller. The lab reads computed
+  computes its clipped anchor outside the scroller. Its `test-no-toast-expiry=1` query opt-in
+  disables the Radix timer only for the lab's toast dismissal checks. The lab reads computed
   token specimens in each preview after density changes. The comparison's focus handler reveals
   the full focused control and its outline when native Tab leaves it partly outside the horizontal
   scrollport; CSS reserves the outline clearance for vertical focus scrolling.
@@ -1231,8 +1232,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   and avatar contrast pairings can precede the text pair.
   `src/lab/lab.browser.test.ts` checks an
   independent inventory, live keyboard states, open overlays, axe, and clipped toast placement
-  across both theme columns. `required-specimens.test-support.ts` lists expected specimen IDs
-  (including `scrolling-popover`) independently of the rendered gallery.
+  across both theme columns. Its page and poll helpers share the same 12 s
+  [hang guard](../decisions/hang-guards-not-speed-limits.md).
+  `required-specimens.test-support.ts` lists expected specimen IDs (including
+  `scrolling-popover`) independently of the rendered gallery.
   The browser test scopes the Settings and first-run disclosures by their independent
   specimen IDs and drives the first-run navigation, validation, and Retry controls in both
   densities. The row-motion fixture tests overlap using browser hit testing,

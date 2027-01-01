@@ -26,7 +26,7 @@ import {
 
 const require = createRequire(import.meta.url);
 const axe = require.resolve('axe-core/axe.min.js');
-const pageHangGuardMs = 12_000;
+const hangGuardMs = 12_000;
 const schemeColor = (hex: string) =>
   `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
 const previewBackground = (scheme: 'light' | 'dark') =>
@@ -34,6 +34,7 @@ const previewBackground = (scheme: 'light' | 'dark') =>
 let browser: Browser;
 let server: ViteDevServer;
 let url: string;
+const toastTestUrl = () => new URL('?test-no-toast-expiry=1', url).href;
 
 beforeAll(async () => {
   server = await createServer({
@@ -52,6 +53,19 @@ afterAll(async () => {
   await browser?.close();
   await server?.close();
 });
+
+async function newPage(options?: Parameters<Browser['newPage']>[0]) {
+  const page = await browser.newPage(options);
+  page.setDefaultTimeout(hangGuardMs);
+  return page;
+}
+
+function poll<T>(
+  callback: () => T | Promise<T>,
+  options?: Parameters<typeof expect.poll>[1],
+) {
+  return expect.poll(callback, { ...options, timeout: hangGuardMs });
+}
 
 async function audit(page: Page, context: string, overlay?: Locator) {
   // Check the full page at rest. Modal primitives hide the rest of the page
@@ -87,7 +101,7 @@ test.each([
 ] as const)(
   '%s / %s: scoped previews, measurements and axe',
   async (scheme, density) => {
-    const page = await browser.newPage({ colorScheme: scheme });
+    const page = await newPage({ colorScheme: scheme });
     const requests: Array<{ url: string; kind: string }> = [];
     page.on('request', (request) =>
       requests.push({ url: request.url(), kind: request.resourceType() }),
@@ -99,9 +113,7 @@ test.each([
       expect(await lab.getAttribute('data-ui-density')).toBe('compact');
       const densityControl = page.getByLabel('Density');
       await densityControl.selectOption(density);
-      await expect
-        .poll(() => lab.getAttribute('data-ui-density'))
-        .toBe(density);
+      await poll(() => lab.getAttribute('data-ui-density')).toBe(density);
       expect(
         await lab.evaluate((element) => {
           const css = getComputedStyle(element);
@@ -269,27 +281,23 @@ test.each([
         schemeColor(shippedTheme(scheme).colors['overlay-bg']),
       ]);
       const mauve = picker.getByRole('radio', { name: 'mauve' });
-      await expect
-        .poll(() =>
-          mauve.evaluate((element) => element === document.activeElement),
-        )
-        .toBe(true);
+      await poll(() =>
+        mauve.evaluate((element) => element === document.activeElement),
+      ).toBe(true);
       await audit(page, `${scheme}/${density} with accent picker`);
       await mauve.press('ArrowRight');
       const red = picker.getByRole('radio', { name: 'red', exact: true });
-      await expect.poll(() => red.isChecked()).toBe(true);
-      await expect
-        .poll(() =>
-          panels.evaluateAll((elements) =>
-            elements.map((panel) =>
-              getComputedStyle(panel).getPropertyValue('--color-accent'),
-            ),
+      await poll(() => red.isChecked()).toBe(true);
+      await poll(() =>
+        panels.evaluateAll((elements) =>
+          elements.map((panel) =>
+            getComputedStyle(panel).getPropertyValue('--color-accent'),
           ),
-        )
-        .toEqual([
-          shippedTheme('light', 'red').colors.accent,
-          shippedTheme('dark', 'red').colors.accent,
-        ]);
+        ),
+      ).toEqual([
+        shippedTheme('light', 'red').colors.accent,
+        shippedTheme('dark', 'red').colors.accent,
+      ]);
       expect(
         await lab.evaluate((element) =>
           getComputedStyle(element).getPropertyValue('--color-accent'),
@@ -299,19 +307,15 @@ test.each([
       await page.keyboard.press('Escape');
       await picker.waitFor({ state: 'hidden' });
       const accentRed = page.getByRole('button', { name: /Accent: red/i });
-      await expect
-        .poll(() =>
-          accentRed.evaluate((element) => element === document.activeElement),
-        )
-        .toBe(true);
+      await poll(() =>
+        accentRed.evaluate((element) => element === document.activeElement),
+      ).toBe(true);
       await page.emulateMedia({
         colorScheme: scheme === 'light' ? 'dark' : 'light',
       });
-      await expect
-        .poll(() =>
-          lab.evaluate((element) => getComputedStyle(element).colorScheme),
-        )
-        .toBe(scheme === 'light' ? 'dark' : 'light');
+      await poll(() =>
+        lab.evaluate((element) => getComputedStyle(element).colorScheme),
+      ).toBe(scheme === 'light' ? 'dark' : 'light');
       expect(await densityControl.inputValue()).toBe(density);
       expect(
         await page.getByRole('button', { name: /Accent: red/i }).count(),
@@ -356,11 +360,11 @@ test.each([
               .filter((node) => getComputedStyle(node).display !== 'none')
               .map((node) => node.getAttribute('data-emoji-motion')),
           );
-      await expect.poll(variant).toEqual(['animated']);
+      await poll(variant).toEqual(['animated']);
       await page.emulateMedia({ reducedMotion: 'reduce' });
-      await expect.poll(variant).toEqual(['still']);
+      await poll(variant).toEqual(['still']);
       await page.emulateMedia({ reducedMotion: 'no-preference' });
-      await expect.poll(variant).toEqual(['animated']);
+      await poll(variant).toEqual(['animated']);
       expect(
         requests.every(
           (request) =>
@@ -396,7 +400,7 @@ async function pauseRowAnimations(page: Page) {
 }
 
 test('the lab plays arrivals, rank moves and departures for every style, including both reduced-motion sources', async () => {
-  const page = await browser.newPage();
+  const page = await newPage();
   try {
     await pauseRowAnimations(page);
     await page.goto(url);
@@ -424,7 +428,7 @@ test('the lab plays arrivals, rank moves and departures for every style, includi
       // Radix schedules option focus after the navigation key event.
       await expectFocus(menu.getByRole('option', { name, exact: true }));
       await page.keyboard.press('Enter');
-      await expect.poll(() => speed.textContent()).toBe(name);
+      await poll(() => speed.textContent()).toBe(name);
       await expectFocus(speed);
     };
     const visuals = (index: number) =>
@@ -570,15 +574,11 @@ test('the lab plays arrivals, rank moves and departures for every style, includi
         }
         await finish();
       }
-      await expect
-        .poll(() =>
-          previews
-            .locator(
-              '.ac-ui-row-silhouette, .ac-ui-row-tint, [data-row-motion]',
-            )
-            .count(),
-        )
-        .toBe(0);
+      await poll(() =>
+        previews
+          .locator('.ac-ui-row-silhouette, .ac-ui-row-tint, [data-row-motion]')
+          .count(),
+      ).toBe(0);
     }
     await style('Slide').press('Space');
     expect(await speed.textContent()).toBe('Brisk');
@@ -592,7 +592,7 @@ test('the lab plays arrivals, rank moves and departures for every style, includi
     ).toBe(true);
 
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await expect.poll(() => visuals(0)).toEqual([]);
+    await poll(() => visuals(0)).toEqual([]);
     const local = header.getByRole('checkbox', { name: /Reduced motion/ });
     expect(await local.isDisabled()).toBe(true);
     await control('Move').press('Enter');
@@ -600,7 +600,7 @@ test('the lab plays arrivals, rank moves and departures for every style, includi
       { target: 'tint', content: '', duration: 1800, properties: ['opacity'] },
     ]);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
-    await expect.poll(() => visuals(0)).toEqual([]);
+    await poll(() => visuals(0)).toEqual([]);
     await local.press('Space');
     await control('Move').press('Enter');
     expect(await visuals(0)).toEqual([
@@ -615,7 +615,7 @@ test('the lab plays arrivals, rank moves and departures for every style, includi
 }, 30_000);
 
 test('Normal Lift still travels at 40% and can reverse from its in-flight position', async () => {
-  const page = await browser.newPage();
+  const page = await newPage();
   try {
     await pauseRowAnimations(page);
     await page.goto(url);
@@ -662,7 +662,7 @@ test.each([
 ])(
   'foreground stacking is opaque in %s / %s and follows final order',
   async (theme, density) => {
-    const page = await browser.newPage();
+    const page = await newPage();
     try {
       await pauseRowAnimations(page);
       await page.goto(
@@ -727,7 +727,7 @@ test.each([
 );
 
 test('the comparison scrolls at narrow widths and OS reduced motion wins', async () => {
-  const page = await browser.newPage({
+  const page = await newPage({
     viewport: { width: 320, height: 700 },
     reducedMotion: 'reduce',
   });
@@ -751,11 +751,9 @@ test('the comparison scrolls at narrow widths and OS reduced motion wins', async
     expect(await noPageOverflow()).toBe(true);
     await page.keyboard.press('Escape');
     await picker.waitFor({ state: 'hidden' });
-    await expect
-      .poll(() =>
-        accent.evaluate((element) => element === document.activeElement),
-      )
-      .toBe(true);
+    await poll(() =>
+      accent.evaluate((element) => element === document.activeElement),
+    ).toBe(true);
 
     const reduce = page.getByRole('checkbox', { name: /Reduced motion/ });
     expect(await reduce.isChecked()).toBe(true);
@@ -770,10 +768,10 @@ test('the comparison scrolls at narrow widths and OS reduced motion wins', async
         ]);
     expect(await pulse()).toEqual(['none']);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
-    await expect.poll(() => reduce.isEnabled()).toBe(true);
-    await expect.poll(pulse).toEqual(['ac-ui-pulse']);
+    await poll(() => reduce.isEnabled()).toBe(true);
+    await poll(pulse).toEqual(['ac-ui-pulse']);
     await reduce.press('Space');
-    await expect.poll(pulse).toEqual(['none']);
+    await poll(pulse).toEqual(['none']);
   } finally {
     await page.close();
   }
@@ -798,7 +796,7 @@ const isFocused = (target: Locator) =>
   target.evaluate((el) => el === document.activeElement);
 
 test('Tab reveals the selected-row focus ring beyond the comparison edge', async () => {
-  const page = await browser.newPage({ viewport: { width: 680, height: 800 } });
+  const page = await newPage({ viewport: { width: 680, height: 800 } });
   try {
     await page.goto(url);
     const preview = previewFor(page, 'dark');
@@ -845,7 +843,7 @@ test('Tab reveals the selected-row focus ring beyond the comparison edge', async
   }
 });
 async function expectFocus(target: Locator) {
-  await expect.poll(() => isFocused(target)).toBe(true);
+  await poll(() => isFocused(target)).toBe(true);
 }
 async function tabTo(page: Page, target: Locator) {
   // Center the target so stepping back one stop doesn't scroll and dismiss
@@ -917,10 +915,9 @@ async function checkTip(
 test.each(matrix)(
   '%s / %s: required specimens and real control states',
   async (theme, density) => {
-    const page = await browser.newPage({
+    const page = await newPage({
       viewport: { width: 1280, height: 800 },
     });
-    page.setDefaultTimeout(4000);
     try {
       await page.goto(url);
       await page.getByLabel('Density').selectOption(density);
@@ -1069,9 +1066,9 @@ test.each(matrix)(
                 box.y + box.height / 2,
               );
             }
-            await expect
-              .poll(() => activations.textContent(), { message: id })
-              .toBe('Sample activations: ' + count);
+            await poll(() => activations.textContent(), { message: id }).toBe(
+              'Sample activations: ' + count,
+            );
             await page.mouse.move(0, 0);
             await page.keyboard.press('Escape');
             await closedTooltip(page);
@@ -1326,9 +1323,9 @@ test.each(matrix)(
               await page.keyboard.down(key);
               try {
                 await expectFocus(other);
-                await expect
-                  .poll(() => other.getAttribute('aria-checked'))
-                  .toBe('true');
+                await poll(() => other.getAttribute('aria-checked')).toBe(
+                  'true',
+                );
               } finally {
                 await page.keyboard.up(key);
               }
@@ -1668,13 +1665,12 @@ async function assertOverlayStyle(
 test.each(matrix)(
   '%s / %s: open overlays, keyboard, scoped colors and axe',
   async (scheme, density) => {
-    const page = await browser.newPage({
+    const page = await newPage({
       colorScheme: scheme,
       viewport: { width: 1280, height: 800 },
     });
-    page.setDefaultTimeout(pageHangGuardMs);
     try {
-      await page.goto(url);
+      await page.goto(toastTestUrl());
       await page.addScriptTag({ path: axe });
       await page.getByLabel('Density').selectOption(density);
       await page.getByRole('button', { name: /Accent: mauve/i }).press('Enter');
@@ -1883,8 +1879,9 @@ test.each(matrix)(
           [scheme, density, theme, 'toast/open'].join('/'),
           toast,
         );
+        expect(await toast.isVisible()).toBe(true);
         await page.keyboard.press('Escape');
-        await toast.waitFor({ state: 'hidden' });
+        await toast.waitFor({ state: 'detached' });
         await expectFocus(show);
       }
     } finally {
@@ -1924,10 +1921,9 @@ async function centeredToast(preview: Locator, toast: Locator) {
 test.each([1280, 680])(
   'toast geometry tracks the clipped preview at %ipx',
   async (width) => {
-    const page = await browser.newPage({ viewport: { width, height: 800 } });
-    page.setDefaultTimeout(4000);
+    const page = await newPage({ viewport: { width, height: 800 } });
     try {
-      await page.goto(url);
+      await page.goto(toastTestUrl());
       const scroller = page.getByRole('region', {
         name: 'Light and dark comparison',
       });
@@ -1948,24 +1944,25 @@ test.each([1280, 680])(
         expect(
           await toast.evaluate((el) => getComputedStyle(el).colorScheme),
         ).toBe(theme);
-        await expect.poll(() => centeredToast(preview, toast)).toBe(true);
+        await poll(() => centeredToast(preview, toast)).toBe(true);
         const before = (await toast.boundingBox())!;
         await page.setViewportSize({ width, height: 740 });
-        await expect.poll(() => centeredToast(preview, toast)).toBe(true);
+        await poll(() => centeredToast(preview, toast)).toBe(true);
         expect((await toast.boundingBox())?.y).toBeLessThan(before.y);
         await page.setViewportSize({ width, height: 800 });
         if (width === 680) {
           await scroller.evaluate((el) => {
             el.scrollLeft += 12;
           });
-          await expect.poll(() => centeredToast(preview, toast)).toBe(true);
+          await poll(() => centeredToast(preview, toast)).toBe(true);
         }
       }
+      expect(await allToasts.isVisible()).toBe(true);
       await page.setViewportSize({ width: 320, height: 800 });
       await scroller.evaluate((el) => {
         el.scrollLeft = 0;
       });
-      await allToasts.waitFor({ state: 'hidden' });
+      await allToasts.waitFor({ state: 'detached' });
     } finally {
       await page.close();
     }
@@ -1976,8 +1973,7 @@ test.each([1280, 680])(
 test.each([1280, 900, 680, 360])(
   'both preview alignment edges at %ipx',
   async (width) => {
-    const page = await browser.newPage({ viewport: { width, height: 800 } });
-    page.setDefaultTimeout(4000);
+    const page = await newPage({ viewport: { width, height: 800 } });
     try {
       await page.goto(url);
       for (const density of ['compact', 'regular']) {
@@ -2035,13 +2031,12 @@ test.each([1280, 900, 680, 360])(
 );
 
 test('live view preview pins and settings use the shared layout and overlay', async () => {
-  const page = await browser.newPage({
+  const page = await newPage({
     viewport: { width: 1280, height: 800 },
     reducedMotion: 'reduce',
   });
-  page.setDefaultTimeout(4_000);
   try {
-    await page.goto(url);
+    await page.goto(toastTestUrl());
     await page.addScriptTag({ path: axe });
     for (const density of ['compact', 'regular']) {
       await page.getByLabel('Density').selectOption(density);
@@ -2094,40 +2089,37 @@ test('live view preview pins and settings use the shared layout and overlay', as
         expect(await feedback.getByRole('status').textContent()).toContain(
           'Could not mute.',
         );
-        await expect
-          .poll(() =>
-            feedback.evaluateAll((markers) =>
-              Math.max(
-                ...markers.map((marker) => {
-                  const slot = document
-                    .getElementById(marker.getAttribute('data-feedback-slot')!)!
-                    .getBoundingClientRect();
-                  const bounds = marker.getBoundingClientRect();
-                  const action = marker
-                    .querySelector('button')!
-                    .getBoundingClientRect();
-                  return Math.max(
-                    slot.top - bounds.top,
-                    bounds.bottom - slot.bottom,
-                    slot.top - action.top,
-                    action.bottom - slot.bottom,
-                  );
-                }),
-              ),
+        await poll(() =>
+          feedback.evaluateAll((markers) =>
+            Math.max(
+              ...markers.map((marker) => {
+                const slot = document
+                  .getElementById(marker.getAttribute('data-feedback-slot')!)!
+                  .getBoundingClientRect();
+                const bounds = marker.getBoundingClientRect();
+                const action = marker
+                  .querySelector('button')!
+                  .getBoundingClientRect();
+                return Math.max(
+                  slot.top - bounds.top,
+                  bounds.bottom - slot.bottom,
+                  slot.top - action.top,
+                  action.bottom - slot.bottom,
+                );
+              }),
             ),
-          )
-          .toBeLessThanOrEqual(0.5);
+          ),
+        ).toBeLessThanOrEqual(0.5);
         await specimen
           .getByRole('button', { name: 'Show live-view toast' })
           .click();
-        const toast = portal
-          .locator('.ac-ui-toast')
-          .filter({ hasText: 'Muted: Winter planting' });
-        await toast.waitFor();
+        const toast = portal.locator('.ac-ui-toast');
+        await toast.filter({ hasText: 'Muted: Winter planting' }).waitFor();
         await audit(page, theme + ' live view toast', toast);
         // The toast itself must accept input, even though its viewport is transparent to it.
+        expect(await toast.isVisible()).toBe(true);
         await toast.getByRole('button', { name: /Undo/ }).click();
-        await toast.waitFor({ state: 'hidden' });
+        await toast.waitFor({ state: 'detached' });
       }
     }
   } finally {
@@ -2136,7 +2128,7 @@ test('live view preview pins and settings use the shared layout and overlay', as
 }, 30_000);
 
 test('shell specimens exercise listbox focus, both separators, stacked panes and decorative loading', async () => {
-  const page = await browser.newPage({
+  const page = await newPage({
     viewport: { width: 1280, height: 800 },
   });
   try {
@@ -2226,7 +2218,7 @@ test('shell specimens exercise listbox focus, both separators, stacked panes and
 });
 
 test('the full-size compact shell matches the pane-relative alignment reference', async () => {
-  const page = await browser.newPage({
+  const page = await newPage({
     viewport: { width: 1280, height: 800 },
   });
   try {
@@ -2439,20 +2431,18 @@ async function exerciseReferencePanes(page: Page, specimen: Locator) {
     const shown = (await preview.count()) > 0;
     if (visible !== shown)
       await toggle.evaluate((node) => (node as HTMLButtonElement).click());
-    await expect
-      .poll(async () => {
-        const bounds = visible
-          ? (await list.boundingBox())!
-          : (await toolbarMore.boundingBox())!;
-        const box = (await properties.boundingBox())!;
-        return visible
-          ? box.x >= bounds.x &&
-              box.y >= bounds.y &&
-              box.x + box.width <= bounds.x + bounds.width &&
-              box.y + box.height <= bounds.y + bounds.height
-          : box.y >= bounds.y + bounds.height && box.x + box.width <= 1280;
-      })
-      .toBe(true);
+    await poll(async () => {
+      const bounds = visible
+        ? (await list.boundingBox())!
+        : (await toolbarMore.boundingBox())!;
+      const box = (await properties.boundingBox())!;
+      return visible
+        ? box.x >= bounds.x &&
+            box.y >= bounds.y &&
+            box.x + box.width <= bounds.x + bounds.width &&
+            box.y + box.height <= bounds.y + bounds.height
+        : box.y >= bounds.y + bounds.height && box.x + box.width <= 1280;
+    }).toBe(true);
     expect(await properties.getAttribute('data-pane-bounded')).toBe(
       visible ? 'true' : null,
     );
@@ -2480,10 +2470,9 @@ async function exerciseReferencePanes(page: Page, specimen: Locator) {
 test.each(matrix)(
   '%s / %s: first-run specimen exposes real navigation, validation and save states',
   async (scheme, density) => {
-    const page = await browser.newPage({
+    const page = await newPage({
       viewport: { width: 1280, height: 1000 },
     });
-    page.setDefaultTimeout(pageHangGuardMs);
     try {
       await page.goto(url);
       await page.getByLabel('Density').selectOption(density);
@@ -2561,7 +2550,7 @@ test.each(matrix)(
 );
 
 test('Settings specimen reserves field edges through save feedback and opens a scoped confirmation', async () => {
-  const page = await browser.newPage({
+  const page = await newPage({
     viewport: { width: 1280, height: 1000 },
     reducedMotion: 'reduce',
   });
@@ -2614,16 +2603,14 @@ test('Settings specimen reserves field edges through save feedback and opens a s
       const tabTo = async () => {
         await page.keyboard.press('Shift+Tab');
         await page.keyboard.press('Tab');
-        await expect
-          .poll(() =>
-            model.evaluate((node: HTMLInputElement) => [
-              node.value,
-              node === document.activeElement,
-              node.selectionStart,
-              node.selectionEnd,
-            ]),
-          )
-          .toEqual([chosen, true, 0, chosen.length]);
+        await poll(() =>
+          model.evaluate((node: HTMLInputElement) => [
+            node.value,
+            node === document.activeElement,
+            node.selectionStart,
+            node.selectionEnd,
+          ]),
+        ).toEqual([chosen, true, 0, chosen.length]);
       };
       const cdp = await page.context().newCDPSession(page);
       for (const [edit, left] of [
@@ -2654,7 +2641,7 @@ test('Settings specimen reserves field edges through save feedback and opens a s
       ] as const) {
         await tabTo();
         await edit();
-        await expect.poll(() => model.inputValue()).toBe(left);
+        await poll(() => model.inputValue()).toBe(left);
       }
       await page.keyboard.press('Escape');
       await cdp.detach();
@@ -2702,11 +2689,9 @@ test('Settings specimen reserves field edges through save feedback and opens a s
       await audit(page, scheme, dialog);
       await page.keyboard.press('Escape');
       await dialog.waitFor({ state: 'hidden' });
-      await expect
-        .poll(() =>
-          disconnect.evaluate((node) => document.activeElement === node),
-        )
-        .toBe(true);
+      await poll(() =>
+        disconnect.evaluate((node) => document.activeElement === node),
+      ).toBe(true);
     }
   } finally {
     await page.close();

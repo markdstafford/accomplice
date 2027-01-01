@@ -1,5 +1,8 @@
 # AI configuration and jobs
 
+The rules behind ADR-006 and ADR-007, such as what makes a new embedding space, are in
+[AI configuration rules](../decisions/ai-configuration-rules.md).
+
 - `checkSteps` in `packages/ai/src/tasks.ts` lists every language step, keyed by recipe, and is
   mirrored in the contract. Ask which model a step uses only through `resolveCheck`; see
   [check choices](../decisions/ai-check-choices.md). `ai_routes` holds only the embedding choice.

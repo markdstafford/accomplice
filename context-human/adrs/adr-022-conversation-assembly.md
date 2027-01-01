@@ -1,6 +1,6 @@
 ---
 created: 2026-12-17
-last_updated: 2026-12-17
+last_updated: 2026-12-31
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -23,39 +23,10 @@ Appending raw bodies with a separator cannot reliably communicate who wrote each
 Assemble one Markdown document on demand from the selected messages the reader can access.
 Keep the individual messages as the authoritative records. Preserve their order.
 
-Start each message with an unquoted line naming its author, place and time. Leave a blank line,
-then quote the entire body. Prefix every line with `>`, including blank lines, existing quotes
-and both ends of a code fence. Leave a blank line before the next attribution.
-
-For example, the first message below contains a literal divider inside a code sample.
-
-````markdown
-[Alex][a1] · [#rollout][p1] · [Dec 16, 09:20 UTC][m1]
-
-> Try this delimiter.
->
-> ```text
-> ---
-> ```
-
-Priya · Release review · Dec 16, 09:21 UTC
-
-> Confirmed.
-
-[a1]: https://example.org/accounts/42
-[p1]: https://example.org/places/7
-[m1]: https://example.org/messages/1
-````
-
-Use the reader's permitted display name as the link text. Link it to the author's account in
-the tool that carried the message. Apply the same rule to mentions inside the body. Two accounts
-belonging to Alex may share a label but need separate destinations.
-
-Reuse one reference definition per source identity across the document. Use distinct labels
-for accounts, places and messages, such as `a1`, `p1` and `m1`. Avoid names already used by the
-author. Keep ordinary URLs intact. If the reader cannot open a source destination, leave the
-authorized text unlinked, as in Priya's attribution above. Never substitute another account.
-An item that exists only in Accomplice can keep its internal link.
+- **Each message is attributed and quoted whole.** A line above it names the author, place and time. Quoting
+  every line keeps a divider or code fence inside one message from being read as the end of it.
+- **Links lead only where the reader has access.** A name links to the account that wrote the message, never
+  to another account of the same person. Without access, the text stays and isn't linked.
 
 ## Consequences
 

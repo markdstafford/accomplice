@@ -1,6 +1,6 @@
 ---
 created: 2026-12-17
-last_updated: 2026-12-17
+last_updated: 2026-12-31
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -25,25 +25,11 @@ Derive each task's inputs from the normalized content (ADR-017)
 and records the user can access. Supply personal display labels when presenting results
 to the reader.
 
-| Consumer | Inputs |
-| --- | --- |
-| Thread placement | Source structure and reply identities |
-| Grouping | Structure, explicit references, semantic evidence and permitted participant relationships |
-| Embeddings | Meaningful text stripped of formatting and opaque reference IDs |
-| Search | Literal text and separately indexed references |
-| Model tasks | Selected normalized excerpts, identities and the facts the task needs |
-| Lists and human exports | Authorized labels, fallbacks and permitted destinations |
+For example, an embedding keeps names the author typed and titles such as “Fix checkout timeout on
+Safari”. It leaves out internal account IDs, which say little about the subject.
 
-Keep names the author typed and meaningful titles such as “Fix checkout timeout on Safari”.
-An internal account ID identifies a person’s account but says little about the subject. If
-nothing meaningful remains for an embedding, skip that embedding alone.
-
-Search can suggest people by name and match the selected person's visible accounts. A literal
-search for the same words remains available independently.
-
-A model may receive short aliases for authorized references. Map them back to their original
-targets and reject invented references before saving generated content. Text in a message
-cannot grant permission to cite a target.
+Text in a message cannot grant permission to cite a target. A model can cite only references the service
+supplied, and invented ones are rejected.
 
 Record the evidence each task actually used, including account relationships. Recheck access
 and versions before publishing a background result. Apply the existing

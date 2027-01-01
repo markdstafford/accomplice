@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-12-31
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -14,103 +14,43 @@ Accepted
 
 ## Context
 
-Accomplice is several projects that change together: the service, the Mac client, the shared
-contract, the libraries the service is built from (one per concept area, such as sources,
-conversations, and attention), and later mobile clients. A change to the API touches the contract, the
-service, and the client at once.
+Accomplice is several projects that change together: the service, the Mac client, the contract, and a
+library for each area of the service.
 
-What matters most:
-
-- **One place, one change.** A feature that spans the service and the client lands as one change,
-  checked together.
-- **Boundaries agents can't blur.** Most code is written by AI agents. The architecture's boundaries
-  (the client never makes judgments; concepts own their own logic; the contract is the only shared
-  surface) should be enforced by tooling, not just described in documents.
-- **Fast checks.** Building and testing only what a change affects keeps feedback quick as the
-  repository grows.
-- **Dependable installs.** Reproducible, strict dependency resolution.
+- **One change should land as one change,** even when it touches the service and the client.
+- **Boundaries need enforcing.** AI agents write most of the code, and a boundary that exists only in a
+  document is easy to cross. The client must not make judgments, and the contract is the only thing it
+  shares with the service.
+- **Checks have to stay fast** as the repository grows.
 
 ## Decision
 
-We will keep every piece in **one monorepo**, managed with **Nx** on **pnpm** workspaces, at the latest
-mutually compatible stable versions at scaffold time, recorded in the repository.
+We keep every piece in **one monorepo**, managed with **Nx** on **pnpm** workspaces.
 
-- Each piece and each library is an Nx project with tags (for example, `scope:service`,
-  `scope:client`, `scope:contract`, and one tag per concept area).
-- Nx's module boundary lint rule (`@nx/enforce-module-boundaries`), driven by project tags and the
-  project graph, enforces which projects may import which: the client may depend only on the contract
-  and client libraries, never on service code.
-- **Imports are directional, even where concepts talk both ways.** A concept's relationships describe
-  information flowing in both directions; source dependencies must not. For example, `conversations`
-  supplies membership and summaries to `lifecycle`, and `lifecycle` reports outcome status back. The
-  lifecycle library may import conversation types; conversations learns of outcome status through the
-  service's event pipeline, wired together in the service's composition code, not by importing
-  lifecycle. The declared dependency graph has no cycles, and Nx checks it.
-- Import checks catch structural violations, not behavioral ones: a client that reimplements a judgment
-  locally without importing service code passes them. Keeping judgments in the service also relies on
-  tests and review.
-- Nx runs builds, tests, and checks only for projects a change affects, and caches results. That is
-  only as good as the declared inputs: the Mac client's project declares its Rust shell, Rust lockfile,
-  and Tauri packaging configuration as inputs, so a Rust-only change selects the client's build; and
-  native artifacts (SQLite extensions, llama.cpp bindings) are cached per platform, architecture, and
-  toolchain, so an artifact is reused only for a compatible target. The detailed configuration comes
-  with scaffolding.
-- pnpm installs dependencies with a strict, content-addressed store and a single lockfile.
-
-The layout is recorded in `context-agent/wiki/code-map.md` as it is built.
+- **Tooling enforces boundaries.** Each project has tags, and a lint rule says which projects may import
+  which. The client can import only the contract and client libraries.
+- **Imports go one way, with no cycles.** Two areas can exchange information without importing each other.
+  The service connects them through events.
+- **Checks run only for what a change affects,** and results are cached. Each project declares everything
+  that affects its build, including the client's Rust code.
 
 ## Consequences
 
 **Positive:**
 
-- Cross-cutting changes (contract, service, client) land and are checked as one.
-- Structural boundaries are checked on every change; an agent that imports service code into the
-  client gets an error, not a review comment.
-- Checks stay fast as the repository grows, because only affected projects run.
-- pnpm's strictness catches undeclared dependencies early.
-- One set of tooling and conventions for every project.
+- A change to the contract, the service and the client is checked and lands together.
+- An agent that crosses a boundary gets an error at once.
+- pnpm catches a dependency nobody declared.
 
 **Negative:**
 
-- Nx adds configuration and concepts to learn, and its plugins must be kept up to date.
-- Boundary rules need maintenance as libraries are added.
-- Tooling for the Tauri client's Rust shell sits partly outside Nx's TypeScript tooling, so its inputs
-  and targets must be declared by hand for affected-only runs to be trustworthy.
-- A single repository grows large over time.
+- Import rules catch wrong structure, not wrong behavior. A client that copies a judgment without importing
+  it passes, so tests and review still matter.
+- Nx adds configuration to learn and maintain, and the Rust code has to be declared by hand.
 
 ## Alternatives considered
 
-### Option 1: Separate repositories
-
-One repository per piece, with the contract published as a package.
-
-**Pros:**
-
-- Each repository is small and simple.
-- Independent release schedules.
-
-**Cons:**
-
-- Cross-cutting changes span several repositories and have to be coordinated.
-- The contract must be versioned and published for every change.
-- No shared enforcement of boundaries.
-
-**Why not chosen:** The pieces change together too often.
-
-### Option 2: Turborepo on pnpm
-
-A lighter monorepo task runner.
-
-**Pros:**
-
-- Simpler configuration.
-- Fast, cached task running.
-
-**Cons:**
-
-- Its boundary enforcement (`turbo boundaries`) is experimental and narrower than Nx's established,
-  tag-based lint rule.
-- Fewer generators and project-graph tools.
-
-**Why not chosen:** Enforced boundaries are the main reason for the tooling, given that agents write
-most of the code, and Nx's enforcement is mature and integrated with its project graph.
+- **Separate repositories.** Each would be small and could release on its own. But the pieces change
+  together too often, and each change to the contract would have to be published before anyone could use it.
+- **Turborepo on pnpm.** It is simpler to configure, and its caching is good. But its boundary checks are
+  experimental and narrower, and boundaries are the main reason we need the tooling.

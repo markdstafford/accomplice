@@ -20,6 +20,10 @@ export function PreviewToast({
   const [viewport, setViewport] = useState<HTMLOListElement | null>(null);
   const [toast, setToast] = useState<HTMLLIElement | null>(null);
   const close = useCallback(() => dismiss(id), [dismiss, id]);
+  // Radix skips the expiry timer with Infinity, leaving focus and resize live.
+  const noExpiry =
+    new URLSearchParams(window.location.search).get('test-no-toast-expiry') ===
+    '1';
   useLayoutEffect(() => {
     const clip = scroller.current;
     if (!viewport || !toast || !clip) return;
@@ -91,6 +95,7 @@ export function PreviewToast({
           : undefined
       }
       onDismiss={close}
+      duration={noExpiry ? Infinity : undefined}
       viewportRef={setViewport}
       toastRef={setToast}
     />

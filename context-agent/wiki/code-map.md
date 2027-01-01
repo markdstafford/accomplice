@@ -289,6 +289,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   invented, misplaced, or pasted destinations before canonical output validation. It is
   reusable by #173; consumers supply occurrence and access proof. No view read is wired yet.
   Emoji targets carry only the record ID; image nodes carry the shortcode alt.
+  `read-projection.ts` allows the writer's exact underscore escapes only for local emoji
+  admission, passing the unescaped shortcode into occurrence and slot matching.
   Generated text never cites emoji; the helper refuses them even when offered. Excerpts and the plain-text
   extractor keep valid shortcode alts as text rather than exposing emoji destinations.
 
@@ -691,9 +693,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   It follows a durable, bounded rowid scan of those existing anchors. `emoji-catalog.ts`,
   `emoji-download.ts`, `emoji-image.ts` and `emoji-ownership.ts` own map validation,
   the pinned download, the bounded format checks, and batched place/account proof.
+  The downloader carries a fixed refusal rule from the detailed checker or transport.
+  `emoji-job.ts` emits it only after committing an unavailable row; `history-log.ts` logs only
+  stage, code and rule. The retained row's daily revalidation still owns retry timing.
   SourceWriter forwards verified scopes and the connector forwards real socket reopens.
-  `history-transport.ts` also carries explicitly injected rehearsal image bytes; the live
-  connector has no fixture path.
+  `history-transport.ts` also carries explicitly injected rehearsal image bytes through the
+  same detailed checker; the live connector has no fixture path.
 - `apps/service/src/preview-emoji.ts` proves canonical selected occurrences against stored
   pair evidence and active local artwork. `view-rest.ts` appends approved descriptors on
   its final fenced turn; POST `/v1/items/:id/preview/emoji` reuses preview membership and

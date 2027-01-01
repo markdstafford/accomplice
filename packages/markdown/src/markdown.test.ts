@@ -1,4 +1,8 @@
-import { parseDisplayBody, projectDisplayBody } from './read-projection.js';
+import {
+  parseDisplayBody,
+  projectDisplayBody,
+  projectDisplayExcerpt,
+} from './read-projection.js';
 import type { Nodes, PhrasingContent, Root } from 'mdast';
 import { gfmAutolinkLiteralFromMarkdown } from 'mdast-util-gfm-autolink-literal';
 import { remark } from 'remark';
@@ -15,6 +19,7 @@ import {
   createTrustedReference,
   extractPlainText,
   parseMarkdown,
+  projectModelBody,
   quoteMarkdownBodies,
   referenceNode,
   validateGeneratedMarkdown,
@@ -838,6 +843,68 @@ test('falls back to shortcode text for unoffered emoji images', () => {
   const fallback = ':shipit: :emoji: :emoji: :blocked: :emoji:';
   expect(encodeGeneratedExcerpt(body, () => undefined)).toBe(fallback);
   expect(extractPlainText(body)).toBe(fallback);
+});
+
+test.each([':_x:', ':x_:', ':_x_:', ':Ship-it_2:'])(
+  'admits the exact writer spelling of %s for local pictures only',
+  (shortcode) => {
+    const trusted = createTrustedReference(
+      { kind: 'emoji', id: 'emoji-x' },
+      () => true,
+    );
+    if (!trusted.ok) throw new Error('Missing invented emoji reference');
+    const body = writeMarkdown(
+      draft(
+        [referenceNode(trusted.token, { alt: shortcode })],
+        [trusted.token],
+      ),
+    );
+    if (shortcode.startsWith(':_') || shortcode.endsWith('_:'))
+      expect(body).toContain('\\_');
+    const parsed = parseDisplayBody(body, false, true);
+    expect([...parsed.emoji.values()]).toEqual([{ id: 'emoji-x', shortcode }]);
+    expect(parseDisplayBody(body).emoji.size).toBe(0);
+    const localEmoji = vi.fn(() => true);
+    const display = projectDisplayBody(parsed, {
+      label: () => undefined,
+      picture: () => undefined,
+      localEmoji,
+    });
+    let step = display.next();
+    while (!step.done) step = display.next();
+    expect(step.value).toMatchObject({ text: shortcode, markdown: body });
+    expect(localEmoji).toHaveBeenCalledExactlyOnceWith('emoji-x', shortcode);
+    const compact = projectDisplayExcerpt(parsed, () => undefined);
+    let excerpt = compact.next();
+    while (!excerpt.done) excerpt = compact.next();
+    expect(excerpt.value).toBe(shortcode);
+    // The model omits emoji from vector prose and keeps the serialized
+    // shortcode wording in its Markdown excerpt.
+    expect(projectModelBody(body)).toMatchObject({
+      plain: '',
+      excerpt: body.slice(2, body.indexOf(']')),
+    });
+  },
+);
+
+test('noncanonical spellings and non-images do not admit a local picture', () => {
+  const address = 'accomplice://emoji/emoji-x';
+  const canonical = String.raw`![:\_x\_:](${address})`;
+  for (const body of [
+    canonical.replace('\\_', '&#95;'),
+    canonical.replace('\\_', '\\\\_'),
+    canonical.replace('\\_', '_'), // Writer escapes both edges.
+    String.raw`![:x\_y:](${address})`, // Writer does not escape the interior underscore.
+    canonical.replace('://', '\\://'),
+    canonical.replace('emoji-x', 'emoji-%78'),
+    canonical.replace(address, '<' + address + '>'),
+    canonical.replace(address, address + ' "Title"'),
+    String.raw`![:\_x\_:][sample]` + '\n\n[sample]: ' + address,
+    '![:_' + 'x'.repeat(511) + '_:](' + address + ')',
+    ':_x_:',
+    '\x60' + canonical + '\x60',
+  ])
+    expect(parseDisplayBody(body, false, true).emoji.size, body).toBe(0);
 });
 
 test('display projection makes denied, unnamed, and unknown occurrences indistinguishable', () => {

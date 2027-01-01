@@ -220,11 +220,13 @@ export function ViewSwitcher({
 export function PreviewHeader({
   children,
   title,
+  headingAs: Heading = 'h2',
   actions,
   overflow,
 }: {
   children?: ReactNode;
   title?: string;
+  headingAs?: 'h2' | 'h4';
   actions: ReactNode;
   overflow?:
     | {
@@ -273,9 +275,9 @@ export function PreviewHeader({
       {title === undefined ? (
         <span>{children}</span>
       ) : (
-        <h2 dir="auto" data-header-row="title">
+        <Heading dir="auto" data-header-row="title">
           {title}
-        </h2>
+        </Heading>
       )}
       <div>
         {overflow
@@ -431,6 +433,7 @@ export function syncConversationHeader(port: HTMLElement, remeasure = false) {
 
 export function ConversationHeader({
   title,
+  headingAs,
   above,
   details,
   actions,
@@ -440,6 +443,7 @@ export function ConversationHeader({
   children,
 }: {
   title: string;
+  headingAs?: 'h2' | 'h4';
   above: readonly ConversationFact[];
   details: readonly ConversationFact[];
   actions: ReactNode;
@@ -480,7 +484,12 @@ export function ConversationHeader({
   return (
     <div className="ac-ui-conversation-opening" ref={opening}>
       <div className="ac-ui-conversation-dock" data-conversation-dock="">
-        <PreviewHeader title={title} actions={actions} overflow={overflow} />
+        <PreviewHeader
+          title={title}
+          {...(headingAs && { headingAs })}
+          actions={actions}
+          overflow={overflow}
+        />
         {ask && <Fact fact={ask} compact />}
       </div>
       <div className="ac-ui-conversation-title-space" aria-hidden="true" />
@@ -599,10 +608,13 @@ export function ViewSettingLink({
 export function ViewSettingsPanel({
   children,
   busy = false,
+  lockWhileBusy = true,
   page,
 }: {
   children: ReactNode;
   busy?: boolean;
+  /** Set false when the caller blocks edits without disabling its focus owner. */
+  lockWhileBusy?: boolean;
   /** Names the open panel. Changing it starts the new panel at its top. */
   page?: string;
 }) {
@@ -626,7 +638,7 @@ export function ViewSettingsPanel({
     <fieldset
       ref={fieldset}
       className="ac-ui-view-settings"
-      disabled={busy}
+      disabled={busy && lockWhileBusy}
       aria-busy={busy || undefined}
     >
       {children}

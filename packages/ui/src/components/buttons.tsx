@@ -32,6 +32,7 @@ type ButtonProps = ActionProps &
     | 'name'
     | 'value'
     | 'aria-label'
+    | 'aria-disabled'
     | 'aria-describedby'
     | 'aria-keyshortcuts'
   > & {
@@ -60,6 +61,7 @@ export function Button({
   type = 'button',
   tone,
   onClick,
+  'aria-disabled': ariaDisabled,
   ...props
 }: ButtonProps) {
   return (
@@ -69,10 +71,13 @@ export function Button({
       data-variant={variant}
       data-tone={variant === 'ghost' ? tone : undefined}
       disabled={disabled}
-      aria-disabled={busy || undefined}
+      aria-disabled={busy || ariaDisabled}
       aria-busy={busy || undefined}
       type={type}
-      onClick={guard(busy || disabled, onClick)}
+      onClick={guard(
+        busy || disabled || ariaDisabled === true || ariaDisabled === 'true',
+        onClick,
+      )}
     >
       {busy && <span className="ac-ui-busy" aria-hidden="true" />}
       <span className="ac-ui-button-label">{children}</span>

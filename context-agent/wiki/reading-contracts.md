@@ -70,3 +70,25 @@ design. Check the code for implementation status.
   files passed 126 tests. Mac typecheck and web build passed. Full static-unit,
   browser, integration, native-mac and packaging groups were left to the host
   under the one-file and installed-app limits.
+
+### Browser verification repair
+
+- Both browser attempts at `c53eee9` failed the ordered-preview focus assertion
+  in both themes. The case is new since base `405cb02`. The settings directory
+  can confirm a move while the PATCH receipt is still outstanding. A natively
+  disabled fieldset drops focus before then and the old focus effect waited for
+  the receipt. The order panel now blocks edits without disabling the focused
+  move button, and the fixture holds the receipt to verify that interval.
+- The same attempts failed six lab cases. The corresponding lab checks passed
+  before the ordered header (for example, the retained browser run at
+  `cd8fc762`). The new specimens reused landmark names across themes and
+  interrupted the heading outline. Two layout checks still addressed the old
+  pin grid and title markup. The lab keeps the axe rules, preview-edge and
+  narrow-action checks and now measures the ordered facts and the real title.
+- Local formatting, lint of edited code, UI stylesheet policy, Mac and UI
+  typechecks and builds passed. The shared component contracts and Mac app
+  unit files passed. Local focused browser runs could not reach assertions:
+  macOS denied the fixture's Chromium Mach port registration and the lab's
+  loopback listener. `pnpm verify --list` ran; full static-unit, browser and
+  integration groups were not run under the one-file restriction, and native-mac
+  and packaging were not run under the installed-app limits.

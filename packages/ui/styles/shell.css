@@ -718,7 +718,7 @@
 .ac-ui-conversation-dock .ac-ui-preview-heading {
   align-items: start;
 }
-.ac-ui-conversation-dock .ac-ui-preview-heading > h2 {
+.ac-ui-conversation-dock [data-header-row='title'] {
   min-inline-size: 0;
 }
 .ac-ui-conversation-dock .ac-ui-preview-heading > div {
@@ -741,14 +741,14 @@
   display: block;
   block-size: var(--ac-conversation-title-height);
 }
-.ac-ui-conversation-dock[data-compact='true'] .ac-ui-preview-heading > h2,
+.ac-ui-conversation-dock[data-compact='true'] [data-header-row='title'],
 .ac-ui-conversation-dock [data-compact-fact] .ac-ui-conversation-fact-wording {
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ac-ui-conversation-dock[data-compact='true'] .ac-ui-preview-heading > h2 {
+.ac-ui-conversation-dock[data-compact='true'] [data-header-row='title'] {
   align-self: center;
   font-size: var(--text-ui-regular);
 }

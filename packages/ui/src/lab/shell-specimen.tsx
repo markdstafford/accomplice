@@ -487,6 +487,7 @@ function SamplePreviewHeader({ title }: { title: string }) {
   return (
     <PreviewHeader
       title={title}
+      headingAs="h4"
       overflow={{
         focusOwner: title,
         items: [
@@ -654,6 +655,7 @@ export function LiveViewSpecimen({
       />
       <ConversationHeader
         title="Night garden"
+        headingAs="h4"
         above={[
           {
             key: 'topAsk',

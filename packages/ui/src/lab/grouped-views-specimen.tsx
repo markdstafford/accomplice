@@ -93,6 +93,7 @@ function OrderedHeaderSample({ example }: { example: string }) {
         ];
   return (
     <ConversationHeader
+      headingAs="h4"
       title="Release checklist for the sample build and the next deployment window"
       above={above}
       details={details}
@@ -204,7 +205,7 @@ export function GroupedViewsSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
         options={cases}
       />
       <div className="ui-lab-open-conversation" data-mode="list">
-        <PreviewPane aria-label="List preview example">
+        <PreviewPane aria-label={`List preview example (${scheme})`}>
           <OrderedHeaderSample example={example} />
         </PreviewPane>
       </div>
@@ -234,7 +235,7 @@ export function GroupedViewsSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
         </NoticeSpecimen>
       </div>
       <div className="ui-lab-open-conversation" data-mode="reading">
-        <PreviewPane aria-label="Reading mode example">
+        <PreviewPane aria-label={`Reading mode example (${scheme})`}>
           <OrderedHeaderSample example={example} />
         </PreviewPane>
       </div>

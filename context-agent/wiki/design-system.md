@@ -328,11 +328,14 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
   so the compact dock meets the pane's inner top edge. Triage has no opening inset.
 - The Shown when open settings panel uses keyboard moves and the same pointer order.
   Details is a labeled divider. Search hides reordering, not the ability to add an entry.
+  Move buttons stay focusable during a save and at the ends of the order, but disabled
+  moves cannot run. Confirming a move must not send focus back to the page.
   Title is always shown at the top; an existing Title entry still counts in the order.
   Unlisted Why, Places, Participants and Topics appear below the divider when permitted.
   Also asked follows them automatically. Shown on rows is separate.
 - The Grouped views, pins and triage specimen shows the same header in list, triage
   and reading layouts, with ready, pending, stale, numeric and empty detail examples.
+  Specimen headings follow the lab outline; list and reading landmarks include the theme.
   The row's context menu is separate from preview More.
 
 ## Components

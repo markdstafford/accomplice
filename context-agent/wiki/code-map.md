@@ -15,6 +15,11 @@
   Ordered preview cases cover pointer editing, disclosure geometry, keyboard reveal,
   passive notice changes, missing anchors and withdrawal. The companion mocked-rectangle
   tests are in `apps/mac/src/live/scroll-anchor.test.tsx`.
+  The divider test holds the PATCH receipt while admitting the fixture's directory
+  frame, so it checks focus both during the save and after acknowledgment.
+  `view-settings.tsx` keeps the order panel's fieldset enabled during that interval:
+  shared `Button` blocks ARIA-disabled moves without blurring the focused control,
+  and the order panel blocks its other edits separately.
   The All continuity case locates its selected option by exact title text inside the row:
   its accessible name can start with `Unread:` and change after it is opened.
   It centers the option before clicking to establish a nonzero list offset even if the row
@@ -1137,6 +1142,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `shortcut-rows` specimens are listed in the independent browser inventory. The two side-by-side
   lab previews share the specimen titles, so `ShortcutGroup` labels a group instead of creating
   duplicate landmarks; give nested specimens a level-3 heading.
+  In the ordered-header specimen, conversation titles nest under the level-3
+  specimen heading (`headingAs="h4"`); dock styling follows the title slot, not
+  its heading level. List and reading landmarks are named by mode and theme.
 
 ## Local embeddings
 

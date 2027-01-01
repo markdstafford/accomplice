@@ -2763,6 +2763,10 @@ test.each([
       const reads = await page.evaluate(() =>
         window.viewFixture.previewReads(),
       );
+      const savingOrder = page
+        .getByRole('dialog', { name: 'Shown when open' })
+        .locator('fieldset[aria-busy="true"]');
+      await page.evaluate(() => window.viewFixture.holdViewReceipt());
       await up.press('Enter');
       await expect
         .poll(() =>
@@ -2771,6 +2775,14 @@ test.each([
             .count(),
         )
         .toBe(1);
+      // The confirmed order may render before the PATCH receipt arrives.
+      expect(await savingOrder.count()).toBe(1);
+      expect(await up.getAttribute('aria-disabled')).toBe('true');
+      expect(await up.evaluate((node) => node === document.activeElement)).toBe(
+        true,
+      );
+      await page.evaluate(() => window.viewFixture.releaseViewReceipt());
+      await savingOrder.waitFor({ state: 'detached' });
       expect(await up.evaluate((node) => node === document.activeElement)).toBe(
         true,
       );

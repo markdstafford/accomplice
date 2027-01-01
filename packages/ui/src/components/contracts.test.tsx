@@ -77,6 +77,9 @@ test('blocked buttons do not submit or run their action; busy does not displace 
             <Button variant="primary" disabled type="submit" onClick={action}>
               Disabled
             </Button>
+            <Button aria-disabled type="submit" onClick={action}>
+              Move
+            </Button>
             <IconButton
               variant="primary"
               disabled
@@ -90,8 +93,8 @@ test('blocked buttons do not submit or run their action; busy does not displace 
     );
   }
   await render(false);
-  const [save, disabled, icon] = app.querySelectorAll('button');
-  if (!save || !disabled || !icon) throw new Error('Missing controls');
+  const [save, disabled, move, icon] = app.querySelectorAll('button');
+  if (!save || !disabled || !move || !icon) throw new Error('Missing controls');
   await act(async () => save.click());
   expect(action).toHaveBeenCalledTimes(1);
   expect(submit).toHaveBeenCalledTimes(1);
@@ -99,9 +102,13 @@ test('blocked buttons do not submit or run their action; busy does not displace 
   await render(true);
   expect(document.activeElement).toBe(save);
   expect(save.getAttribute('aria-busy')).toBe('true');
+  expect(move.getAttribute('aria-disabled')).toBe('true');
+  await act(async () => move.focus());
+  expect(document.activeElement).toBe(move);
   await act(async () => {
     save.click();
     disabled.click();
+    move.click();
     icon.click();
   });
   expect(action).toHaveBeenCalledTimes(1);

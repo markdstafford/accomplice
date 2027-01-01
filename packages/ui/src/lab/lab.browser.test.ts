@@ -2044,14 +2044,33 @@ test('live view preview pins and settings use the shared layout and overlay', as
         const specimen = previewFor(page, theme).locator(
           '[data-specimen="live-view"]',
         );
-        const labels = specimen.locator('.ac-ui-preview-properties dt');
-        const widths = await labels.evaluateAll((nodes) =>
-          nodes.map((label) => label.getBoundingClientRect().width),
-        );
-        expect(widths[0]).toBeGreaterThanOrEqual(72);
-        expect(new Set(widths).size).toBe(1);
-        const { width, lines } = await labels
-          .filter({ hasText: /^Participants$/ })
+        const facts = specimen.locator('[data-header-row]');
+        const factOrder = () =>
+          facts.evaluateAll((nodes) =>
+            nodes.map((node) => node.getAttribute('data-header-row')),
+          );
+        expect(await factOrder()).toEqual([
+          'title',
+          'topAsk',
+          'state',
+          'details',
+        ]);
+        await specimen
+          .getByRole('button', { name: 'Details', exact: true })
+          .click();
+        expect(await factOrder()).toEqual([
+          'title',
+          'topAsk',
+          'state',
+          'details',
+          'participants',
+          'summary',
+        ]);
+        const { width, lines } = await specimen
+          .locator(
+            '[data-header-row="participants"] .ac-ui-conversation-fact-label',
+          )
+          .filter({ hasText: /^Participants:\s*$/ })
           .evaluate((label) => {
             const text = document.createRange();
             text.selectNodeContents(label);
@@ -2251,7 +2270,9 @@ test('the full-size compact shell matches the pane-relative alignment reference'
         titleInset: title.left - content.left,
         navIconInset: rect('nav button svg').left - nav.left,
         sectionLabelInset: rect('nav h3').left - nav.left,
-        previewTitleInset: rect('.ac-ui-preview-pane h4').left - preview.left,
+        previewTitleInset:
+          rect('.ac-ui-preview-pane [data-header-row="title"]').left -
+          preview.left,
         navFillInset: firstNav.left - nav.left,
         rowFillInset: firstRow.left - content.left,
         rowTitleInset: rect('[role="option"] strong').left - content.left,
@@ -2392,7 +2413,12 @@ async function exerciseReferencePanes(page: Page, specimen: Locator) {
     0,
   );
   expect(
-    await preview.getByText('#garden-planning', { exact: true }).isVisible(),
+    await preview
+      .getByRole('heading', {
+        name: 'Review the rollout checklist before the next deployment window',
+        exact: true,
+      })
+      .isVisible(),
   ).toBe(true);
   await more.press('Enter');
   const menu = page.getByRole('menu', { name: 'More actions' });

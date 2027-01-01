@@ -144,6 +144,7 @@ export function createLiveViewsFixture(
   const denied = new Set<string>();
   let allSnapshots = 0;
   let viewWrites = 0;
+  let viewReceipt: { promise: Promise<void>; release: () => void } | undefined;
   let reads = 0;
   let whyWording = 'Check the release order.';
   const removedMessages = new Set<string>();
@@ -421,9 +422,10 @@ export function createLiveViewsFixture(
           { type: 'view-directory', directory: directory(), position },
           caught(),
         ]);
-      return Response.json(
+      const reply = Response.json(
         directory().views.find(({ key }) => key === patchKey)!.definition,
       );
+      return viewReceipt ? viewReceipt.promise.then(() => reply) : reply;
     }
     const snapshot = /^\/v1\/views\/(local-[a-z-]+)\/snapshot$/.exec(path);
     if (snapshot) {
@@ -657,6 +659,17 @@ export function createLiveViewsFixture(
     changeScope: (index: number) =>
       scopes.set(rows[index]!.itemRef.id, 'W'.repeat(43)),
     viewWrites: () => viewWrites,
+    holdViewReceipt: () => {
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      viewReceipt = { promise, release };
+    },
+    releaseViewReceipt: () => {
+      viewReceipt?.release();
+      viewReceipt = undefined;
+    },
     previewReads: () => reads,
     changeWhy: (value: string) => {
       whyWording = value;

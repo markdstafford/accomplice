@@ -65,7 +65,7 @@ export function ViewSettings({
   const order = def.pinnedPreviewProperties;
   const fold = def.previewFold ?? order.length;
   useLayoutEffect(() => {
-    if (saving || !moved.current) return;
+    if (!moved.current) return;
     const { button, expected } = moved.current;
     const doc = button.ownerDocument;
     if (
@@ -78,9 +78,9 @@ export function ViewSettings({
     }
     if (doc.activeElement === doc.body) restoreFocusWithoutTooltip(button);
     button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-    // The PATCH receipt can precede the confirmed directory frame. Keep the
-    // same move control through both enabling the fieldset and moving the row.
-    if (retry || expected === JSON.stringify([order, fold]))
+    // Either the receipt or the directory frame can arrive first. Reclaim
+    // focus if moving the keyed row disconnected it, even before the receipt.
+    if (!saving && (retry || expected === JSON.stringify([order, fold])))
       moved.current = null;
   }, [saving, open, order, fold, retry]);
   const label = (name: string) =>
@@ -92,6 +92,7 @@ export function ViewSettings({
     pinnedPreviewProperties: string[],
     previewFold = fold,
   ) => {
+    if (saving) return;
     if (moved.current)
       moved.current.expected = JSON.stringify([
         pinnedPreviewProperties,
@@ -114,9 +115,8 @@ export function ViewSettings({
         variant="ghost"
         aria-label={`Move ${name} up`}
         disabled={!preserveFocus && i === 0}
-        aria-disabled={preserveFocus && i === 0 ? true : undefined}
+        aria-disabled={preserveFocus && (saving || i === 0) ? true : undefined}
         onClick={({ currentTarget }) => {
-          if (i === 0) return;
           if (preserveFocus) moved.current = { button: currentTarget };
           move(i, i - 1);
         }}
@@ -127,9 +127,10 @@ export function ViewSettings({
         variant="ghost"
         aria-label={`Move ${name} down`}
         disabled={!preserveFocus && i === length - 1}
-        aria-disabled={preserveFocus && i === length - 1 ? true : undefined}
+        aria-disabled={
+          preserveFocus && (saving || i === length - 1) ? true : undefined
+        }
         onClick={({ currentTarget }) => {
-          if (i === length - 1) return;
           if (preserveFocus) moved.current = { button: currentTarget };
           move(i, i + 1);
         }}
@@ -165,10 +166,15 @@ export function ViewSettings({
         }
       }}
     >
-      <ViewSettingsPanel busy={saving} page={panel}>
+      <ViewSettingsPanel
+        busy={saving}
+        lockWhileBusy={panel !== 'pins'}
+        page={panel}
+      >
         {panel !== 'main' && (
           <Button
             variant="ghost"
+            disabled={panel === 'pins' && saving}
             aria-label="Back to view settings"
             onClick={() => {
               setPanel(panel === 'pins' ? 'properties' : 'main');
@@ -227,6 +233,7 @@ export function ViewSettings({
         {(panel === 'properties' || panel === 'pins') && (
           <TextField
             label="Search properties"
+            disabled={panel === 'pins' && saving}
             value={search}
             onChange={(event) => {
               setSearch(event.currentTarget.value);
@@ -372,6 +379,7 @@ export function ViewSettings({
                     {name !== 'title' && (
                       <Button
                         variant="ghost"
+                        disabled={saving}
                         aria-label={
                           defaults.includes(name)
                             ? `Return ${label(name)} to default`
@@ -400,7 +408,7 @@ export function ViewSettings({
                 <ViewSettingRow key={name} label={label(name)}>
                   <Button
                     variant="ghost"
-                    disabled={order.length >= 32}
+                    disabled={saving || order.length >= 32}
                     aria-label={`Add ${label(name)} to order`}
                     onClick={() => writeOrder([...order, name])}
                   >
@@ -422,7 +430,7 @@ export function ViewSettings({
                 <ViewSettingRow key={property} label={label}>
                   <Button
                     variant="ghost"
-                    disabled={order.length >= 32}
+                    disabled={saving || order.length >= 32}
                     aria-label={`Add ${label} to order`}
                     onClick={() => writeOrder([...order, property])}
                   >
@@ -529,7 +537,12 @@ export function ViewSettings({
           </>
         )}
         {panel === 'filter' && <p>{filter}</p>}
-        {retry && <ActionFailure action="save view settings" retry={retry} />}
+        {retry && (
+          <ActionFailure
+            action="save view settings"
+            retry={panel === 'pins' && saving ? undefined : retry}
+          />
+        )}
       </ViewSettingsPanel>
     </Popover>
   );

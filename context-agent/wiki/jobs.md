@@ -102,7 +102,7 @@ Transient SQLite busy errors in the runtime pump and completion/timeout bookkeep
 three retries (10, 20, 40 ms) before supervision takes over. This does not replay a handler
 or consume a job attempt for a failed claim. See [writer contention](../decisions/sqlite-writer-contention.md).
 
-## ADR-009 mechanisms
+## Job mechanisms (ADR-009)
 
 | Mechanism | Implementation |
 | --- | --- |
@@ -114,7 +114,7 @@ or consume a job attempt for a failed claim. See [writer contention](../decision
 | Conditional commit | `packages/jobs/src/queue.ts` fences publication, checks guards, and completes the attempt atomically. |
 | Stale but useful | `packages/jobs/src/queue.ts` publishes permitted stale results and preserves or queues a refresh. |
 | Safe retry and reconciliation | `packages/jobs/src/queue.ts` enforces budgets, backoff, and reconcile-only recovery. |
-| Send ledger and dispatch | Not implemented. Reconcile-only recovery and no-retry policies in `packages/jobs/src/queue.ts` are extension points, not an exactly-once guarantee. |
+| Send ledger and dispatch (ADR-027) | Not implemented. Reconcile-only recovery and no-retry policies in `packages/jobs/src/queue.ts` are extension points, not an exactly-once guarantee. |
 | Rate limits per destination | `packages/jobs/src/destinations.ts` owns token buckets, permits, and provider delays. |
 | Bounded units and yielding | `packages/jobs/src/queue.ts` records continuations with progress; `worker.ts` dispatches each unit separately. |
 | Release slots during I/O | `packages/jobs/src/worker.ts` releases slots for destination waits and schedules resumptions. |

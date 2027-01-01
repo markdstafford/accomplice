@@ -275,7 +275,8 @@ The installed helper maps logical names to `com.accomplice.service.installed.v<N
 previous generations untouched. The only trusted application for installed items is
 the helper. Reads disable interaction and explicitly open the effective account's
 login Keychain. Only item absence permits creation; a concurrent creator is not
-overwritten. Activation and retirement still use ADR-011's private pipes and slot fence.
+overwritten. Activation and retirement still use the private pipes and slot fence in
+[keychain slot guard](../decisions/keychain-slot-guard.md).
 
 The one signed executable is at `Contents/Resources/service/bin/keychain-helper`.
 The store's staged helper entry is a relative link to that file. The window's

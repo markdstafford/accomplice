@@ -80,7 +80,8 @@ Produced from the palette by the derivation function.
   and a lighter shadow. The shared key-cap edge, dividers, scrims, and shadows have no standalone
   ratio target. Overlay text and indicators still pass against `overlay-bg`.
 - Derivation runs at build time for shipped palettes and in the client for a user's accent or
-  an imported palette. It adjusts colors silently and never prompts the user.
+  an imported palette. It adjusts colors silently and never prompts the user. A screen that
+  accepts a palette from the user says that its colors may be adjusted for readability.
 - The same code generates shipped CSS and runtime preview overrides. Consumers can use
   semantic CSS variables (for example, `--color-bg`) or Tailwind utilities such as `bg-ui-bg`.
   Scope explicit colors with `data-ui-theme="light|dark|system"`, and density with
@@ -99,6 +100,40 @@ Produced from the palette by the derivation function.
 | Motion | Fast 120ms, base 180ms, edge peek 220ms, ease-out `cubic-bezier(.2, .8, .2, 1)`. |
 
 Density is one global user setting with two steps (ADR-013). It is a block of token overrides.
+
+### User settings
+
+These are the settings for choices of taste. ADR-013 says why there are few and why they live in the service.
+Adding one needs the owner's approval. Once you have it, add a row here in the same change.
+
+| Setting | Options | Default | Scope |
+| --- | --- | --- | --- |
+| Theme mode | system, light, dark | system | global |
+| Accent | a hue from the theme's palette | mauve | global |
+| App icon | Check or Stack | Check | global (Mac) |
+| Typeface | Inter, or the system typeface | Inter | global |
+| Density | compact, regular | compact | global |
+| Motion style | slide, lift, crossfade in place, calm | slide | global |
+| Motion speed | slow, relaxed, normal, brisk, fast | normal | per motion style, except calm |
+| Keyboard shortcuts | any allowed binding per action | the shipped set | global |
+| Preview width | a share of the content area's width | 44% | per view |
+| Avatars | show or hide the avatar column | show | global |
+| Dates | relative and calendar, relative only, calendar only | relative and calendar | global |
+| Times | system, 12-hour, 24-hour | system | global |
+| Place divider alignment | right or center | right | global |
+| Follow-up times | hover or keyboard focus, always | hover or keyboard focus | global |
+| Log rejected events | on, off | off | global |
+
+- The service stores and returns these without interpreting them. The client applies them as token overrides
+  and to its shortcut registry. Log rejected events is the exception: it is a diagnostic setting, and the
+  service reads it.
+- Changing a set of options needs a mapping for values already saved.
+- Code and secrets are always in Fira Code. Every typeface on offer is bundled or comes from the system.
+- With reduced motion on, the client plays calm and leaves the saved style alone.
+- Every combination of conversation settings keeps timestamps reachable by keyboard, links visible and
+  completed tasks recognizable. They are the same in list, reading and triage modes, so Catch up and To do
+  show times alike. Each view decides which properties appear under Details.
+- The brief trial's selector is temporary and isn't a setting.
 
 ### Themes, accent, icons
 

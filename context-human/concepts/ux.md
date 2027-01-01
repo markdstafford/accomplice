@@ -127,7 +127,7 @@ The app interrupts only for problems the user has to fix:
   undone. Destructive actions ask for confirmation.
 - **Setup can be paused.** Connecting a source includes work on the source's own site, so the app keeps
   the user's progress.
-- **Choices of taste follow the user** from one machine to another. ADR-013 lists them.
+- **Choices of taste follow the user** from one machine to another (ADR-013).
 
 ## Keyboard
 

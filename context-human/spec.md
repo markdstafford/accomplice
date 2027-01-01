@@ -91,7 +91,7 @@ See [ADR-017](adrs/adr-017-normalized-markdown.md) through
 [Reading](concepts/reading.md) shows a conversation the same way in list mode, reading mode
 and triage mode. The service owns permissions and preferences. Each client keeps its own navigation
 and reading position. The [ADR index](adrs/index.md) covers conversation assembly, inline
-images, renderer, brief checkpoints and amendment to design settings.
+images, the renderer and brief checkpoints.
 
 ## Durability and recovery
 
@@ -129,7 +129,7 @@ Quick replies and reviewed drafts go out through the connector, as `sources` def
    service can establish the first attempt failed or that repeating it can't send twice. Anything that
    depends on the send, such as a commitment, stays open until it is confirmed.
 
-General job retries never resend a message.
+General job retries never resend a message (ADR-027).
 
 ## Data
 
@@ -157,7 +157,7 @@ Which provider and model does each task is **configuration** (ADR-006): **creden
 secrets), **providers** (a subscription, or an address such as a provider's API or a company gateway),
 **profiles** (a model, its provider, and settings such as effort and thinking), and **routing**:
 each check uses the model chosen for it, or the main model if none is chosen. AI starts once the user
-has connected a provider, chosen a model, and turned it on.
+has connected a provider, chosen a model, and turned it on (ADR-026).
 
 **Embeddings run locally**: Qwen3-Embedding-0.6B at full precision, through node-llama-cpp, on the
 Mac's GPU (ADR-007). Vectors are only compared with vectors from the same embedding profile. Switching
@@ -194,7 +194,7 @@ to it (ADR-008).
 ## The API and live updates
 
 The service serves a typed REST API for reads and actions, and **server-sent events** for live updates
-(ADR-005).
+(ADR-005, ADR-028).
 
 - **Snapshot, then changes.** A client reads a view's snapshot with a position marker, then subscribes
   from that marker, so no change between the two is missed.

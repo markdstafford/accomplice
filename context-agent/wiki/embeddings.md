@@ -1,5 +1,8 @@
 # Embedding engine
 
+The rules behind ADR-006 and ADR-007, such as what makes a new embedding space, are in
+[AI configuration rules](../decisions/ai-configuration-rules.md).
+
 - The writer registers embedding job types before core queue recovery so durable
   jobs are not quarantined. The HTTP process installs the committed reader and
   reports ready before allowing extension loading and reconciliation to start.

@@ -83,6 +83,7 @@
 - Once a secret's receipt is pruned, a retry with the same key applies the action again as a new request.
   Resetting the local access secret changes the hashing key, so retrying a retained secret receipt returns
   `409 idempotency_key_reused` and doesn't replay it.
+- Never log keyed digests of a request or a secret.
 
 ## First-run and profile storage
 
@@ -160,3 +161,15 @@ schema without a valid numbered floor. A startup SQLite backup includes
 committed WAL contents and is published with a manifest only after the Browse
 restore check. This snapshot is not a substitute for a verified whole-product
 recovery pair.
+
+## Moving to a host (not built)
+
+ADR-003 and ADR-004 plan to move a user's database from the Mac to a host. Do it in this order, so two
+services never run from the same data and no send is missing from the copy:
+
+1. Stop accepting changes and starting sends.
+2. Let outstanding sends settle, or record them as unknown.
+3. Take the final snapshot with SQLite's backup. Copying the main file of a running database can lose
+   committed data.
+4. Disable the Mac's supervisor, so the old service can't restart.
+5. Start the host. It needs its own copies of the secrets and its own builds of the native modules.

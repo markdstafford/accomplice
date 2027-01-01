@@ -9,7 +9,7 @@ import {
   releasePreviewEmoji,
 } from './preview-emoji.js';
 import { chunks } from './display-names.js';
-import type { Lead } from './conversation-presentation.js';
+import { generatedWording, type Lead } from './conversation-presentation.js';
 import {
   displayBodyBytes,
   parseDisplayBody,
@@ -467,7 +467,7 @@ function* encodeCorrectedGroups(body: RestBody, groups: readonly Group[]) {
   body.append(']');
 }
 
-function* safePreviewField(value: string): Generator<void, string | undefined> {
+function* safeCheckTitle(value: string): Generator<void, string | undefined> {
   if (
     value.length > displayBodyBytes ||
     Buffer.byteLength(value) > displayBodyBytes
@@ -497,7 +497,7 @@ export function readCheckTitle(db: ReadDatabase, id: string) {
       value.value.length > 256
     )
       return;
-    const cleaned = safePreviewField(value.value);
+    const cleaned = safeCheckTitle(value.value);
     for (let project = 0; project < 24; project++) {
       const title = cleaned.next();
       if (title.done) return title.value?.trim().slice(0, 256);
@@ -761,7 +761,7 @@ function* encodePreview(
       typeof value.value === 'string' &&
       storedViewProperties.get(property)?.kind === 'text'
     ) {
-      const wording = yield* safePreviewField(value.value);
+      const wording = yield* generatedWording(value);
       if (wording === undefined) continue;
       safe = { ...value, value: wording };
     }

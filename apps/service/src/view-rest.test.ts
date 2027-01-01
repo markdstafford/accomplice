@@ -167,6 +167,39 @@ test('live, REST and preview share the first readable normalized wording, indepe
   }
 });
 
+test('a generated State pin uses plain wording, not serialized Markdown', () => {
+  const writer = new ApplicationDatabase(':memory:');
+  try {
+    writer.migrate();
+    referenceFixture(writer);
+    const key = 'property:conversation:' + itemId + ':state';
+    const row = conversations.rowMaterial(itemId);
+    const state = JSON.stringify('The release_notes are **ready**.');
+    writer.transaction((tx) => {
+      addMessage(tx, 0, 'Synthetic discussion');
+      tx.db
+        .run(sql`INSERT INTO property_values_shared (item_kind, item_id, property_name, state, value_json, value_version)
+        VALUES ('conversation', ${itemId}, 'state', 'set', ${state}, 1)`);
+      tx.db
+        .run(sql`INSERT INTO property_provenance VALUES ('shared', ${key}, 1, 'base', 'model',
+        '{"task":"conversation-properties","provider":"fixture","model":"fixture","profileId":"fixture","profileRevision":1}', 0, 2)`);
+      tx.db
+        .run(sql`INSERT INTO material_state (material_ref, current_version, accessible, content_version)
+        VALUES (${key}, 1, 1, 1), (${row}, 1, 1, NULL), ('source-message:message-0', 1, 1, NULL)`);
+      tx.db.run(sql`INSERT INTO supporting_material VALUES
+        ('shared', ${key}, 1, 'base', ${row}, 'direct', 1, NULL, 0),
+        ('shared', ${key}, 1, 'base', 'source-message:message-0', 'direct', 1, NULL, 0)`);
+    });
+    expect(
+      renderPreview(writer).body.pins.find(
+        ({ property }) => property === 'state',
+      ),
+    ).toMatchObject({ state: 'set', value: 'The release_notes are ready.' });
+  } finally {
+    writer.close();
+  }
+});
+
 test('a configured pending Summary keeps its state and carries only additional wording', () => {
   const writer = new ApplicationDatabase(':memory:');
   const source =

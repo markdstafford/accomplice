@@ -146,6 +146,7 @@ export function createLiveViewsFixture(
   let viewWrites = 0;
   let reads = 0;
   let whyWording = 'Check the release order.';
+  const removedMessages = new Set<string>();
   let nextPreview: { resolve: () => void; promise: Promise<void> } | undefined;
   let delayed = false;
   let replacement:
@@ -192,7 +193,25 @@ export function createLiveViewsFixture(
       const { group, ...patch } = settings.get(key) ?? {};
       return {
         key,
-        catalog,
+        catalog: orderedHeader
+          ? [
+              ...catalog,
+              {
+                property: 'whyHeadline',
+                label: 'Why',
+                kind: 'text',
+                sortable: false,
+                groupable: false,
+              },
+              {
+                property: 'topAsk',
+                label: 'Top ask',
+                kind: 'text',
+                sortable: false,
+                groupable: false,
+              },
+            ]
+          : catalog,
         counts: {
           total: items.length,
           unread: items.filter(
@@ -501,7 +520,12 @@ export function createLiveViewsFixture(
             authorKey: null,
             placeKey: null,
             originalUrl: null,
-          })),
+            ...(ordered &&
+              i === 8 && {
+                resolvedMarkdown:
+                  '[Sample release notes](https://example.test/release-notes)',
+              }),
+          })).filter(({ id }) => !removedMessages.has(id)),
           asks: ordered
             ? {
                 state: 'set',
@@ -636,6 +660,10 @@ export function createLiveViewsFixture(
     previewReads: () => reads,
     changeWhy: (value: string) => {
       whyWording = value;
+      publish(before(), rows[0]!);
+    },
+    removeMessage: (id: string) => {
+      removedMessages.add(id);
       publish(before(), rows[0]!);
     },
     holdPreview: () => {

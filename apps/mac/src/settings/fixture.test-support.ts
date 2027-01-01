@@ -249,6 +249,11 @@ export function createSettingsFixture(
     },
     openSlackSetup: async () => {},
     openSource: async () => {},
+    ...(query.has('orderedHeader') && {
+      openMarkdownLink: async () => {
+        throw new Error('Synthetic link failure');
+      },
+    }),
     listen: async (name, callback) => {
       if (name !== 'service-power')
         menus.set(name, () => (callback as (data: null) => void)(null));

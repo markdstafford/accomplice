@@ -324,6 +324,8 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
   failure notice, then the timeline. It does not stick. The title/actions row and
   any above-divider ask compact after the full title scrolls away, without a
   second heading or action set. Only the compact wording uses ellipses.
+  The list and reading opening inset belongs to the content, not the scrollport,
+  so the compact dock meets the pane's inner top edge. Triage has no opening inset.
 - The Shown when open settings panel uses keyboard moves and the same pointer order.
   Details is a labeled divider. Search hides reordering, not the ability to add an entry.
   Title is always shown at the top; an existing Title entry still counts in the order.

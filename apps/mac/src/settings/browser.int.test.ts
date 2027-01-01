@@ -2778,40 +2778,177 @@ test.each([
         reads,
       );
       expect(await toggle.getAttribute('aria-expanded')).toBe('true');
+
+      const settingsRow = (label: string) =>
+        page.locator('.ac-ui-view-setting-row').filter({
+          has: page.getByText(label, { exact: true }),
+        });
+      const detailsFact = (key: string) =>
+        preview.locator(
+          '[data-conversation-details] [data-header-row="' + key + '"]',
+        );
+      const addWhy = page.getByRole('button', { name: 'Add Why to order' });
+      const returnWhy = page.getByRole('button', {
+        name: 'Return Why to default',
+      });
+      await addWhy.click();
+      await returnWhy.waitFor();
+      await detailsFact('whyHeadline').waitFor();
+
+      // Moving Why crosses the unchanged gap; moving the divider back above
+      // Why puts it in Details without moving the entry.
+      const drag = { sourcePosition: { x: 6, y: 6 } };
+      await settingsRow('Why').dragTo(
+        settingsRow('Title (always shown at the top)'),
+        drag,
+      );
+      await preview
+        .locator('.ac-ui-conversation-lead [data-header-row="whyHeadline"]')
+        .waitFor();
+      await detailsFact('topAsk').waitFor();
+      const divider = page.locator('.ac-ui-view-setting-row[data-divider]');
+      await divider.dragTo(settingsRow('Why'), drag);
+      await detailsFact('whyHeadline').waitFor();
+      expect(
+        await preview
+          .locator('[data-conversation-details] [data-header-row]')
+          .first()
+          .getAttribute('data-header-row'),
+      ).toBe('whyHeadline');
+      await returnWhy.click();
+      await addWhy.waitFor();
+      await detailsFact('whyHeadline').waitFor();
+      expect(await why.count()).toBe(1);
+      await divider.dragTo(settingsRow('Top ask'), drag);
+      await preview
+        .locator('.ac-ui-conversation-lead [data-header-row="topAsk"]')
+        .waitFor();
       await page.keyboard.press('Escape');
 
-      const messageOffset = (id?: string) =>
-        preview.evaluate((node, item) => {
+      const messageOffset = () =>
+        preview.evaluate((node) => {
           const dock = node.querySelector(
             '[data-conversation-dock][data-compact]',
-          )!;
-          const top =
-            node.getBoundingClientRect().top +
-            dock.getBoundingClientRect().height;
+          );
+          const innerTop = node.getBoundingClientRect().top + node.clientTop;
+          const top = dock?.getBoundingClientRect().bottom ?? innerTop;
           const message = [
             ...node.querySelectorAll('[id^="message-ordered-"]'),
-          ].find((row) =>
-            item ? row.id === item : row.getBoundingClientRect().bottom > top,
-          )!;
+          ].find((row) => {
+            const rect = row.getBoundingClientRect();
+            return rect.bottom > top && rect.top < innerTop + node.clientHeight;
+          });
+          if (!message) throw new Error('No visible fixture message');
           return {
             id: message.id,
             offset: message.getBoundingClientRect().top - top,
           };
-        }, id);
+        });
+      const expectAnchor = async (
+        anchor: Awaited<ReturnType<typeof messageOffset>>,
+      ) => {
+        const current = await messageOffset();
+        expect(current.id).toBe(anchor.id);
+        expect(Math.abs(current.offset - anchor.offset)).toBeLessThanOrEqual(1);
+      };
+      const visibleBelowDock = (target: Locator) =>
+        target.evaluate((node) => {
+          const port = node.closest<HTMLElement>('[data-preview-scrollport]')!;
+          const inset = port.getBoundingClientRect().top + port.clientTop;
+          const edge =
+            port
+              .querySelector('[data-conversation-dock][data-compact]')
+              ?.getBoundingClientRect().bottom ?? inset;
+          const rect = node.getBoundingClientRect();
+          return rect.top >= edge && rect.bottom <= inset + port.clientHeight;
+        });
       await preview.evaluate((node) => {
         node.scrollTop = 560;
       });
-      await preview.locator('[data-conversation-dock][data-compact]').waitFor();
+      const dock = preview.locator('[data-conversation-dock][data-compact]');
+      await dock.waitFor();
+      expect(
+        await dock.evaluate((node) => {
+          const port = node.closest<HTMLElement>('[data-preview-scrollport]')!;
+          return (
+            node.getBoundingClientRect().top -
+            (port.getBoundingClientRect().top + port.clientTop)
+          );
+        }),
+      ).toBe(0);
       expect(await title.count()).toBe(1);
+      expect(await visibleBelowDock(toggle)).toBe(false);
       const anchor = await messageOffset();
       const late = 'A later detail changed the reviewed wording. '
         .repeat(12)
         .trim();
       await page.evaluate((value) => window.viewFixture.changeWhy(value), late);
       await preview.getByText(late, { exact: true }).waitFor();
+      await expectAnchor(anchor);
+      await page.setViewportSize({ width, height: 660 });
+      await afterOverlayFrames(page);
+      await expectAnchor(anchor);
+
+      // The real (non-sticky) button is revealed on focus. Tab from it to a
+      // timeline link, then let a controlled native opener rejection add the notice.
+      await toggle.focus();
+      expect(await visibleBelowDock(toggle)).toBe(true);
+      const link = preview.getByRole('link', { name: 'Sample release notes' });
+      const focused = () =>
+        link.evaluate((node) => node === document.activeElement);
+      for (let i = 0; !(await focused()) && i < 30; i++)
+        await page.keyboard.press('Tab');
+      expect(await focused()).toBe(true);
+      expect(await visibleBelowDock(link)).toBe(true);
+      // Put the link just below the dock while retaining keyboard focus.
+      await link.evaluate((node) => {
+        const port = node.closest<HTMLElement>('[data-preview-scrollport]')!;
+        const dock = port.querySelector('[data-conversation-dock]')!;
+        port.scrollTop +=
+          node.getBoundingClientRect().top -
+          dock.getBoundingClientRect().bottom -
+          24;
+      });
+      expect(await visibleBelowDock(toggle)).toBe(false);
+      const beforeNotice = await messageOffset();
+      await page.keyboard.press('Enter');
+      const notice = preview.getByText('Could not open link.', { exact: true });
+      await notice.waitFor();
       expect(
-        Math.abs((await messageOffset(anchor.id)).offset - anchor.offset),
-      ).toBeLessThanOrEqual(1);
+        await notice.evaluate((node) => {
+          const port = node.closest('[data-preview-scrollport]')!;
+          const details = port.querySelector(
+            '[data-conversation-details]:not([hidden])',
+          )!;
+          const first = port.querySelector('[id^="message-ordered-"]')!;
+          const precedes = (from: Node, to: Node) =>
+            !!(
+              from.compareDocumentPosition(to) &
+              Node.DOCUMENT_POSITION_FOLLOWING
+            );
+          return (
+            precedes(details, node) &&
+            !details.contains(node) &&
+            precedes(node, first)
+          );
+        }),
+      ).toBe(true);
+      await expectAnchor(beforeNotice);
+      await page.evaluate((value) => window.viewFixture.changeWhy(value), late);
+      await notice.waitFor({ state: 'detached' });
+      await expectAnchor(beforeNotice);
+
+      const nextMessage = await preview
+        .locator('#' + beforeNotice.id)
+        .evaluate((node) => node.nextElementSibling!.id);
+      await page.evaluate(
+        (id) => window.viewFixture.removeMessage(id),
+        beforeNotice.id.slice('message-'.length),
+      );
+      await preview
+        .locator('#' + beforeNotice.id)
+        .waitFor({ state: 'detached' });
+      await expectAnchor({ id: nextMessage, offset: beforeNotice.offset });
 
       await page.evaluate(() => {
         window.viewFixture.holdPreview();
@@ -2838,6 +2975,98 @@ test.each([
     }
   },
 );
+
+test('ordered preview holds a partway Details toggle and scrolls the minimum in a short pane', async () => {
+  const viewport = { width: 1000, height: 740 };
+  const page = await browser.newPage({
+    viewport,
+    reducedMotion: 'reduce',
+  });
+  page.setDefaultTimeout(5000);
+  try {
+    await open(page, 'light', 'regular', 'inter', { orderedHeader: '1' });
+    const preview = page.getByRole('region', { name: 'Preview' });
+    const toggle = preview.getByRole('button', {
+      name: 'Details',
+      exact: true,
+    });
+    const firstMessage = preview.locator('#message-ordered-0');
+    const firstDetail = preview
+      .locator('[data-conversation-details] .ac-ui-conversation-fact-wording')
+      .first();
+    const geometry = (target: Locator, firstLine = false) =>
+      target.evaluate((node, line) => {
+        const port = node.closest<HTMLElement>('[data-preview-scrollport]')!;
+        const innerTop = port.getBoundingClientRect().top + port.clientTop;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const rect =
+          (line && range.getClientRects()[0]) || node.getBoundingClientRect();
+        return {
+          top: rect.top - innerTop,
+          bottom: rect.bottom - innerTop,
+          height: port.clientHeight,
+        };
+      }, firstLine);
+    const scrollTop = () => preview.evaluate((node) => node.scrollTop);
+    const scrollTo = (top: number) =>
+      preview.evaluate((node, y) => {
+        node.scrollTop = y;
+      }, top);
+
+    await firstMessage.waitFor();
+    await toggle.focus();
+    await scrollTo(20);
+    const offset = (await geometry(toggle)).top;
+    expect(offset).toBeGreaterThan(0);
+    const first = await geometry(firstMessage);
+    expect(first.bottom).toBeGreaterThan(0);
+    expect(first.top).toBeLessThan(first.height);
+    await page.keyboard.press('Enter');
+    await firstDetail.waitFor();
+    expect(Math.abs((await geometry(toggle)).top - offset)).toBeLessThanOrEqual(
+      1,
+    );
+    expect((await geometry(firstMessage)).top).toBeGreaterThan(first.top);
+    await page.keyboard.press('Enter');
+    await firstDetail.waitFor({ state: 'detached' });
+    expect(Math.abs((await geometry(toggle)).top - offset)).toBeLessThanOrEqual(
+      1,
+    );
+    expect(
+      await toggle.evaluate((node) => node === document.activeElement),
+    ).toBe(true);
+
+    // Measure the first line at zero, then clip just that line. Keep the
+    // viewport wide so shortening it does not also rewrap the facts.
+    await scrollTo(0);
+    await page.keyboard.press('Enter');
+    await firstDetail.waitFor();
+    expect(await scrollTop()).toBe(0);
+    const firstLine = await geometry(firstDetail, true);
+    await page.keyboard.press('Enter');
+    await firstDetail.waitFor({ state: 'detached' });
+    await resizeViewport(
+      page,
+      viewport.width,
+      viewport.height - firstLine.height + Math.floor(firstLine.bottom - 8),
+    );
+    await afterOverlayFrames(page);
+    const { height: shortHeight, bottom: toggleBottom } =
+      await geometry(toggle);
+    expect(toggleBottom).toBeLessThanOrEqual(shortHeight);
+    expect(shortHeight).toBeLessThan(firstLine.bottom);
+    expect(await scrollTop()).toBe(0);
+    await page.keyboard.press('Enter');
+    await firstDetail.waitFor();
+    expect(await scrollTop()).toBe(Math.ceil(firstLine.bottom - shortHeight));
+    const revealed = await geometry(firstDetail, true);
+    expect(revealed.bottom).toBeLessThanOrEqual(revealed.height);
+    expect((await geometry(toggle)).top).toBeGreaterThanOrEqual(0);
+  } finally {
+    await page.close();
+  }
+});
 
 test('All keeps its list, selection, preview and scroll until coverage is held', async () => {
   const page = await browser.newPage({

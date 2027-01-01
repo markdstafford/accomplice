@@ -372,6 +372,19 @@ function headerGeometry(
   }
 }
 
+/** The inner scrollport, excluding the actual area covered by the dock. */
+export function conversationViewport(port: HTMLElement) {
+  const innerTop = port.getBoundingClientRect().top + port.clientTop;
+  const dock = port.querySelector<HTMLElement>(
+    '[data-conversation-dock][data-compact="true"]',
+  );
+  return {
+    innerTop,
+    top: Math.max(innerTop, dock?.getBoundingClientRect().bottom ?? innerTop),
+    bottom: innerTop + port.clientHeight,
+  };
+}
+
 /** Measure the single title/actions row in its expanded and docked layouts. */
 export function syncConversationHeader(port: HTMLElement, remeasure = false) {
   const dock = port.querySelector<HTMLElement>('[data-conversation-dock]');
@@ -389,19 +402,31 @@ export function syncConversationHeader(port: HTMLElement, remeasure = false) {
       opening.style.getPropertyValue('--ac-conversation-title-height'),
     ) || 0;
   const edge = port.getBoundingClientRect().top + port.clientTop;
-  const start = opening.getBoundingClientRect().top - edge + port.scrollTop;
-  if (y > 0 && full > 0 && y >= start + full) {
+  // While docked, the spacer marks where the full title would end in flow.
+  const fullTitle = compact && !remeasure ? dock.nextElementSibling! : dock;
+  const fullBottom =
+    fullTitle.getBoundingClientRect().bottom + port.scrollTop - y;
+  const shouldDock = y > 0 && full > 0 && fullBottom <= edge;
+  if (shouldDock) {
     if (!compact || remeasure) {
       dock.dataset.compact = 'true';
       const height = dock.getBoundingClientRect().height;
       headerGeometry(opening, '--ac-conversation-dock-height', height);
-      headerGeometry(port, '--ac-conversation-focus-inset', height);
     }
   } else if (compact) {
     dock.removeAttribute('data-compact');
     headerGeometry(port, '--ac-conversation-focus-inset');
   }
   if (port.scrollTop !== y) port.scrollTop = y;
+  if (shouldDock) {
+    const { top, innerTop } = conversationViewport(port);
+    const inset = top - innerTop;
+    if (
+      port.style.getPropertyValue('--ac-conversation-focus-inset') !==
+      inset + 'px'
+    )
+      headerGeometry(port, '--ac-conversation-focus-inset', inset);
+  }
 }
 
 export function ConversationHeader({

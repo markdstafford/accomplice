@@ -24,8 +24,10 @@ design. Check the code for implementation status.
 - The exact preview stages only ordered fields, Title, fixed Details defaults and the checked
   ask ledger. Current-route, supported attention supplies Why; admitted ask snapshots
   distinguish pending, empty and withheld, with withheld projected to null. Asks match by
-  ID. Only the stored `normalized-v1` format runs the shared display projection. Literal
-  title/legacy mentions require a readable cohort account witness and current name permission.
+  ID. For asks, only the stored `normalized-v1` format runs the shared display projection.
+  Stored validated-Markdown facts such as State use the projection's plain text, not
+  its serialized Markdown. Literal title/legacy mentions require a readable cohort
+  account witness and current name permission.
   Lookup batches are capped at 32, using attempt-local names, with no row-path changes.
 - The app splits the confirmed definition rather than pin response order. Preview field
   coverage includes successfully checked omissions, so divider/reorder-only changes reuse
@@ -35,19 +37,20 @@ design. Check the code for implementation status.
 - `OpenConversation` is the admitted list/triage wrapper; the design lab uses the
   same shared `ConversationHeader` in a reading specimen. `ScrollAnchor` owns preview
   compensation across the opening and timeline. Deliberate disclosure uses the real
-  toggle; passive layout uses the first visible message below the measured dock, or a
-  visible header row. Only opaque geometry can survive ordinary snapshot recovery, and
-  a changed database, withdrawal or hard preview barrier prevents restoration.
+  toggle; passive layout uses the first visible message below the dock's actual bottom,
+  or a visible header row. Anchoring, disclosure reveal and focus use the same measured
+  edge. The list and reading preview put the opening inset in the content so the dock
+  can meet the scrollport edge. Only opaque geometry can survive ordinary snapshot
+  recovery. A changed database, withdrawal or hard preview barrier prevents restoration.
 
-### Local verification
+### Local verification (build round 2)
 
-- Built the service, Mac web app and design lab. Ran the OpenAPI artifact and released
-  baseline checks, changed-file lint, and affected type checks. Focused test files ran
-  separately: contract, SDK, store release floor, Views, Asks, shared UI, fenced preview
-  and reference reads, Mac header and app.
-- The focused Chromium test built its synthetic fixture but could not launch:
-  macOS denied Chromium's Mach port registration. Real-browser focus, short-window
-  geometry and the browser matrix remain to be checked on a host that allows Chromium.
-  The full verifier was not run: this slice allows only one test file per invocation;
-  candidate static-unit setup also requires a clean checkout. Full integration,
-  native-mac and packaging were not run. No installed service or data was used.
+- Service, Mac web app and design lab build, lint and type checks passed. Five focused
+  files ran separately: service preview, Mac scroll anchor, Mac header, shared live
+  view and Mac app (143 tests total).
+- The focused Chromium run built the synthetic fixture but macOS denied Chromium's
+  Mach port registration. Real-browser assertions for dock alignment, Details,
+  focus, notices, missing anchors, pointer editing and withdrawal remain outstanding.
+- Ran `pnpm verify --list`. The complete static-unit, browser and integration groups
+  exceed this slice's one-file limit; native-mac and packaging were not run under
+  the slice's installed-app safety rules. No installed service or data was used.

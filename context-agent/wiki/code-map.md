@@ -12,6 +12,9 @@
 - `apps/mac/src/settings/browser.int.test.ts` mounts the real App with synthetic transports.
   Check Browse with the active chip, overflow, pane controls, pointer and keyboard selection,
   first-run actions and coverage spacing here. The UI gallery's full-size reference uses a plain title.
+  Ordered preview cases cover pointer editing, disclosure geometry, keyboard reveal,
+  passive notice changes, missing anchors and withdrawal. The companion mocked-rectangle
+  tests are in `apps/mac/src/live/scroll-anchor.test.tsx`.
   The All continuity case locates its selected option by exact title text inside the row:
   its accessible name can start with `Unread:` and change after it is opened.
   It centers the option before clicking to establish a nonzero list offset even if the row
@@ -1577,6 +1580,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   descriptions and their private formats to the projector. `headerProjection` projects
   normalized wording or resolves literal mentions against paced cohort account witnesses.
   Named facts pass only permitted names and remainder counts, not reference payloads.
+  Stored generated text pins use `generatedWording` for plain display text; preview
+  message bodies keep their separate Markdown projection.
 - Migration 0042 extends the existing fence; Store's `preview-content-changes.ts`
   uses TEMP triggers with transaction-local keys and compares former and current
   rows for changed pairs against recorded item invalidations. Unplaced bodies
@@ -1660,6 +1665,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   groups, Pin and the ordered Shown when open split. `conversation-header.tsx` assembles
   admitted fields in confirmed order, while `scroll-anchor.tsx` handles the disclosure,
   compact viewport, focus and the opaque position across an ordinary hold.
+  The shared `conversationViewport` measures the compact dock's actual bottom for
+  anchoring, disclosure reveal and focus; the same edge sets the port's scroll padding.
   `shell/mac-shell.tsx` owns focus return, navigation
   origin and splitters; `shell/views-column.tsx` uses the live directory for pin shortcuts.
   `settings/time-zone.ts` reports an absent or changed OS zone and exposes the effective zone

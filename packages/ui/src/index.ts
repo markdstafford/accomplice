@@ -168,6 +168,7 @@ export {
   PreviewHeader,
   ConversationHeader,
   syncConversationHeader,
+  conversationViewport,
   type ConversationFact,
   PreviewMessage,
   PreviewProperties,

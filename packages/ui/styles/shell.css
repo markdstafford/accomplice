@@ -433,6 +433,7 @@
   outline-width: var(--ui-focus-width);
 }
 .ac-ui-triage-panel .ac-ui-preview-pane {
+  --ac-conversation-opening-inset: 0px;
   padding: 0;
   border-radius: 0;
 }
@@ -699,11 +700,17 @@
 }
 
 .ac-ui-preview-pane:has(.ac-ui-conversation-opening) {
+  padding-block-start: 0;
   overflow-anchor: none;
   scroll-padding-block-start: var(--ac-conversation-focus-inset, 0px);
 }
 .ac-ui-conversation-opening {
   min-inline-size: 0;
+  /* Keep the opening text inset without insetting the sticky scrollport. */
+  padding-block-start: var(
+    --ac-conversation-opening-inset,
+    var(--spacing-ui-4)
+  );
 }
 .ac-ui-conversation-opening > * + :not(.ac-ui-conversation-title-space) {
   margin-block-start: var(--spacing-ui-2);

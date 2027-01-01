@@ -2,6 +2,7 @@ import { Component, type ReactNode } from 'react';
 import type { ViewMarker } from '@accomplice/contract';
 import { viewCheckpointIncludes } from '@accomplice/sdk';
 import {
+  conversationViewport as viewport,
   restoreFocusWithoutTooltip,
   syncConversationHeader,
 } from '@accomplice/ui';
@@ -159,17 +160,6 @@ function restoreSelection(port: HTMLElement, saved: PreviewSelection) {
     );
 }
 
-function viewport(port: HTMLElement) {
-  const top = port.getBoundingClientRect().top + port.clientTop;
-  const compact = port.querySelector<HTMLElement>(
-    '[data-conversation-dock][data-compact]',
-  );
-  return {
-    top: top + (compact?.getBoundingClientRect().height ?? 0),
-    bottom: top + port.clientHeight,
-  };
-}
-
 const details = (port: HTMLElement) =>
   port.querySelector<HTMLElement>('[data-header-row="details"]');
 const headerPoints = (port: HTMLElement) =>
@@ -242,8 +232,9 @@ function revealDetails(port: HTMLElement, button: HTMLElement) {
     firstLine.bottom > edge.bottom &&
     firstLine.bottom - toggle.top <= edge.bottom - edge.top
   )
-    port.scrollTop += firstLine.bottom - edge.bottom;
-  else if (toggle.top < edge.top) port.scrollTop += toggle.top - edge.top;
+    port.scrollTop += Math.ceil(firstLine.bottom - edge.bottom);
+  else if (toggle.top < edge.top)
+    port.scrollTop += Math.floor(toggle.top - edge.top);
   else if (toggle.bottom > edge.bottom)
     port.scrollTop += Math.min(
       toggle.top - edge.top,
@@ -288,7 +279,7 @@ export class ScrollAnchor extends Component<Props, object, Anchor | null> {
     syncConversationHeader(port);
     const top = target.getBoundingClientRect().top;
     const edge = viewport(port).top;
-    if (top < edge) port.scrollTop += top - edge;
+    if (top < edge) port.scrollTop += Math.floor(top - edge);
     this.remember();
   };
 

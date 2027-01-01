@@ -530,9 +530,45 @@ type Sample = {
   awakeAt: number;
   front: string | null;
   viewer: string | null;
+  /** What the clocks count until the next sample. Zero while newer work goes first. */
   mask: number;
   clock: ClockRow;
 };
+
+/** Newer ready work goes before the front on every connection the front could
+ * use next: its judges' connections, or its own when no judge holds it. */
+function behindReadyWork(
+  front: ModelRank,
+  mask: number,
+  checks: readonly Check[],
+  facts: readonly Fact[],
+  routes: Routes,
+  owners: ReadonlyMap<string, RankFacts>,
+  ranks: ReadonlyMap<number, ModelRank | null>,
+  now: number,
+) {
+  const needs = new Set<string>();
+  if (mask & judge) {
+    const channels = new Set(owners.get(front.address)!.channels);
+    for (const { kind, place, recipe } of facts) {
+      const route = recipe && routes.get(recipe);
+      if (kind === 'judge' && route?.ready && channels.has(place))
+        needs.add('ai:' + route.connection);
+    }
+  } else
+    for (const { row, address, destination } of checks)
+      if (address === front.address && due(row) <= now) needs.add(destination);
+  for (const { row, address, destination } of checks) {
+    if (!needs.has(destination) || due(row) > now) continue;
+    // A parked retry can't take a slot until the retry writer releases it.
+    if (row.state === 'blocked') continue;
+    // The front clock already let this one go; the next front's time can run.
+    if ((owners.get(address)?.frontMs ?? 0) >= groupingGrace) continue;
+    const rank = ranks.get(row.id);
+    if (rank && compareModelRank(rank, front) < 0) needs.delete(destination);
+  }
+  return !needs.size;
+}
 
 export function aiOrderPolicy(
   database: ApplicationDatabase,
@@ -653,7 +689,7 @@ export function aiOrderPolicy(
       const places = masks(facts, routes, hasVectors);
       const owners = readRanks(db, binding, addresses, places.size > 0);
       const oldOwner =
-        previous?.viewer === viewer && clocks.front
+        previous?.viewer === viewer && previous.mask && clocks.front
           ? owners.get(clocks.front)
           : undefined;
       if (oldOwner)
@@ -802,6 +838,20 @@ export function aiOrderPolicy(
       if (turn) return { ranks };
       const frontAddress = front?.address ?? null;
       const frontMs = front ? owners.get(front.address)!.frontMs : 0;
+      if (
+        front &&
+        behindReadyWork(
+          front,
+          frontMask,
+          checks,
+          facts,
+          routes,
+          owners,
+          ranks,
+          now,
+        )
+      )
+        frontMask = 0;
       const changed =
         frontAddress !== clocks.front ||
         frontAddress !== previous?.front ||
@@ -820,7 +870,8 @@ export function aiOrderPolicy(
                 (checkpoint ? now : previous!.at) + minute,
                 now +
                   Math.min(
-                    groupingGrace - frontMs,
+                    // Nothing counts down while newer work goes first.
+                    frontMask ? groupingGrace - frontMs : Infinity,
                     frontMask & judge
                       ? groupingGrace - clocks.judgeMs
                       : Infinity,

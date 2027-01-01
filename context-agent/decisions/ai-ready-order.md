@@ -15,6 +15,7 @@ superseded_by: null
   connection. At the final permit they are input to the same hold/rank policy,
   not contenders for a place on the healthy connection.
 - Persist active time, not a stall flag or an expiry timestamp. A current grouping obligation and its covering facts can change while a check is unsent.
+- Grouping behind newer ready work is waiting its turn, not stuck. The clocks pause then, and compare by connection, so work on one connection can't hide a stuck judge on another.
 
 **Constraints:** No extra queue, provider preparation in the candidate scan, daily wake outside `DailyChecks.reconcile`, or cross-authority Settings counts. Existing grouping algorithms and publication guards still decide what changes.
 

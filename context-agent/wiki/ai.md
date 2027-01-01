@@ -388,7 +388,12 @@ the provider's release batch. Deadlines and connection retry capacity are unchan
 
 Only the front otherwise-ready cohort accrues front credit. Judge and vector clocks also
 accrue while that front needs their respective work. Each releases at 15 active minutes;
-front credit releases only its own cohort. Service ticks checkpoint at most one minute
+front credit releases only its own cohort. All three pause, keeping their time, while a
+newer check that is ready to send goes first on every connection the front could use next:
+its judges' connections, or its own checks' connections when no judge holds it. Debounced
+or held checks, parked retries, and a conversation the front clock already released do not
+pause them. Without this pause a backlog longer than 15 minutes drops grouping behind
+everything, and only a saved judgment brings it back. Service ticks checkpoint at most one minute
 apart when charging, with no restart catch-up. A committed reset can hold unsent checks
 again. Candidate admission and the final send turn use the same hold calculation.
 

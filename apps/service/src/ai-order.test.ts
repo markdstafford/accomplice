@@ -952,3 +952,147 @@ test.each(['backlog', 'grouping'])(
     if (delay === 'grouping') expect(sends).toEqual([address(newer)]);
   },
 );
+
+function orderPasses(db: ApplicationDatabase) {
+  const policy = aiOrderPolicy(db, undefined, () => {});
+  return (rows: readonly ModelCandidate[], ms: number) => {
+    const snap = db.read((r) => policy.snapshot(r, rows, now + ms));
+    snap.checkpoint?.();
+    return { ...snap, nextMs: (snap.checkpointAt ?? Infinity) - now - ms };
+  };
+}
+const counted = (db: ApplicationDatabase, owner: string) =>
+  db.read((r) =>
+    r.get(sql`SELECT c.judge_ms AS judge, c.vector_ms AS vector, o.front_ms AS front
+      FROM ai_order_clock c JOIN ai_conversation_order o ON o.address = ${owner}`),
+  );
+
+test.each(['judge', 'vector', 'local'] as const)(
+  '%s waits pause behind newer ready checks, keep their time, and still release',
+  (kind) => {
+    const { db } = fixture();
+    db.transaction((tx) => {
+      conversation(tx, 1);
+      pending(tx, details, { address: address(1) });
+      for (const i of [2, 3]) {
+        conversation(tx, i, 'CSECOND');
+        pending(tx, details, { address: address(i) });
+      }
+      if (kind === 'judge')
+        pending(tx, judge, { kind: 'pair', parts: [part(1), part(1)] });
+      else if (kind === 'local')
+        pending(tx, 'conversations.grouping.scope', {
+          source: sourceId,
+          place: 'CROOM',
+        });
+      else {
+        tx.db.run(sql`INSERT OR REPLACE INTO embedding_spaces
+          (id, identity_key, defining_revision_id, created_at_ms, status) VALUES ('serving', 'fixture',
+          (SELECT id FROM ai_profile_revisions LIMIT 1), 0, 'serving')`);
+        tx.db.run(sql`INSERT INTO conversation_grouping_work
+          (work_key, kind, operands, generation, state, raw, admitted, guards)
+          VALUES ('vector', 'pair', ${JSON.stringify({ kind: 'pair', parts: [part(1), part(1)] })},
+            0, 'pending_vectors', '[]', '[]', '[]')`);
+      }
+    });
+    const busy = candidates(db);
+    const idle = busy.filter(
+      ({ type, payload }) => type !== details || payload.includes(address(1)),
+    );
+    const held = busy.find(({ payload }) => payload.includes(address(1)))!;
+    const judging = busy.find(({ type }) => type === judge);
+    const pass = orderPasses(db);
+    const clocks = (ms: number) => ({
+      judge: kind === 'judge' ? ms : 0,
+      vector: kind === 'vector' ? ms : 0,
+      front: ms,
+    });
+    let at = 0;
+    const run = (rows: readonly ModelCandidate[], ms: number) => {
+      let last = pass(rows, at);
+      for (const end = at + ms; at < end;)
+        last = pass(rows, (at = Math.min(end, at + 60_000)));
+      return last;
+    };
+
+    run(busy, groupingGrace + 60_000);
+    expect(counted(db, address(1))).toEqual(clocks(0));
+
+    const beforeRelease = groupingGrace - 30_000;
+    run(idle, beforeRelease);
+    const paused = run(busy, groupingGrace);
+    expect(counted(db, address(1))).toEqual(clocks(beforeRelease));
+    expect(paused.ranks.get(held.id)).toBeNull();
+    if (judging)
+      expect(paused.ranks.get(judging.id)).toMatchObject({
+        address: address(1),
+      });
+    // The remaining 30 seconds must not drive the timer while time is paused.
+    expect(paused.nextMs).toBe(60_000);
+
+    expect(run(idle, 29_999).ranks.get(held.id)).toBeNull();
+    expect(run(idle, 1).ranks.get(held.id)).not.toBeNull();
+    expect(counted(db, address(1))).toEqual(clocks(groupingGrace));
+  },
+);
+
+test.each(['judge', 'check'] as const)(
+  "newer checks pause a judge only on the judge's connection (shared with the %s)",
+  (shared) => {
+    const { db, setup } = fixture();
+    setup.connect('other', 'other-model', {
+      baseAddress: 'http://127.0.0.1:9998/v1',
+    });
+    setup.configure({
+      checks: {
+        'grouping-pair': 'other',
+        ...(shared === 'judge' && { 'outcome-evidence': 'other' }),
+      },
+    });
+    db.transaction((tx) => {
+      conversation(tx, 1);
+      conversation(tx, 2, 'CSECOND');
+      pending(tx, details, { address: address(1) });
+      pending(tx, outcome, { address: address(2) });
+      pending(tx, judge, { kind: 'pair', parts: [part(1), part(1)] });
+    });
+    const rows = candidates(db);
+    const pass = orderPasses(db);
+    pass(rows, 0);
+    pass(rows, 60_000);
+    const ms = shared === 'judge' ? 0 : 60_000;
+    expect(counted(db, address(1))).toEqual({
+      judge: ms,
+      vector: 0,
+      front: ms,
+    });
+  },
+);
+
+test.each(['debounced', 'parked'])(
+  'a newer %s check does not pause grouping time',
+  (state) => {
+    const { db } = fixture();
+    db.transaction((tx) => {
+      conversation(tx, 1);
+      conversation(tx, 2, 'CSECOND');
+      pending(tx, details, { address: address(1) });
+      pending(tx, details, { address: address(2) });
+      pending(tx, judge, { kind: 'pair', parts: [part(1), part(1)] });
+    });
+    const rows = candidates(db).map((row) =>
+      !row.payload.includes(address(2))
+        ? row
+        : state === 'parked'
+          ? { ...row, state: 'blocked' as const }
+          : { ...row, runAfter: now + groupingGrace },
+    );
+    const pass = orderPasses(db);
+    pass(rows, 0);
+    pass(rows, 60_000);
+    expect(counted(db, address(1))).toMatchObject({
+      judge: 60_000,
+      front: 60_000,
+    });
+  },
+);

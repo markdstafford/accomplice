@@ -343,6 +343,10 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `sources.test-support.ts` owns per-test processes, protocol fixtures and copies of a closed
   empty migrated database. The legacy migration and fresh import cases opt out. The large
   import test also reports time and enforces zero queued model work without setup.
+  Like `boot.ts`, the built-in REST fixtures in `sources.test-support.ts`,
+  `history-process.test-support.mjs` and `views.int.test.ts` forward
+  `DatabaseWorker`'s committed-change callback to `LiveTransport.wake()`.
+  The first probe cannot see commits that happen after it.
   Fixtures that call `buildApp` directly and probe `/health` (including
   `sources.test-support.ts`, `history-process.test-support.mjs` and
   `ai-process.test-support.mjs`) pass the dev version `0.0.0`. The versioned response
@@ -918,9 +922,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   separate reconcile, while the old publication is still current. On later
   samples the snapshot polls first if it has not yet crossed publication.
   A first read at the terminal head can wait for reconciliation and return
-  fresh data but cannot prove a crossing. The fixture hold parks
+  fresh data but cannot prove a crossing. The prefix fixture hold parks
   `views.reconcile` only after a committed pending handoff, not the earlier
-  witness-edit work. The witness's edit timestamp stays below the separate
+  witness-edit work. The separate `view-reconcile` conversation fixture
+  command holds the same job for a saved judgment in `sources.int.test.ts`.
+  The witness's edit timestamp stays below the separate
   Catch up filter now that the writer publishes Last activity eagerly. The
   shutdown probe takes the canonical Accomplice directory under the fixture
   account home and the fixture's data directory directly (the
@@ -1532,8 +1538,18 @@ job and foreground replay reconcile generated work from that suffix. The separat
   fragments and fills one response buffer in bounded copies.
   For #100, the view writer adds narrowly scoped private provenance at the
   successful terminal rebuild publication and when its existing job settles
-  the dirty views. The transport can drop its read and wait once for that
-  exact provenance, then build a new response through ordinary authorization.
+  the dirty views. `live/providers.ts` selects the same REST provider for
+  readiness and the built-state check. `transport.ts` shares one coalesced
+  committed wake probe across directory, snapshot, preview and emoji REST
+  waiters, without taking the publication permit. A first park can use
+  prefix proof; later parks need ordinary built-state eligibility. One
+  cutoff survives fallback and restarts. Only fresh, fenced turns can
+  prepare and admit responses.
+  `RestReadFixture.clock` controls elapsed time and both REST expiry timers.
+  The saved-judgment cases in `sources.int.test.ts` pass a frozen clock
+  through `sources.test-support.ts` so import and reconciliation gates
+  can progress independently of wall time. The reader CPU clock, permit,
+  writer and stream clocks stay real.
   When shutdown cancels an active REST preparation, the refusal disables
   keep-alive so its connection cannot stall the HTTP drain.
 - `apps/service/src/reference-resolution.ts` resolves normalized preview bodies newest first

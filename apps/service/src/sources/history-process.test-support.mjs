@@ -86,6 +86,7 @@ process.once('message', async (input) => {
   );
   let held = false;
   const permit = new PublicationPermit();
+  let live;
   const worker = new DatabaseWorker(
     {
       filename,
@@ -96,7 +97,11 @@ process.once('message', async (input) => {
     },
     () => process.exit(1),
     undefined,
-    undefined,
+    {
+      wake: () => live?.wake(),
+      writerWait() {},
+      gateTimeout() {},
+    },
     async (request, slot, signal) => {
       const result = await read(request, slot, signal);
       if (
@@ -154,7 +159,7 @@ process.once('message', async (input) => {
     if (typeof entry?.code === 'string')
       process.send({ kind: 'diagnostic', code: entry.code, detail });
   };
-  const live = new LiveTransport(
+  live = new LiveTransport(
     reader,
     permit,
     new LiveProviders([attentionLive]),
@@ -202,6 +207,7 @@ process.once('message', async (input) => {
         sources.beginDrain();
         secrets.beginDrain();
         await app.close();
+        live = undefined;
         ai.close();
         reader.close();
         await sources.close();

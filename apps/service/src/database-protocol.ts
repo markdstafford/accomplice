@@ -199,6 +199,8 @@ export type ConversationFixture =
     }
   /** Arm a hold at the next qualified terminal publication, or release it. */
   | { kind: 'rebuild-reconcile'; held: boolean }
+  | { kind: 'view-reconcile'; held: boolean }
+  | { kind: 'judge-attention'; address: string }
   | { kind: 'topic-gate'; held: boolean }
   | { kind: 'topic-binding'; viewer: string }
   | { kind: 'topic-signals'; address: string }

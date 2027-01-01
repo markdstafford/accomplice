@@ -184,24 +184,29 @@ revision. Check only the committed head. An unrelated log entry, same-head
 serving write, or newer terminal publication breaks the proof. The ordinary
 `views.reconcile` job still writes placements and records settlement.
 
-The bounded REST reader discards work that crossed publication. A qualifying
-request waits for a committed wake, with no open read scope or held permit.
-It registers before rechecking and spends one wait of up to 750 ms within
-the original 2 s response deadline. A crossing attempt still spends a
-normal restart. After settlement the reader prepares everything again and
-submits only after the usual permit, read-fence, date and access checks.
-Waits share the existing 16 preparation slots. Disconnect and shutdown
-cancel them. On shutdown a canceled Browse read disables keep-alive on
-its refusal: the socket was active when idle sockets were closed, and
-keeping it alive after the refusal can stall the HTTP drain. A new process
-cannot reconstruct a socket or reuse an old unqualified handoff.
+The bounded REST reader discards work that crossed publication. Only the
+first park can use a pending prefix proof, and only outside history import.
+Otherwise all built-in views must be built but behind. Loss of the prefix
+proof or an import start switches to that ordinary rule, not to a new
+prefix proof. An unready All snapshot during import refuses at once;
+a settled All snapshot still says `catchingUp: true`.
 
-`view_handoff_timeout` distinguishes deadline exhaustion from
-`directory_unsafe_projection` or `snapshot_unsafe_projection` (unproved or
-superseded basis), `view_read_invalidated` (exhausted ordinary read restarts),
-and `*_work_budget_exceeded` (reader CPU). The selected view's existing
-fail-closed response is unchanged. In particular All retains
-`view_catching_up` when not ready.
+Directory, snapshot, preview and preview emoji waiters share the 16 REST
+preparation slots. They register before rechecking and share one scheduled
+metadata-only committed read per coalesced wake, with no permit or open
+read scope while parked. The cutoff is the earlier of 1,300 ms after the
+first park and the unchanged 2 s request deadline. After settlement,
+prepare from scratch under the original deadline and submit only after
+the normal read-fence and access checks. An invalidated preparation spends
+one of the two restarts; a wake alone does not. Disconnect and shutdown
+cancel waiters and queued turns. A shutdown refusal disables keep-alive
+so its connection cannot stall the HTTP drain.
+
+`view_handoff_timeout` and `view_reconciliation_timeout` name prefix and
+ordinary wait expiry. Ordinary expiry records one shared lag sample per
+provider batch, observed at or after expiry. It does not hold up the
+error response. `view_request_timeout` still names the original request
+deadline. See [REST wait decision](../decisions/rest-view-reconciliation-wait.md).
 
 The operator's unchanged-main probe at `f278c01` measured three authenticated
 loopback captures per platform. The handoff was 156–172 ms on macOS arm64

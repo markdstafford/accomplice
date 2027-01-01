@@ -17,7 +17,7 @@ superseded_by: null
 **Constraints:**
 - Before returning from a waiting Fastify route, hijack the response without sending headers. Otherwise Fastify completes an empty response and the SDK terminates with `InvalidReplyError` before the heartbeat can help. The Fastify injection test holds reconciliation through handler return to force this schedule. A fake socket alone cannot exercise framework completion.
 - No heartbeat is written before headers. The first heartbeat tick ends the wait, on the timer's own clock (comparing wall time with the timer let a tick land "early" and doubled the wait), so a stuck reconciliation ends in a resnapshot within 15 s, well under the SDK's 45 s watchdog.
-- `viewsBuilt` (views package) and the provider's `reconciling` hook tell the two cases apart. Debug `stream_waiting_for_views` and the rejection warning's `views` field (`rebuilding`, `reconcile-wait-expired`) say which applied.
+- `viewsBuilt` (views package) and the provider's `reconciling` hook tell the two cases apart. REST uses the same predicate but a [separate cutoff and wake probe](rest-view-reconciliation-wait.md). The stream's wait is unchanged. Debug `stream_waiting_for_views` and the rejection warning's `views` field (`rebuilding`, `reconcile-wait-expired`) say which applied.
 - The 25 ms per-turn CPU budget is unchanged; waiting holds no permit and does no work.
 
 **Rejected:**

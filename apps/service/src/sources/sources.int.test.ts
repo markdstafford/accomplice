@@ -1,9 +1,21 @@
 import { ApiError } from '@accomplice/sdk';
 import Sqlite from 'better-sqlite3';
-import { ApplicationDatabase } from '@accomplice/store';
+import { ApplicationDatabase, openCommittedReader } from '@accomplice/store';
+import {
+  currentConversationBinding,
+  currentConversationHistoryImport,
+  currentConversationPage,
+  currentConversationPublication,
+} from '@accomplice/conversations';
+import {
+  readViewHandoff,
+  viewOwner,
+  viewsBuilt,
+  viewSettled,
+} from '@accomplice/views';
 import { lockSourceIdentity } from '@accomplice/sources';
-import { requiredUserScopes } from '@accomplice/source-slack';
-import { expect, test, vi } from 'vitest';
+import { requiredUserScopes, slackTime } from '@accomplice/source-slack';
+import { expect, onTestFailed, test, vi } from 'vitest';
 import { pairAnswer } from '../grouping.test-support.js';
 import { waitFor } from '../wait-for.test-support.js';
 import { outcomeWalkthrough } from './source-outcome.test-support.js';
@@ -619,6 +631,258 @@ test('browse and setup stay usable during a held history import page', async () 
   expect((await client.list())[0]?.health.history.status).toBe('loading');
   await client.stop();
 });
+
+test.each([false, true])(
+  'directory waits after a saved attention judgment (importing=%s)',
+  async (importing) => {
+    const f = await fixture(true);
+    const placeId = 'CWAIT';
+    const sourceTime = f.now() - 60_000;
+    const timestamp = slackTime(sourceTime);
+    const text = 'Check the draft';
+    f.slack.history.override = (method, form) => {
+      if (method === 'users.conversations')
+        return {
+          body: {
+            ok: true,
+            channels: form.get('types')?.includes('public_channel')
+              ? [
+                  {
+                    id: placeId,
+                    name: 'fixture-room',
+                    is_channel: true,
+                    is_member: true,
+                  },
+                ]
+              : [],
+            response_metadata: { next_cursor: '' },
+          },
+        };
+      if (method === 'conversations.history')
+        return {
+          body: {
+            ok: true,
+            messages:
+              form.get('cursor') === 'P2'
+                ? []
+                : [{ ts: timestamp, text, user: 'UWRITER' }],
+            has_more: form.get('cursor') !== 'P2',
+            response_metadata: {
+              next_cursor:
+                form.get('cursor') === 'P2'
+                  ? ''
+                  : form.get('cursor') === 'P1'
+                    ? 'P2'
+                    : 'P1',
+            },
+          },
+        };
+    };
+    const historyHeld = Promise.withResolvers<void>();
+    const releaseHistory = Promise.withResolvers<void>();
+    const pageSaved = Promise.withResolvers<void>();
+    const judgment = Promise.withResolvers<void>();
+    const parked = Promise.withResolvers<void>();
+    const capacity = importing ? 16 : 1;
+    const waiting = new Set<object>();
+    const admissions: string[] = [];
+    const jobOutcomes: string[] = [];
+    let historyRequests = 0;
+    let historyCommits = 0;
+    let phase = 'source setup';
+    onTestFailed(() => {
+      console.error('Judgment wait fixture:', phase, {
+        jobs: jobOutcomes,
+        history: f.slack.historyCalls.map(({ method }) => method),
+      });
+    });
+    let requests: Promise<unknown>[] = [];
+    const client = await f.restart({
+      views: true,
+      history: importing,
+      afterRead: async (request) => {
+        if (request.method !== 'conversations.history') return;
+        if (++historyRequests < 3) return;
+        historyHeld.resolve();
+        await releaseHistory.promise;
+      },
+      onHistoryCommit(event) {
+        if (
+          event.code === 'page-committed' &&
+          event.method === 'conversations.history' &&
+          ++historyCommits === 3
+        ) {
+          admissions.push('page');
+          pageSaved.resolve();
+        }
+      },
+      onJobEvent(event) {
+        if (event.type?.startsWith('attention.'))
+          jobOutcomes.push(event.outcome);
+        if (
+          event.type === 'attention.judge' &&
+          event.outcome === 'formal-setup'
+        )
+          judgment.resolve();
+      },
+      rest: {
+        // Drive progress with the history and reconciliation gates, not wall
+        // time. The transport's unit tests exercise expiry separately.
+        clock: {
+          now: () => 0,
+          schedule: () => () => {},
+        },
+        trace(event, reply) {
+          if (event.kind === 'waiting') {
+            expect(reply.raw.headersSent).toBe(false);
+            waiting.add(reply);
+            if (waiting.size === capacity) parked.resolve();
+          } else admissions.push('read');
+        },
+      },
+    });
+    const reader = openCommittedReader(f.filename);
+    try {
+      const source = connected(
+        (await client.request(tokens, 'POST', pair)).body,
+      );
+      phase = 'held history page';
+      if (importing)
+        await waitFor(
+          () => historyHeld.promise.then(() => true),
+          fixtureState(phase),
+        );
+      phase = 'initial settlement';
+      const prefix = importing
+        ? await waitFor(
+            () =>
+              reader.readCommitted((db) => {
+                const binding = currentConversationBinding(db);
+                return (
+                  binding &&
+                  currentConversationPage(db, binding, '', 1)[0]?.address
+                );
+              }),
+            fixtureState('a published history prefix'),
+          )
+        : undefined;
+      await waitFor(
+        () =>
+          reader.readCommitted((db) => viewSettled(db, viewOwner)) || undefined,
+        fixtureState('built views settled before the judgment'),
+      );
+      await client.database.conversationFixture({
+        kind: 'view-reconcile',
+        held: true,
+      });
+      if (prefix) {
+        await client.database.conversationFixture({
+          kind: 'judge-attention',
+          address: prefix,
+        });
+      } else {
+        const place = { sourceId: source.id, identifier: placeId };
+        const sourceVersion = { kind: 'snapshot', sequence: 1 } as const;
+        await client.database.conversationFixture({
+          kind: 'grouping-inputs',
+          places: [
+            {
+              ...place,
+              name: 'fixture-room',
+              type: 'channel',
+              link: null,
+              sourceVersion,
+            },
+          ],
+          access: [
+            { place, viewer: source.slackUserId, visible: true, sourceVersion },
+          ],
+          messages: [
+            {
+              sourceId: source.id,
+              identifier: placeId + '/' + timestamp,
+              place,
+              timestamp,
+              sourceTime,
+              author: { sourceId: source.id, identifier: 'UWRITER' },
+              link: null,
+              normalizedMarkdown: text,
+              markup: { text, mentions: [], links: [], references: [] },
+              sourceVersion: { kind: 'original', observation: 1 },
+            },
+          ],
+        });
+      }
+      phase = 'saved formal judgment';
+      await waitFor(
+        () => judgment.promise.then(() => true),
+        fixtureState(phase),
+      );
+      expect(
+        reader.readCommitted((db) => ({
+          built: viewsBuilt(db, viewOwner),
+          settled: viewSettled(db, viewOwner),
+          handoff: readViewHandoff(db, currentConversationPublication),
+          importing: currentConversationHistoryImport(db),
+        })),
+      ).toEqual({ built: true, settled: false, handoff: undefined, importing });
+
+      const turns = vi.spyOn(client.permit!, 'run');
+      phase = 'parked reads';
+      const reads = Array.from({ length: capacity }, () =>
+        client.request('/v1/views'),
+      );
+      requests = reads;
+      const early = await Promise.race([
+        parked.promise,
+        ...reads.map((read) =>
+          read.then(({ status, body }) => ({
+            status,
+            ...(status !== 200 && { body }),
+          })),
+        ),
+      ]);
+      expect(early).toBeUndefined(); // A base-service 503 wins this race instead.
+      expect(turns).toHaveBeenCalledTimes(capacity);
+      if (importing) {
+        phase = 'import commit';
+        releaseHistory.resolve();
+        await waitFor(
+          () => pageSaved.promise.then(() => true),
+          fixtureState(phase),
+        );
+        expect(turns).toHaveBeenCalledTimes(capacity);
+        expect(admissions).toEqual(['page']);
+      }
+      phase = 'reconciled reads';
+      await client.database.conversationFixture({
+        kind: 'view-reconcile',
+        held: false,
+      });
+      for (const response of await Promise.all(reads))
+        expect(response).toMatchObject({
+          status: 200,
+          body: {
+            views: expect.arrayContaining([
+              expect.objectContaining({
+                key: 'all',
+                counts: expect.objectContaining({ total: 1 }),
+              }),
+            ]),
+          },
+        });
+      expect(admissions).toEqual([
+        ...(importing ? ['page'] : []),
+        ...Array.from({ length: capacity }, () => 'read'),
+      ]);
+    } finally {
+      releaseHistory.resolve();
+      reader.close();
+      await client.stop();
+      await Promise.allSettled(requests);
+    }
+  },
+);
 
 test('configured lifecycle and asks park during a source hold and each resume once', async () => {
   let evidenceCalls = 0;

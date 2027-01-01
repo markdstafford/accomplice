@@ -36,10 +36,17 @@ test('emitted worker seeds stable views and syncs width through one idempotent s
   const folder = mkdtempSync(join(tmpdir(), 'accomplice-views-'));
   const filename = join(folder, 'views.sqlite');
   const permit = new PublicationPermit();
+  let transport: LiveTransport | undefined;
   const launch = () =>
     new DatabaseWorker(
       { filename, composition: 'standard', publicationGate: permit.buffer },
       () => {},
+      undefined,
+      {
+        wake: () => transport?.wake(),
+        writerWait() {},
+        gateTimeout() {},
+      },
     );
   let worker = launch();
   const [todo, catchUp] = viewIds as [string, string, string];
@@ -52,7 +59,7 @@ test('emitted worker seeds stable views and syncs width through one idempotent s
     await worker.ready;
     const reader = openCommittedReader(filename);
     const providers = new LiveProviders([attentionLive]);
-    const transport = new LiveTransport(
+    transport = new LiveTransport(
       reader,
       permit,
       providers,
@@ -247,6 +254,7 @@ test('emitted worker seeds stable views and syncs width through one idempotent s
       beforeRestart = reader.readCommitted(readLogHead).head;
     } finally {
       await app.close();
+      transport = undefined;
       reader.close();
     }
     await worker.close();

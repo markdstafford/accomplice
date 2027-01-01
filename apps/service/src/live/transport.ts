@@ -143,11 +143,22 @@ export type RestReadTrace =
     };
 
 export interface RestReadFixture {
+  /** Drives only bounded REST elapsed time and both expiry timers. */
+  clock?: {
+    now(): number;
+    schedule(expire: () => void, delayMs: number): () => void;
+  };
   trace(event: RestReadTrace, reply: FastifyReply): void;
   afterPrepare?(
     reply: FastifyReply,
     signal: AbortSignal,
   ): Promise<void> | undefined;
+}
+
+function scheduleRestExpiry(expire: () => void, delayMs: number) {
+  const timer = setTimeout(expire, delayMs);
+  timer.unref();
+  return () => clearTimeout(timer);
 }
 
 const sameFence = (left: Fence, right: Fence) =>
@@ -520,9 +531,10 @@ export class LiveTransport {
       if (signal.aborted || this.#closed || !checkAdmission(reply))
         throw new PublicationUnavailable();
     };
-    const started = this.elapsedNow();
-    const optionalExpired = () =>
-      this.elapsedNow() >= started + previewOptionalMs;
+    const clock = this.fixture?.clock;
+    const elapsedNow = clock ? () => clock.now() : this.elapsedNow;
+    const started = elapsedNow();
+    const optionalExpired = () => elapsedNow() >= started + previewOptionalMs;
     const route = emoji
       ? 'preview_emoji'
       : previewId !== undefined
@@ -546,9 +558,13 @@ export class LiveTransport {
     let restart = 0;
     let firstHead: number | undefined;
     const requestDeadline = started + viewRequestMs;
+    const requestTimer = clock && new AbortController();
+    const cancelRequestExpiry =
+      requestTimer &&
+      clock?.schedule(() => requestTimer.abort(), viewRequestMs);
     const requestSignal = AbortSignal.any([
       signal,
-      AbortSignal.timeout(viewRequestMs),
+      requestTimer?.signal ?? AbortSignal.timeout(viewRequestMs),
     ]);
     let waitMs = 0;
     let workMs = 0;
@@ -578,17 +594,17 @@ export class LiveTransport {
     const checkRequestDeadline = () => {
       if (
         (requestSignal.aborted && !signal.aborted) ||
-        this.elapsedNow() >= requestDeadline
+        elapsedNow() >= requestDeadline
       )
         throw new ViewRequestTimeout();
     };
     const acquire = async <T>(fn: () => Synchronous<T>) => {
-      const queued = this.elapsedNow();
+      const queued = elapsedNow();
       checkRequestDeadline();
       try {
         return await this.permit.run<T>(
           () => {
-            waitMs += this.elapsedNow() - queued;
+            waitMs += elapsedNow() - queued;
             checkOpen();
             checkRequestDeadline();
             return fn();
@@ -652,7 +668,7 @@ export class LiveTransport {
     };
 
     const park = async (pending: WaitState) => {
-      const now = this.elapsedNow();
+      const now = elapsedNow();
       const state = (wait ??= {
         ...pending,
         started: now,
@@ -699,13 +715,15 @@ export class LiveTransport {
                     }),
               );
           }
-          if (this.elapsedNow() >= state.cutoff || requestSignal.aborted)
+          if (elapsedNow() >= state.cutoff || requestSignal.aborted)
             return cancelWait();
           if (probe.settled) result.resolve();
         },
       };
-      const timer = setTimeout(cancelWait, Math.ceil(state.cutoff - now));
-      timer.unref();
+      const delayMs = Math.ceil(state.cutoff - now);
+      const cancelExpiry = clock
+        ? clock.schedule(cancelWait, delayMs)
+        : scheduleRestExpiry(cancelWait, delayMs);
       this.#restWaiters.add(waiter);
       requestSignal.addEventListener('abort', cancelWait, { once: true });
       try {
@@ -727,10 +745,10 @@ export class LiveTransport {
         );
         await result.promise;
         checkOpen();
-        waitedMs = this.elapsedNow() - state.started;
+        waitedMs = elapsedNow() - state.started;
         state.handoff = undefined;
       } finally {
-        clearTimeout(timer);
+        cancelExpiry();
         requestSignal.removeEventListener('abort', cancelWait);
         this.#restWaiters.delete(waiter);
       }
@@ -874,7 +892,7 @@ export class LiveTransport {
             waitMs,
             turns,
             restarts: restart,
-            responseMs: this.elapsedNow() - started,
+            responseMs: elapsedNow() - started,
             submissionMs,
             ...(plan?.preview && { totalCpuMs, fenceChecks, ...plan.preview }),
             ...(waitedMs !== undefined && { waitedMs }),
@@ -911,7 +929,7 @@ export class LiveTransport {
             : 'view_reconciliation_timeout',
           route,
           importing: wait!.importing,
-          durationMs: this.elapsedNow() - wait!.started,
+          durationMs: elapsedNow() - wait!.started,
           restarts: restart,
         };
         if (wait!.handoff) this.log.warn(detail, 'view read not admitted');
@@ -948,6 +966,7 @@ export class LiveTransport {
       }
       throw error;
     } finally {
+      cancelRequestExpiry?.();
       // Shutdown can abort an active response after the server closes idle sockets.
       // Close its connection when the refusal is sent so the HTTP drain can finish.
       if (this.#closed && signal.aborted) raw.shouldKeepAlive = false;

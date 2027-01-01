@@ -1532,6 +1532,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
   prefix proof; later parks need ordinary built-state eligibility. One
   cutoff survives fallback and restarts. Only fresh, fenced turns can
   prepare and admit responses.
+  `RestReadFixture.clock` controls elapsed time and both REST expiry timers.
+  The saved-judgment cases in `sources.int.test.ts` pass a frozen clock
+  through `sources.test-support.ts` so import and reconciliation gates
+  can progress independently of wall time. The reader CPU clock, permit,
+  writer and stream clocks stay real.
   When shutdown cancels an active REST preparation, the refusal disables
   keep-alive so its connection cannot stall the HTTP drain.
 - `apps/service/src/reference-resolution.ts` resolves normalized preview bodies newest first

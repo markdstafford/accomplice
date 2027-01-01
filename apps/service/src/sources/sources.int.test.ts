@@ -726,6 +726,12 @@ test.each([false, true])(
           judgment.resolve();
       },
       rest: {
+        // Drive progress with the history and reconciliation gates, not wall
+        // time. The transport's unit tests exercise expiry separately.
+        clock: {
+          now: () => 0,
+          schedule: () => () => {},
+        },
         trace(event, reply) {
           if (event.kind === 'waiting') {
             expect(reply.raw.headersSent).toBe(false);

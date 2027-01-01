@@ -211,6 +211,20 @@ and the integration verification preflight were blocked by IPv4 loopback
 were not run; this round used one test file at a time and did not run an
 installed or native service.
 
+**Build round 2.** The saved-judgment fixture now freezes the bounded REST
+elapsed clock and both expiry timers while it holds the gates. The real
+writer and permit still run; production retains both deadlines. The two
+judgment cases passed, as did the transport (54), guarded view REST (18)
+and app (15) unit cases, service build, type check and focused lint.
+On the round-2 working tree based on `81df473`, the unchanged held-history
+case passed the exact-one-pass report check in **5.875 s** invocation wall
+time (**5,059.922 ms** case time). The prefix integration file was still
+blocked at loopback bind (`EPERM`). The full static-unit, browser,
+integration and native-mac groups were not run under the single-file
+verification rule; `pnpm verify --only packaging --all` reported the host
+packaging safety block. The busy-machine streak and isolated Mac check
+remain operator work.
+
 Shards are planned from recorded durations since #182
 ([decision](../decisions/integration-shard-durations.md)), so these numbers move
 when the record is refreshed. `tools/verify/shards.mjs` keeps the two scale

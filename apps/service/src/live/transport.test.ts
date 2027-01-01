@@ -850,42 +850,61 @@ test.each(['settles', 'expires', 'cannot-repark'] as const)(
   },
 );
 
-test('a late first park expires at the original request deadline', async () => {
-  const parked = Promise.withResolvers<void>();
-  const f = handoffTransport(
-    {
-      afterPrepare() {
-        f.clock(1000);
-        f.commit(false);
-        return undefined;
+test.each(['request', 'park'] as const)(
+  'a late first park expires when the controlled %s timer reaches the original request deadline',
+  async (timer) => {
+    const parked = Promise.withResolvers<void>();
+    let elapsed = 0;
+    const scheduled = new Map<() => void, number>();
+    const f = handoffTransport(
+      {
+        clock: {
+          now: () => elapsed,
+          schedule(expire, delayMs) {
+            scheduled.set(expire, elapsed + delayMs);
+            return () => {
+              scheduled.delete(expire);
+            };
+          },
+        },
+        afterPrepare() {
+          elapsed = 1000;
+          f.commit(false);
+          return undefined;
+        },
+        trace(event) {
+          if (event.kind === 'waiting') parked.resolve();
+        },
       },
-      trace(event) {
-        if (event.kind === 'waiting') parked.resolve();
-      },
-    },
-    'ready',
-  );
-  const socket = new SocketResponse();
-  const done = expect(
-    transport.listViews(socket.reply()),
-  ).rejects.toBeInstanceOf(PublicationUnavailable);
-  await parked.promise;
-  f.clock(1999);
-  await nextTurn();
-  expect(log.warn).not.toHaveBeenCalled();
-  f.clock(2000);
-  await done;
-  await nextTurn();
-  expect(socket.headersSent).toBe(false);
-  expect(log.warn).toHaveBeenCalledWith(
-    expect.objectContaining({
-      code: 'view_reconciliation_timeout',
-      durationMs: 1000,
-      restarts: 1,
-    }),
-    expect.any(String),
-  );
-});
+      'ready',
+    );
+    const socket = new SocketResponse();
+    const done = expect(
+      transport.listViews(socket.reply()),
+    ).rejects.toBeInstanceOf(PublicationUnavailable);
+    await parked.promise;
+    expect([...scheduled.values()]).toEqual([2000, 2000]);
+    elapsed = 1999;
+    transport.wake();
+    await nextTurn();
+    expect(log.warn).not.toHaveBeenCalled();
+    elapsed = 2000;
+    const expire = [...scheduled.keys()][timer === 'request' ? 0 : 1]!;
+    expire(); // Either timer can end the wait without a committed-change wake.
+    await done;
+    expect(scheduled.size).toBe(0);
+    await nextTurn();
+    expect(socket.headersSent).toBe(false);
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 'view_reconciliation_timeout',
+        durationMs: 1000,
+        restarts: 1,
+      }),
+      expect.any(String),
+    );
+  },
+);
 
 test('settled preparation may finish after the wait cutoff', async () => {
   const f = handoffTransport(

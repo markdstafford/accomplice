@@ -24,6 +24,9 @@ import {
   PopoverBody,
   PopoverFooter,
   PopoverSection,
+  PopoverStatus,
+  ProgressBar,
+  Spinner,
   shellIcons,
   type HoverPopoverMode,
   RadioGroup,
@@ -463,32 +466,38 @@ function OverlayDemos() {
         id="scrolling-popover"
         label="Popover · scrolling notes and fixed controls"
       >
-        {(['available', 'preparing', 'failed'] as const).map((state) => (
+        {(['available', 'updating', 'failed'] as const).map((state) => (
           <Popover
             key={state}
             layout="scrolling"
             title={
               state === 'failed'
                 ? 'Accomplice wasn’t updated'
-                : 'Accomplice 2.0.2 is available'
+                : state === 'updating'
+                  ? 'Updating Accomplice'
+                  : 'Accomplice 2.0.2 is available'
             }
             trigger={
               <Button
                 variant="ghost"
                 tone={state === 'failed' ? 'danger' : 'accent'}
               >
-                <Icon
-                  icon={
-                    state === 'failed'
-                      ? shellIcons.serviceDown
-                      : shellIcons.download
-                  }
-                />
+                {state === 'updating' ? (
+                  <Spinner />
+                ) : (
+                  <Icon
+                    icon={
+                      state === 'failed'
+                        ? shellIcons.serviceDown
+                        : shellIcons.download
+                    }
+                  />
+                )}
                 {state === 'available'
                   ? 'Update'
                   : state === 'failed'
                     ? 'Update failed'
-                    : 'Preparing update'}
+                    : 'Updating…'}
               </Button>
             }
           >
@@ -499,9 +508,6 @@ function OverlayDemos() {
               </p>
             ) : (
               <>
-                {state === 'preparing' && (
-                  <p role="status">Preparing update…</p>
-                )}
                 <PopoverBody label="Release notes">
                   {Array.from({ length: 10 }, (_, i) => (
                     <PopoverSection
@@ -515,10 +521,22 @@ function OverlayDemos() {
                     </PopoverSection>
                   ))}
                 </PopoverBody>
-                <p>
-                  Accomplice will close and reopen. It saves a copy of your data
-                  first.
-                </p>
+                <PopoverStatus>
+                  {state === 'updating' && (
+                    <>
+                      <p role="status">Downloading 2.0.2: 34 of 85 MB</p>
+                      <ProgressBar
+                        label="Example download"
+                        value={34}
+                        max={85}
+                      />
+                    </>
+                  )}
+                  <p>
+                    Accomplice will close and reopen. It backs up your data
+                    first.
+                  </p>
+                </PopoverStatus>
               </>
             )}
             <PopoverFooter
@@ -530,13 +548,24 @@ function OverlayDemos() {
                 )
               }
             >
-              <Button variant="ghost">Not now</Button>
-              <Button variant="primary" busy={state === 'preparing'}>
-                {state === 'failed' ? 'Try again' : 'Restart to update'}
-              </Button>
+              {state === 'updating' ? (
+                <Button>Cancel</Button>
+              ) : (
+                <>
+                  <Button variant="ghost">Not now</Button>
+                  <Button variant="primary">
+                    {state === 'failed' ? 'Try again' : 'Restart to update'}
+                  </Button>
+                </>
+              )}
             </PopoverFooter>
           </Popover>
         ))}
+      </Specimen>
+      <Specimen id="progress-bar" label="Progress bar · unknown, part, done">
+        <ProgressBar label="Not started" value={0} max={0} />
+        <ProgressBar label="Part way" value={34} max={85} />
+        <ProgressBar label="Done" value={1} max={1} />
       </Specimen>
       <Specimen id="tooltip" label="Tooltip · hover or use Tab">
         <Tooltip

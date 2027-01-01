@@ -5,18 +5,46 @@ import {
   PopoverBody,
   PopoverFooter,
   PopoverSection,
+  PopoverStatus,
+  ProgressBar,
+  Spinner,
 } from '@accomplice/ui';
 import { useEffect, useRef, useState } from 'react';
 import type {
   NativeClient,
   ReleaseState,
   UpdateFailure,
+  UpdateProgress,
 } from '../connection/native.js';
 import { interactiveOverlay } from '../keyboard/dispatch.js';
 import { shellActions } from './actions.js';
 
 const openedKey = 'release-update-panel-v1';
-const preparingLabel = 'Preparing update…';
+const updatingLabel = 'Updating…';
+
+/** Only a changed step is announced. The amount moves too often for that. */
+function Progress({ value }: { value: UpdateProgress }) {
+  const { step, received, version } = value;
+  const total = value.total ?? 0;
+  if (step === 'checking') return 'Checking the download…';
+  if (step === 'canceling') return 'Canceling…';
+  const name = version ? ' ' + version : '';
+  if (step === 'installing') return 'Installing' + name + '…';
+  return (
+    <>
+      Downloading{name}
+      <span aria-hidden="true">
+        {total > 0
+          ? ': ' +
+            Math.floor(received / 1e6) +
+            ' of ' +
+            Math.round(total / 1e6) +
+            ' MB'
+          : '…'}
+      </span>
+    </>
+  );
+}
 
 function explanation(failure: UpdateFailure) {
   switch (failure.reason) {
@@ -51,10 +79,23 @@ function explanation(failure: UpdateFailure) {
 
 export function useReleaseUpdate(native?: NativeClient) {
   const [value, setValue] = useState<ReleaseState>({ state: 'none' });
-  const [preparing, setPreparing] = useState(false);
+  const [canceling, setCanceling] = useState(false);
+  const [canceled, setCanceled] = useState(false);
   const working = useRef(false);
+  const canceledAttempt = useRef(false);
   const checkSoon = useRef<(() => void) | undefined>(undefined);
   const current = useRef(native);
+
+  /** Canceling ends with the same offer, so only this window can say why. */
+  function adopt(next: ReleaseState) {
+    setValue(next);
+    if (next.state === 'preparing') return;
+    if (canceledAttempt.current && next.state === 'available')
+      setCanceled(true);
+    canceledAttempt.current = false;
+    setCanceling(false);
+  }
+
   useEffect(() => {
     current.current = native;
     if (!native?.releaseUpdate) return;
@@ -70,22 +111,31 @@ export function useReleaseUpdate(native?: NativeClient) {
       if (checking) return;
       if (timer !== undefined) clearTimeout(timer);
       checking = true;
-      let soon = false;
+      let delay = 30_000;
+      const during = working.current;
       try {
-        if (!stopped && !working.current) {
+        if (!stopped) {
           const next = await native?.releaseUpdate?.();
-          if (next && next.state !== 'busy' && !stopped && !working.current)
-            setValue(next);
-          soon =
-            next?.state === 'preparing' ||
-            next?.state === 'handedOff' ||
-            next?.state === 'busy';
-        } else soon = true;
+          // The consenting call owns the outcome. Until it replies, a poll
+          // may only add progress, and one that crosses it is out of date.
+          if (
+            next &&
+            next.state !== 'busy' &&
+            !stopped &&
+            during === working.current &&
+            (!during || next.state === 'preparing')
+          )
+            adopt(next);
+          if (next?.state === 'handedOff' || next?.state === 'busy')
+            delay = 1500;
+          else if (next?.state === 'preparing')
+            delay = next.step === 'installing' ? 1500 : 500;
+        }
       } catch {
         // Background errors do not obscure an existing verified offer.
       } finally {
         checking = false;
-        schedule(soon ? 1500 : 30_000);
+        schedule(working.current ? Math.min(delay, 500) : delay);
       }
     }
     const wake = (event: string) => {
@@ -94,7 +144,7 @@ export function useReleaseUpdate(native?: NativeClient) {
     const unlisten = native
       .listen('service-power', wake)
       .catch(() => undefined);
-    const soon = () => schedule(1500);
+    const soon = () => schedule(working.current ? 500 : 1500);
     checkSoon.current = soon;
     void check();
     return () => {
@@ -108,29 +158,66 @@ export function useReleaseUpdate(native?: NativeClient) {
   async function start(id: string) {
     const owner = current.current;
     if (!owner?.releaseUpdate || working.current) return;
+    const before = value;
     working.current = true;
-    setPreparing(true);
+    canceledAttempt.current = false;
+    setCanceled(false);
+    setValue({
+      state: 'preparing',
+      step: 'downloading',
+      received: 0,
+      total: null,
+      ...(before.state === 'available'
+        ? {
+            version: before.version,
+            notes: before.notes,
+            missingHistory: before.missingHistory,
+          }
+        : { version: null, notes: [], missingHistory: false }),
+    });
+    checkSoon.current?.();
     try {
       let next = await owner.releaseUpdate(id);
       if (next.state === 'busy') {
         // A background check owns the native flight. No install was started.
         next = await owner.releaseUpdate();
       }
-      if (current.current === owner && next.state !== 'busy') setValue(next);
+      if (current.current === owner)
+        adopt(next.state === 'busy' ? before : next);
     } catch {
       // Lost IPC is not proof of an unchanged installation.
-      if (current.current === owner) setValue({ state: 'handedOff' });
+      if (current.current === owner) adopt({ state: 'handedOff' });
     } finally {
       working.current = false;
-      setPreparing(false);
       checkSoon.current?.();
     }
   }
 
+  async function cancel() {
+    const owner = current.current;
+    if (!owner?.cancelUpdate || canceling) return;
+    setCanceling(true);
+    canceledAttempt.current = true;
+    let accepted = false;
+    try {
+      accepted = await owner.cancelUpdate();
+    } catch {
+      // Not known to have stopped. The next poll says what is happening.
+    }
+    if (accepted) return;
+    canceledAttempt.current = false;
+    setCanceling(false);
+  }
+
   return {
-    value,
-    preparing: preparing || value.state === 'preparing',
+    value:
+      canceling && value.state === 'preparing' && value.step !== 'installing'
+        ? { ...value, step: 'canceling' as const }
+        : value,
+    canceled,
     start,
+    cancel: () => void cancel(),
+    dismissCanceled: () => setCanceled(false),
     changelog: () => {
       void native?.openReleaseChangelog?.().catch(() => undefined);
     },
@@ -144,10 +231,13 @@ export function ReleaseUpdate({
   controller: ReturnType<typeof useReleaseUpdate>;
   visible: boolean;
 }) {
-  const { value, preparing, start, changelog } = controller;
+  const { value, canceled, start, cancel, changelog, dismissCanceled } =
+    controller;
   const [open, setOpen] = useState(false);
   const shown = useRef<string | undefined>(undefined);
-  const failure = !preparing && value.state === 'failed' ? value : undefined;
+  const failure = value.state === 'failed' ? value : undefined;
+  const progress = value.state === 'preparing' ? value : undefined;
+  const step = progress?.step;
   const attemptId = failure?.attemptId;
   const content = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -192,81 +282,108 @@ export function ReleaseUpdate({
       cancelAnimationFrame(frame);
     };
   }, [attemptId, visible]);
-  if (
-    !visible ||
-    (!preparing && value.state !== 'available' && value.state !== 'failed')
-  )
-    return null;
+  // Each step can replace the button that was just pressed. Keep the keyboard
+  // in the panel, but never on Cancel, where a held Enter would press it.
+  useEffect(() => {
+    if (open && document.activeElement === document.body)
+      content.current?.focus();
+  }, [open, step, canceled]);
+  function change(next: boolean) {
+    setOpen(next);
+    if (!next) dismissCanceled();
+  }
   const offer = value.state === 'available' ? value : undefined;
-  const id = offer?.id ?? (value.state === 'failed' ? value.id : undefined);
+  if (!visible || !(offer || failure || progress)) return null;
+  const release = offer ?? progress;
+  const id = offer?.id ?? failure?.id;
   const action = failure ? shellActions.updateFailed : shellActions.update;
   return (
     <Popover
       layout="scrolling"
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={change}
       contentRef={content}
       title={
         failure
           ? 'Accomplice wasn’t updated'
           : offer
             ? 'Accomplice ' + offer.version + ' is available'
-            : 'Accomplice update'
+            : 'Updating Accomplice'
       }
       trigger={
-        <Button
-          variant="ghost"
-          tone={failure ? 'danger' : 'accent'}
-          busy={preparing}
-        >
-          {!preparing && <Icon icon={action.icon} />}
-          {preparing ? preparingLabel : action.label}
+        // Not `busy`: that would keep the panel, and Cancel, out of reach.
+        <Button variant="ghost" tone={failure ? 'danger' : 'accent'}>
+          {progress ? <Spinner /> : <Icon icon={action.icon} />}
+          {progress ? updatingLabel : action.label}
         </Button>
       }
     >
-      {preparing && <p role="status">{preparingLabel}</p>}
-      {failure ? (
+      {failure && (
         <>
           <p>{explanation(failure)}</p>
           <p>
             Nothing was changed. You’re still using {failure.installedVersion}.
           </p>
         </>
-      ) : (
-        offer && (
-          <>
-            <PopoverBody label="Release notes">
-              {offer.notes.map((note) => (
-                <PopoverSection
-                  key={note.version}
-                  title={
-                    offer.notes.length === 1
-                      ? undefined
-                      : 'Accomplice ' + note.version
-                  }
-                >
-                  <time dateTime={note.date}>{note.date}</time>
-                  <ul>
-                    {note.bullets.map((text, index) => (
-                      <li key={index}>{text}</li>
-                    ))}
-                  </ul>
-                </PopoverSection>
-              ))}
-              {offer.missingHistory && (
-                <p>Some earlier release notes aren’t included here.</p>
+      )}
+      {!!release?.notes.length && (
+        <PopoverBody label="Release notes">
+          {release.notes.map((note) => (
+            <PopoverSection
+              key={note.version}
+              title={
+                release.notes.length === 1
+                  ? undefined
+                  : 'Accomplice ' + note.version
+              }
+            >
+              <time dateTime={note.date}>{note.date}</time>
+              <ul>
+                {note.bullets.map((text, index) => (
+                  <li key={index}>{text}</li>
+                ))}
+              </ul>
+            </PopoverSection>
+          ))}
+          {release.missingHistory && (
+            <p>Some earlier release notes aren’t included here.</p>
+          )}
+        </PopoverBody>
+      )}
+      {release && (
+        <PopoverStatus>
+          {(progress || canceled) && (
+            <p role="status">
+              {progress ? (
+                <Progress value={progress} />
+              ) : (
+                'Update canceled. You’re still using ' +
+                offer?.installedVersion +
+                '.'
               )}
-            </PopoverBody>
-            <p>
-              Accomplice will close and reopen. It saves a copy of your data
-              first.
             </p>
-          </>
-        )
+          )}
+          {progress && (
+            <ProgressBar
+              label="Update download"
+              value={
+                step === 'checking' || step === 'installing'
+                  ? 1
+                  : progress.received
+              }
+              max={
+                step === 'checking' || step === 'installing'
+                  ? 1
+                  : (progress.total ?? 0)
+              }
+            />
+          )}
+          <p>Accomplice will close and reopen. It backs up your data first.</p>
+        </PopoverStatus>
       )}
       <PopoverFooter
         leading={
-          offer && (
+          release && (
             <Button variant="ghost" onClick={changelog}>
               {shellActions.fullChangelog.label}
               <Icon icon={shellActions.fullChangelog.icon} />
@@ -274,22 +391,28 @@ export function ReleaseUpdate({
           )
         }
       >
-        <Button variant="ghost" onClick={() => setOpen(false)}>
-          {shellActions.deferUpdate.label}
-        </Button>
-        {id !== undefined && (
-          <Button
-            variant="primary"
-            busy={preparing}
-            onClick={() => void start(id)}
-          >
-            {
-              (value.state === 'failed'
-                ? shellActions.retryUpdate
-                : shellActions.restartUpdate
-              ).label
-            }
-          </Button>
+        {progress ? (
+          step !== 'installing' && (
+            <Button disabled={step === 'canceling'} onClick={cancel}>
+              {shellActions.cancelUpdate.label}
+            </Button>
+          )
+        ) : (
+          <>
+            <Button variant="ghost" onClick={() => change(false)}>
+              {shellActions.deferUpdate.label}
+            </Button>
+            {id !== undefined && (
+              <Button variant="primary" onClick={() => void start(id)}>
+                {
+                  (failure
+                    ? shellActions.retryUpdate
+                    : shellActions.restartUpdate
+                  ).label
+                }
+              </Button>
+            )}
+          </>
         )}
       </PopoverFooter>
     </Popover>

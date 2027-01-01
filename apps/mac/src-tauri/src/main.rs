@@ -14,6 +14,7 @@ macro_rules! app_commands {
             crate::connection::installed_health,
             crate::connection::replacement_display,
             crate::connection::update::release_update,
+            crate::connection::update::cancel_update,
             crate::connection::update::resume_update,
             crate::connection::update::open_release_changelog,
             crate::connection::show_in_applications,

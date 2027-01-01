@@ -105,6 +105,8 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 A labeled ghost `Button` can take an accent or danger tone without a filled
 background. The update offer uses accent plus Download; unchanged failure uses
 danger plus Circle alert. The label, not color or icon alone, distinguishes them.
+While an update runs, the same button shows `Spinner` beside "Updating…" and still opens
+the panel. Use `busy` when a press must do nothing until the work ends.
 
 - Theme mode: system, light, dark. Default accent: mauve. Default typeface: Inter.
 - Icons: lucide, 14px, 1.75 stroke, `currentColor`. Meaning is carried by shape as well as color.
@@ -339,7 +341,8 @@ lab in every state listed.
 | Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
 | Card, panel | Sunken, 6 or 8px radius, no border. |
 | Dialog, popover | The overlay treatment for the theme; 8px radius. Dialogs have a scrim. `PopoverSection` puts a heading over a group, 16px after the last one. `HoverPopover` also opens on hover (see Trouble). |
-| Scrolling popover | `Popover layout="scrolling"` constrains the panel to the viewport. A labeled, keyboard-focusable `PopoverBody` scrolls while the heading, explanation, and `PopoverFooter` stay in view. Footer groups wrap with trailing actions aligned to the end. The lab shows available, preparing, and failed updates. |
+| Scrolling popover | `Popover layout="scrolling"` constrains the panel to the viewport. A labeled, keyboard-focusable `PopoverBody` scrolls while the heading, explanation, and `PopoverFooter` stay in view. Footer groups wrap with trailing actions aligned to the end; a leading ghost button's label sits on the text edge. `PopoverStatus`, between the body and the footer, says what will happen or is happening. The three groups are 24px apart. The lab shows available, updating, and failed updates. |
+| Progress bar | `ProgressBar`: a 4px rounded track in `color-border-control` with an accent fill, full width, sharing the text edge. For known amounts only. Put the amount in text beside it, and announce steps, not each change in the amount. |
 | Tooltip | One inverted surface in both themes: `color-text` fills to the edge; `color-bg` colors text and key glyphs. Use the standard overlay edge and shadow, but no `overlay-bg` frame or separate inner surface. Opens on pointer movement or keyboard focus, stays closed on programmatic focus return, dismisses with Escape or window blur, and contains no interactive controls. Leaving, Escape or blur before it has drawn cancels it; that Escape is not consumed. |
 | Toast | Overlay treatment; bottom center of the content area; one at a time. |
 | Badge (pill) | ok, warn, danger, accent, plain; with or without a dot. Plain uses a control outline and muted text without a fill. |

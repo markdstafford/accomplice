@@ -19,12 +19,24 @@ export type UpdateFailure = {
   requiredFreeBytes?: number | null;
 };
 
+export type UpdateProgress = {
+  state: 'preparing';
+  step: 'downloading' | 'checking' | 'canceling' | 'installing';
+  version: string | null;
+  received: number;
+  total: number | null;
+  notes: Note[];
+  missingHistory: boolean;
+};
+
 export type ReleaseState =
-  | { state: 'none' | 'busy' | 'preparing' | 'handedOff' }
+  | { state: 'none' | 'busy' | 'handedOff' }
+  | UpdateProgress
   | {
       state: 'available';
       id: string;
       version: string;
+      installedVersion: string;
       notes: Note[];
       missingHistory: boolean;
     }
@@ -74,6 +86,8 @@ export interface NativeClient {
   connectionInfo(): Promise<ConnectionInfo>;
   startService(): Promise<void>;
   releaseUpdate?(offerId?: string): Promise<ReleaseState>;
+  /** False once the installer has the update, or if none is running. */
+  cancelUpdate?(): Promise<boolean>;
   resumeUpdate?(): Promise<void>;
   openReleaseChangelog?(): Promise<void>;
   replacementDisplay?(): Promise<{
@@ -144,6 +158,9 @@ export const nativeClient: NativeClient = {
   },
   async releaseUpdate(offerId) {
     return tauri().core.invoke('release_update', offerId ? { offerId } : {});
+  },
+  async cancelUpdate() {
+    return tauri().core.invoke('cancel_update');
   },
   async resumeUpdate() {
     await tauri().core.invoke('resume_update');

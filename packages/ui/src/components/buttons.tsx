@@ -80,6 +80,11 @@ export function Button({
   );
 }
 
+/** Beside a label, for work the control reports but does not block on. */
+export function Spinner() {
+  return <span className="ac-ui-busy" aria-hidden="true" />;
+}
+
 type IconTriggerProps = Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
   | 'type'

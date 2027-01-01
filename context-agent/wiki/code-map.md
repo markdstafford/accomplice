@@ -77,8 +77,13 @@
   The installed-script suite checks definition loading even on Linux, without running
   any command from the installer.
 - `apps/mac/src/shell/release-update.tsx` presents native results in the shell toolbar.
-  Native reports preparation from consent through the coordinator's lease, so
-  the busy control survives a reload and yields to the full-window saving state.
+  Native reports the step and bytes from consent through the coordinator's lease, so
+  progress survives a reload and yields to the full-window saving state. The hook
+  polls while its own consenting call is pending, but accepts only progress then.
+  `Updater.flight` in `connection/update.rs` holds that progress outside the lock the
+  attempt keeps, and decides between `cancel_update` and the handoff
+  ([decision](../decisions/mac-release-feed.md)). "Update canceled" is known only to
+  the window that asked; native just offers the same version again.
   Its overlay observer waits for other overlays to close, then disconnects as soon as
   it auto-opens the failure for that attempt ID.
   In the offer fixture, a hidden panel does not mean focus has returned: Radix's

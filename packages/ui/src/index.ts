@@ -37,7 +37,12 @@ export type {
 } from './components/motion-controls.tsx';
 export { useRowEffects } from './components/row-effects.ts';
 
-export { Button, IconButton, UndoMarker } from './components/buttons.tsx';
+export {
+  Button,
+  IconButton,
+  Spinner,
+  UndoMarker,
+} from './components/buttons.tsx';
 export type { ButtonVariant } from './components/buttons.tsx';
 export {
   Checkbox,
@@ -59,6 +64,7 @@ export {
   RowPlaceLabel,
   NavItem,
   Panel,
+  ProgressBar,
   Row,
   SectionLabel,
   SelectValue,
@@ -81,6 +87,7 @@ export {
   PopoverBody,
   PopoverFooter,
   PopoverSection,
+  PopoverStatus,
   type HoverPopoverMode,
   Tooltip,
 } from './components/overlays.tsx';

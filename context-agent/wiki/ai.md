@@ -389,8 +389,20 @@ the provider's release batch. Deadlines and connection retry capacity are unchan
 Only the front otherwise-ready cohort accrues front credit. Judge and vector clocks also
 accrue while that front needs their respective work. Each releases at 15 active minutes;
 front credit releases only its own cohort. Service ticks checkpoint at most one minute
-apart when charging, with no restart catch-up. A committed reset can hold unsent checks
-again. Candidate admission and the final send turn use the same hold calculation.
+apart while a check is at the front, with no restart catch-up. A committed reset can hold
+unsent checks again. Candidate admission and the final send turn use the same hold calculation.
+
+Each clock pauses, keeping its time, while newer ready checks go first on every connection
+its work could use. One open connection keeps it counting:
+
+- The front and vector clocks look at the connections of the front's own due checks.
+- The judge clock looks at the connections of the front's judges. A judge already handed
+  to its provider is not waiting for a turn, so the clock counts.
+
+Released retries pause the clocks because they become pending. Parked retries, debounced or
+held checks, and a conversation the front clock already released do not. Without the pause, a
+backlog longer than 15 minutes drops grouping behind everything. The pause does not reset a
+judge clock that has already expired: one saved judgment or a grouping model change does.
 
 The existing Settings read merges addresses held by grouping into the existing waiting
 count under the current viewer/source/visibility fence. `waitingForGrouping` is derived

@@ -720,6 +720,9 @@
 }
 .ac-ui-conversation-dock [data-header-row='title'] {
   min-inline-size: 0;
+  margin: 0;
+  /* Center the first line on the action buttons; later lines wrap below. */
+  padding-block-start: calc((var(--ui-control-size) - 1lh) / 2);
 }
 .ac-ui-conversation-dock .ac-ui-preview-heading > div {
   flex: none;
@@ -750,6 +753,7 @@
 }
 .ac-ui-conversation-dock[data-compact='true'] [data-header-row='title'] {
   align-self: center;
+  padding-block-start: 0;
   font-size: var(--text-ui-regular);
 }
 .ac-ui-conversation-dock[data-compact='true'] [data-compact-fact] {

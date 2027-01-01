@@ -2068,6 +2068,26 @@ test('live view preview pins and settings use the shared layout and overlay', as
           'participants',
           'summary',
         ]);
+        const edges = await details.evaluate((button) => {
+          const opening = button.closest('.ac-ui-conversation-opening')!;
+          const title = opening.querySelector('[data-header-row="title"]')!;
+          const action = opening.querySelector(
+            '.ac-ui-preview-heading button',
+          )!;
+          const range = document.createRange();
+          range.selectNodeContents(title);
+          const line = range.getClientRects()[0]!;
+          const control = action.getBoundingClientRect();
+          return {
+            inline:
+              button.querySelector('svg')!.getBoundingClientRect().left -
+              line.left,
+            block:
+              line.top + line.height / 2 - control.top - control.height / 2,
+          };
+        });
+        expect(Math.abs(edges.inline)).toBeLessThanOrEqual(1);
+        expect(Math.abs(edges.block)).toBeLessThanOrEqual(1);
         const { width, lines, text } = await specimen
           .locator(
             '[data-header-row="participants"] .ac-ui-conversation-fact-label',

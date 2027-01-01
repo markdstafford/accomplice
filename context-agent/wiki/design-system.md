@@ -407,8 +407,9 @@ lab in every state listed.
 
 ### States
 
-- **Empty:** centered in the content area, preview hidden; a green mark, a title, one line, at most one
-  button.
+- **Empty:** centered in the content area, preview hidden; a mark, a title, one line, at most one
+  button. The line says why: Slack is still importing, the import stopped, To do needs AI, or there are
+  no items. Only the last has the green mark; the others use a neutral one.
 - **Loading:** skeleton rows and preview, with a gentle pulse that stops under reduced motion. Show only
   if loading takes more than a moment.
 - **View error and service down:** one shared layout, centered, preview hidden: a red mark, a title, a
@@ -563,7 +564,7 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
   shifts the window. Animate shifts and newly visible circles on resize. Under Reduce Motion, update without animation.
 - Keep place and progress above the scrolling thread. Anchor Done (E) and Mute (M) below it. Put Open in source beside the title as an icon with its name and shortcut in a tooltip. A
   decision saves at once and moves to the next item. J and K move without deciding, which is how an item
-  is skipped; there is no Skip action and no undo, because the user goes back and decides again.
+  is skipped; there is no Skip action. Undo works here too (see `decisions/attention-undo-session.md`).
 - The end has one Back to the source view action. Show a green check and “<view> is clear” when
   no item is undecided; otherwise show “N left undecided” and add the undecided count to the tally.
   Return and Escape use the same exit and return focus to the list or empty view heading.
@@ -571,6 +572,12 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
   The Grouped views, pins and triage lab specimen covers the multi-topic list, empty and pending
   headings, both sidebar states, the long rail, a narrow action row, and both tallies. The lab
   gives each landmark a name that distinguishes its theme and state from the other specimens.
+
+### Reading mode
+
+Not built yet (#165). It uses the same page as triage. The left column, the list and the search field leave,
+but search still opens over the page and the conversation's actions stay in reach. Undo is offered in a
+notice at the bottom of the page. Leaving returns to the list at the same item.
 
 ## View settings menu
 

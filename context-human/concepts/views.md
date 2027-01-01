@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-17
+last_updated: 2026-12-31
 status: active
 roadmap: foundation
 ---
@@ -12,7 +12,8 @@ it shows, in what order, grouped how, and which properties it displays. This con
 is, the views that ship ready to use, To do and pinned views, how views stay live as items change, and
 how selection follows changes to membership. It does not own what properties exist
 or which kinds can filter, sort, or group (`properties`), what an item asks of the user or what done
-and mute mean (`attention`), or where these appear in the window and how screens are drawn (`ux`).
+and mute mean (`attention`), the areas of the window (`ux`), or how views and their controls are laid
+out (the design system, `context-agent/wiki/design-system.md`).
 
 ## What a view is
 
@@ -137,8 +138,7 @@ distinct items, taken in the view's order with grouping ignored, so no item appe
 is hidden when nothing is pinned. Pinning is a setting on the view itself.
 
 To do and pinned views open from the sidebar. Every view of a collection, pinned or not, is reachable
-when the user browses that collection, where the views appear as chips with a menu listing all of them
-(see `ux`).
+when the user browses that collection, where the views appear as chips with a menu listing all of them.
 
 ## Live views
 
@@ -191,7 +191,8 @@ from a fixed triage queue.
 - `topics` and `participants` — properties to filter and group by, and later kinds of item to view.
 - `reading` — the three modes for working through a view, selection after an action, and triage
   mode's queue.
-- `ux` — where views and their settings appear in the window, and how actions are confirmed.
+- `ux` — the areas of the window that show views, and how the results of actions are shown. The design
+  system says where a view's settings appear.
 
 ## Constraints and decisions
 

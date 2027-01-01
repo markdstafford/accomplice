@@ -1,6 +1,6 @@
 ---
 created: 2026-12-17
-last_updated: 2026-12-18
+last_updated: 2026-12-31
 status: active
 roadmap: conversation-reading
 ---
@@ -207,6 +207,6 @@ When the undo history no longer reaches a decision, the user can find the conver
 - **Moving between asks.** How to show that the user can jump to the next ask, and where it goes.
 - **Long, quiet stretches.** Folding the messages between asks that are far apart, the way a diff
   folds unchanged lines.
-- **The end of triage.** What the end of the queue shows (see `ux`).
+- **The end of triage.** What the end of the queue shows.
 - **Out of scope here.** Writing a reply into a particular source is its own roadmap. Clearing a
   single ask by hand would need a change to `attention`.

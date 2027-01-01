@@ -18,7 +18,7 @@ These rules come before every other instruction and apply to every agent, test a
 
 **Scope:** Six checks, all test or test-support changes. If a fix needs product code, a database migration, CI settings or a change to required checks, stop and report the blocker at the top of this spec. Leave the held history import test in `sources.int.test.ts` unchanged. Its 503 is an app bug tracked in #284, outside #280.
 
-**Question for the operator at review:** May the lab's 15 s first-run case limit change if the evidence shows that it still cuts off healthy runs or hides the operation that hung? This draft leaves it unchanged. If the evidence shows a problem, stop the lab change and bring the whole-case timings and a proposed limit back for approval. Do not treat approval of the 12 s page guard as permission to change the case limit.
+**Decided at review:** The lab's 15 s first-run case limit stays as it is. The owner approved a longer page limit in place of the 4 s one, and nothing else. If healthy runs reach 15 s, finish the other five fixes, leave the case limit unchanged, and report the whole-case timings with a proposed limit. The owner decides.
 
 ## Parent feature
 

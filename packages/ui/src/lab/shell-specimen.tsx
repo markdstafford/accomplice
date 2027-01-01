@@ -3,10 +3,10 @@ import {
   ActionFailure,
   Badge,
   Button,
+  ConversationHeader,
   Menu,
   PreviewHeader,
   PreviewMessage,
-  PreviewProperties,
   restoreFocusWithoutTooltip,
   ViewSwitcher,
   ViewSettingsPanel,
@@ -427,13 +427,10 @@ export function ShellSpecimen({
                     <Skeleton kind="preview" decorative />
                   ) : selection < 0 ? (
                     <p>Select a sample to preview</p>
+                  ) : reference ? (
+                    <SamplePreviewHeader title={sampleTitles[selection]!} />
                   ) : (
-                    <>
-                      {reference && (
-                        <SamplePreviewHeader title={sampleTitles[selection]!} />
-                      )}
-                      <h4>{sampleTitles[selection]}</h4>
-                    </>
+                    <h4>{sampleTitles[selection]}</h4>
                   )}
                 </PreviewPane>
               }
@@ -489,6 +486,8 @@ function SamplePreviewHeader({ title }: { title: string }) {
   );
   return (
     <PreviewHeader
+      title={title}
+      headingAs="h4"
       overflow={{
         focusOwner: title,
         items: [
@@ -512,9 +511,7 @@ function SamplePreviewHeader({ title }: { title: string }) {
             : { pressed: checked, onPressedChange: onSelect })}
         />
       ))}
-    >
-      #garden-planning
-    </PreviewHeader>
+    />
   );
 }
 
@@ -535,6 +532,7 @@ export function LiveViewSpecimen({
   const [marked, setMarked] = useState(true);
   const [failed, setFailed] = useState(true);
   const [choice, setChoice] = useState<'done' | 'mute'>();
+  const [expanded, setExpanded] = useState(false);
   const [notices, setNotices] = useState<string[]>([]);
   const slot = useId();
   const retainedSlot = useId();
@@ -655,7 +653,32 @@ export function LiveViewSpecimen({
             setNotices((items) => items.filter((item) => item !== message)),
         }))}
       />
-      <PreviewHeader
+      <ConversationHeader
+        title="Night garden"
+        headingAs="h4"
+        above={[
+          {
+            key: 'topAsk',
+            value: 'Choose a light for the garden path',
+            generated: true,
+            ask: true,
+          },
+          { key: 'state', value: 'Reviewing options' },
+        ]}
+        details={[
+          {
+            key: 'participants',
+            label: 'Participants',
+            value: 'Robin, Juno +2',
+          },
+          {
+            key: 'summary',
+            label: 'Summary',
+            value: 'Review the path lights before Friday.',
+          },
+        ]}
+        expanded={expanded}
+        onExpandedChange={setExpanded}
         actions={
           <>
             <IconButton
@@ -706,22 +729,13 @@ export function LiveViewSpecimen({
           </>
         }
       >
-        Night garden
-      </PreviewHeader>
-      <PreviewProperties
-        pins={[
-          { label: 'Top ask', value: 'Choose a light for the garden path' },
-          { label: 'State', value: 'Reviewing options' },
-          { label: 'Participants', value: 'Robin, Juno +2' },
-          { label: 'Summary', value: 'Review the path lights before Friday.' },
-        ]}
-      />
-      <PreviewMessage author="Sam" at={Date.UTC(2026, 10, 30, 17)}>
-        The lanterns are ready.
-      </PreviewMessage>
-      <PreviewMessage author={null} at={Date.UTC(2026, 10, 30, 18)}>
-        Which path should we light first?
-      </PreviewMessage>
+        <PreviewMessage author="Sam" at={Date.UTC(2026, 10, 30, 17)}>
+          The lanterns are ready.
+        </PreviewMessage>
+        <PreviewMessage author={null} at={Date.UTC(2026, 10, 30, 18)}>
+          Which path should we light first?
+        </PreviewMessage>
+      </ConversationHeader>
       <Popover
         width="view-settings"
         title="View settings"
@@ -736,6 +750,14 @@ export function LiveViewSpecimen({
           >
             Title, State
           </ViewSettingLink>
+          <ViewSettingRow label="Shown when open">
+            Top ask, State
+          </ViewSettingRow>
+          <ViewSettingRow label="Details" divider>
+            <Button variant="ghost" aria-label="Move Details up">
+              ↑
+            </Button>
+          </ViewSettingRow>
           <ViewSettingLink
             kind="filter"
             label="Filter"

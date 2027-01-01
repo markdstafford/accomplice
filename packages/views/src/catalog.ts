@@ -103,6 +103,7 @@ export function builtinDefinition(
     sort: [recent],
     rowProperties: [...core, 'lastActivityAt'],
     pinnedPreviewProperties: ['state'],
+    previewFold: 1,
   } satisfies Omit<ViewDefinition, 'name'>;
   if (key === 'all') return { ...base, name: 'All' };
   if (key === 'catch-up')
@@ -130,6 +131,7 @@ export function builtinDefinition(
     sort: [importance, { property: 'waitedSince', direction: 'asc' }],
     rowProperties: [...core, 'importance', 'topAsk', 'waitedSince'],
     pinnedPreviewProperties: ['topAsk', 'state'],
+    previewFold: 2,
     filter: {
       match: 'allOf',
       conditions: [

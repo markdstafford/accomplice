@@ -1,6 +1,7 @@
 import {
   referenceFixture,
   addMessage,
+  address,
   itemId,
   repeatedBody,
   now as fixtureNow,
@@ -14,6 +15,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { expect, test, vi } from 'vitest';
 import { routes } from '@accomplice/contract';
 import * as conversations from '@accomplice/conversations';
@@ -165,6 +167,39 @@ test('live, REST and preview share the first readable normalized wording, indepe
   }
 });
 
+test('a generated State pin uses plain wording, not serialized Markdown', () => {
+  const writer = new ApplicationDatabase(':memory:');
+  try {
+    writer.migrate();
+    referenceFixture(writer);
+    const key = 'property:conversation:' + itemId + ':state';
+    const row = conversations.rowMaterial(itemId);
+    const state = JSON.stringify('The release_notes are **ready**.');
+    writer.transaction((tx) => {
+      addMessage(tx, 0, 'Synthetic discussion');
+      tx.db
+        .run(sql`INSERT INTO property_values_shared (item_kind, item_id, property_name, state, value_json, value_version)
+        VALUES ('conversation', ${itemId}, 'state', 'set', ${state}, 1)`);
+      tx.db
+        .run(sql`INSERT INTO property_provenance VALUES ('shared', ${key}, 1, 'base', 'model',
+        '{"task":"conversation-properties","provider":"fixture","model":"fixture","profileId":"fixture","profileRevision":1}', 0, 2)`);
+      tx.db
+        .run(sql`INSERT INTO material_state (material_ref, current_version, accessible, content_version)
+        VALUES (${key}, 1, 1, 1), (${row}, 1, 1, NULL), ('source-message:message-0', 1, 1, NULL)`);
+      tx.db.run(sql`INSERT INTO supporting_material VALUES
+        ('shared', ${key}, 1, 'base', ${row}, 'direct', 1, NULL, 0),
+        ('shared', ${key}, 1, 'base', 'source-message:message-0', 'direct', 1, NULL, 0)`);
+    });
+    expect(
+      renderPreview(writer).body.pins.find(
+        ({ property }) => property === 'state',
+      ),
+    ).toMatchObject({ state: 'set', value: 'The release_notes are ready.' });
+  } finally {
+    writer.close();
+  }
+});
+
 test('a configured pending Summary keeps its state and carries only additional wording', () => {
   const writer = new ApplicationDatabase(':memory:');
   const source =
@@ -174,6 +209,9 @@ test('a configured pending Summary keeps its state and carries only additional w
     referenceFixture(writer);
     writer.transaction((tx) => {
       addMessage(tx, 0, source);
+      tx.db
+        .run(sql`INSERT INTO material_state (material_ref, current_version, accessible)
+        VALUES (${conversations.rowMaterial(itemId)}, 1, 1)`);
       tx.db.run(
         sql`UPDATE views SET definition_json = json_set(definition_json, '$.rowProperties', json('["summary","state"]'), '$.pinnedPreviewProperties', json('["summary"]')) WHERE id = 'local-all'`,
       );
@@ -196,6 +234,265 @@ test('a configured pending Summary keeps its state and carries only additional w
       state: 'pending',
       property: 'summary',
     });
+  } finally {
+    writer.close();
+  }
+});
+
+test('preview projects only current ask and Why proofs, with descriptions selected by ID and format', () => {
+  const writer = new ApplicationDatabase(':memory:');
+  try {
+    writer.migrate();
+    const { properties } = referenceFixture(writer);
+    const row = conversations.rowMaterial(itemId);
+    const why = 'synthetic:why';
+    const description = 'synthetic:description';
+    const ids = [
+      'a01fd3be-3d63-4d2b-8f4d-87bdcfdd50cb',
+      'e1a78c10-4977-4191-a309-234d31997403',
+      '8c272df3-0880-448f-a6d8-7f0aadfd14f8',
+    ];
+    properties.registerItemKind('conversation', ({ itemId }) =>
+      conversations.rowMaterial(itemId),
+    );
+    properties.defineProperty({
+      itemKind: 'conversation',
+      name: 'asks',
+      kind: 'structured',
+      scope: 'personal',
+      origin: 'model',
+      schema: z.strictObject({
+        ids: z.array(z.uuid()),
+        headlineAskId: z.uuid(),
+      }),
+      viewOperations: false,
+    });
+    const slot = properties.registerAsksProjection(() => false);
+    const detail = {
+      state: 'stale',
+      itemId,
+      attention: 'input',
+      importance: 'medium',
+      headline: 'Check the rollout plan',
+      topAsk: {
+        status: 'outstanding',
+        id: ids[0],
+        kind: 'decision',
+        since: 1,
+        asker: {
+          itemKind: 'participant',
+          itemId: '00000000-0000-4000-8000-000000000001',
+        },
+        text: 'Unprojected wording',
+        restored: false,
+        mergeOrigin: false,
+      },
+      scopeVersion: 's'.repeat(43),
+      checking: false,
+      activeChoice: null,
+      suppressed: false,
+      breakthrough: null,
+      partsMarkedEarlier: null,
+      lastOpenedAt: null,
+      why: {
+        matches: [],
+        corrections: null,
+        checking: false,
+        model: [],
+        choice: null,
+        importanceMatches: null,
+      },
+    };
+    writer.transaction((tx) => {
+      addMessage(tx, 0, 'Synthetic discussion');
+      for (const material of [row, why, description])
+        tx.db.run(
+          sql`INSERT INTO material_state (material_ref, current_version, accessible) VALUES (${material}, 1, 1)`,
+        );
+      tx.db.run(
+        sql`UPDATE source_accounts SET handle = 'alex' WHERE identifier = 'UALEX'`,
+      );
+      tx.db.run(
+        sql`UPDATE views SET definition_json = json_set(definition_json, '$.pinnedPreviewProperties', json('["topAsk","state"]')) WHERE id = 'local-all'`,
+      );
+      tx.db
+        .run(sql`INSERT INTO attention_ask_row_state (viewer_id, row_item_id, address)
+        VALUES (${fixtureViewer}, ${itemId}, ${address})`);
+    });
+    const { body: waiting } = renderPreview(writer);
+    expect(waiting.asks).toEqual({
+      state: 'pending',
+      stale: false,
+      checking: false,
+    });
+    expect(waiting.pins).toContainEqual({
+      property: 'topAsk',
+      state: 'pending',
+    });
+    expect(
+      waiting.pins.some(({ property }) => property === 'whyHeadline'),
+    ).toBe(false);
+    writer.transaction((tx) => {
+      const evidence = (materialRef: string) => ({
+        materialRef,
+        observedVersion: 1,
+        accessEpoch: 0,
+      });
+      const inputs = {
+        task: 'asks' as const,
+        routingKey: 'attention' as const,
+        provider: 'fixture',
+        model: 'fixture',
+        profileId: 'fixture',
+        profileRevision: 1,
+        promptVersion: 1,
+        messagesRead: [],
+      };
+      slot.publish(
+        tx,
+        itemId,
+        { asks: { state: 'set', value: { ids, headlineAskId: ids[0]! } } },
+        inputs,
+        [evidence(row)],
+        1,
+        true,
+      );
+      tx.db.run(
+        sql`UPDATE attention_ask_row_state SET accepted_revision = 1 WHERE row_item_id = ${itemId}`,
+      );
+      tx.db
+        .run(sql`INSERT INTO attention_effective (viewer_id, source_binding, item_id, revision, route_generation, eligible_ask_ids, attention, detail, support)
+        VALUES (${fixtureViewer}, ${fixtureSource}, ${itemId}, 1, 0, '[]', 'input', ${JSON.stringify(detail)}, ${JSON.stringify([evidence(why)])})`);
+      for (const [i, id] of ids.entries()) {
+        const text =
+          i === 2
+            ? '**Review** with <@UALEX|Not their name>, @alex and <@UOTHER|Do not show>.'
+            : '**Review** with [untrusted](accomplice://accounts/account-alex).';
+        tx.db
+          .run(sql`INSERT INTO attention_asks (viewer_id, ask_id, row_item_id, conversation_id, kind, asker, since, first_arrival, text,
+          introduction_kind, introduction_id, status, rank, row_revision, restored, merge_origin, description_format)
+          VALUES (${fixtureViewer}, ${id}, ${itemId}, ${address}, 'decision', '00000000-0000-4000-8000-000000000001', 1, 1, ${text}, 'message', 'message-0',
+          'outstanding', ${i}, 1, 0, 0, ${i === 2 ? 'future-format' : 'normalized-v1'})`);
+        tx.db
+          .run(sql`INSERT INTO attention_ask_support (viewer_id, ask_id, owner_ordinal, material_ref, role, observed_version, access_epoch)
+          VALUES (${fixtureViewer}, ${id}, 0, ${description}, 'supporting', 1, 0)`);
+      }
+    });
+    const { body: ready } = renderPreview(writer);
+    expect(ready.asks).toMatchObject({
+      state: 'set',
+      stale: true,
+      headlineAskId: ids[0],
+      value: [
+        { id: ids[0], text: 'Review with @Alex.' },
+        { id: ids[1], text: 'Review with @Alex.' },
+        { id: ids[2], text: '**Review** with Alex, Alex and someone.' },
+      ],
+    });
+    expect(ready.pins).toEqual(
+      expect.arrayContaining([
+        {
+          property: 'topAsk',
+          state: 'set',
+          stale: true,
+          value: 'Review with @Alex.',
+        },
+        {
+          property: 'whyHeadline',
+          state: 'set',
+          stale: true,
+          value: detail.headline,
+        },
+      ]),
+    );
+    expect(ready.attention?.topAsk?.text).toBe('Review with @Alex.');
+    writer.transaction(({ db }) =>
+      db.run(
+        sql`UPDATE material_state SET accessible = 0, access_epoch = 1 WHERE material_ref = ${why}`,
+      ),
+    );
+    const whyDenied = renderPreview(writer).body;
+    expect(whyDenied.asks).toEqual(ready.asks);
+    expect(whyDenied.attention).toBeNull();
+    expect(
+      whyDenied.pins.some(({ property }) => property === 'whyHeadline'),
+    ).toBe(false);
+    writer.transaction(({ db }) => {
+      db.run(
+        sql`UPDATE material_state SET accessible = 1, access_epoch = 0 WHERE material_ref = ${why}`,
+      );
+      db.run(
+        sql`UPDATE material_state SET accessible = 0, access_epoch = 1 WHERE material_ref = ${description}`,
+      );
+    });
+    const asksDenied = renderPreview(writer).body;
+    expect(asksDenied.asks).toBeNull();
+    expect(asksDenied.attention?.topAsk).toBeNull();
+    expect(asksDenied.pins.some(({ property }) => property === 'topAsk')).toBe(
+      false,
+    );
+    expect(asksDenied.pins).toContainEqual({
+      property: 'whyHeadline',
+      state: 'set',
+      stale: true,
+      value: detail.headline,
+    });
+  } finally {
+    writer.close();
+  }
+});
+
+test('implicit Places names are ordered, distinct and counted only after admission', () => {
+  const writer = new ApplicationDatabase(':memory:');
+  try {
+    writer.migrate();
+    referenceFixture(writer);
+    writer.transaction((tx) => {
+      addMessage(tx, 0, 'Synthetic discussion');
+      const ids = [
+        'place-room',
+        'place-room',
+        'place-reference',
+        'place-second',
+        'place-third',
+      ];
+      const key = 'property:conversation:' + itemId + ':places';
+      const refs = ids.map((itemId) => ({ itemKind: 'source-place', itemId }));
+      const proof = [
+        conversations.rowMaterial(itemId),
+        ...new Set(ids.map((id) => 'source-place:' + id)),
+      ];
+      tx.db
+        .run(sql`INSERT INTO property_values_shared (item_kind, item_id, property_name, state, value_json, value_version)
+        VALUES ('conversation', ${itemId}, 'places', 'set', ${JSON.stringify(refs)}, 1)`);
+      tx.db.run(sql`INSERT INTO property_provenance
+        VALUES ('shared', ${key}, 1, 'base', 'rule', '{"rule":"fixture"}', 0, ${proof.length})`);
+      tx.db
+        .run(sql`INSERT INTO material_state (material_ref, current_version, accessible, content_version)
+        VALUES (${key}, 1, 1, 1)`);
+      for (const material of proof) {
+        tx.db
+          .run(sql`INSERT INTO material_state (material_ref, current_version, accessible)
+          VALUES (${material}, 1, 1)`);
+        tx.db.run(
+          sql`INSERT INTO supporting_material VALUES ('shared', ${key}, 1, 'base', ${material}, 'direct', 1, NULL, 0)`,
+        );
+      }
+      tx.db.run(
+        sql`UPDATE source_place_access SET visible = 0 WHERE place = 'CREFERENCE'`,
+      );
+    });
+    const { body } = renderPreview(writer);
+    expect(body.pins).toContainEqual({
+      property: 'places',
+      state: 'set',
+      stale: false,
+      value: null,
+      displayLabels: { names: ['#room', '#second'], more: 1 },
+    });
+    expect(JSON.stringify(body.pins)).not.toMatch(
+      /rollout|place-room|place-reference/,
+    );
   } finally {
     writer.close();
   }

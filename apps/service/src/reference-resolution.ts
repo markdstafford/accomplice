@@ -3,12 +3,14 @@ import type { ReadDatabase } from '@accomplice/store';
 import type { PreviewPlace } from '@accomplice/contract';
 import { sourceEmoji, type RecordIdentity } from '@accomplice/sources';
 import type { ConversationBinding } from '@accomplice/conversations';
-import { displayNames, slackPlaceUrl } from './display-names.js';
+import { chunks, displayNames, slackPlaceUrl } from './display-names.js';
 import {
+  displayBodyBytes,
   parseDisplayBody,
   projectDisplayBody,
   referenceAddress,
   projectDisplayExcerpt,
+  safeReferenceWording,
   type DisplayBody,
   type ReferenceTarget,
 } from '@accomplice/markdown';
@@ -44,6 +46,94 @@ export const slackOriginalUrl = (id: string, timestamp: string) => {
 type Emoji = typeof sourceEmoji.$inferSelect;
 type Lookup = 'native' | 'account' | 'place' | 'emoji';
 const batchSize = 32;
+
+// Legacy mentions are tokens, not Markdown. A supplied label is neither
+// permission to display a name nor evidence for its destination.
+const legacyMention =
+  /<@([A-Za-z0-9_-]+)(?:\|[^<>\r\n]*)?>|<@[^<>\r\n]*>|(?<![\p{L}\p{N}_])@([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)/gu;
+const unsafeLink = /!?\[[^\]\r\n]*\]\(([^)\r\n]*)\)?/gu;
+function literalHeaderWording(text: string) {
+  return safeReferenceWording(
+    text.replace(unsafeLink, (literal, target: string) =>
+      safeReferenceWording(target) === target ? literal : 'reference',
+    ),
+  ).trim();
+}
+
+export function headerProjection(
+  resolver: ReturnType<typeof referenceResolution>,
+  names: ReturnType<typeof displayNames>,
+  authors: ReadonlySet<string>,
+  queried: () => void,
+) {
+  let cohortHandles: ReadonlyMap<string, string | undefined> | undefined;
+  return function* headerWording(
+    descriptions: Iterable<{ key: string; text: string; normalized?: boolean }>,
+  ) {
+    const result = new Map<string, string>();
+    for (const batch of chunks(descriptions)) {
+      const normalized: ReferenceInput[] = [];
+      const literals = new Map<string, string>();
+      const exact = new Set<string>();
+      const handles = new Set<string>();
+      for (const { key, text, normalized: markdown } of batch) {
+        if (
+          text.length <= displayBodyBytes &&
+          Buffer.byteLength(text) <= displayBodyBytes
+        ) {
+          if (markdown)
+            // Normalized people are typed references, not literal source tokens.
+            // Do not let an unproved handle bypass the reference projection.
+            normalized.push({
+              key,
+              markdown: text.replace(legacyMention, 'someone'),
+            });
+          else {
+            const literal = literalHeaderWording(text);
+            literals.set(key, literal);
+            for (const [, native, handle] of literal.matchAll(legacyMention)) {
+              if (native && authors.has(native)) exact.add(native);
+              if (handle) handles.add(handle);
+            }
+          }
+        }
+        yield;
+      }
+      if (normalized.length)
+        yield* resolver.project(
+          normalized,
+          ({ key, text }) => {
+            if (text) result.set(key, text.replace(/@someone\b/gu, 'someone'));
+          },
+          undefined,
+          undefined,
+          true,
+        );
+      if (handles.size)
+        cohortHandles ??= yield* names.cohortHandles(authors, queried);
+      for (const handle of handles) {
+        const id = cohortHandles?.get(handle);
+        if (id) exact.add(id);
+      }
+      yield* names.accounts(exact, 'native', queried);
+      for (const [key, literal] of literals) {
+        const text = literal.replace(
+          legacyMention,
+          (_, native: string | undefined, handle: string | undefined) => {
+            const id = native ?? cohortHandles?.get(handle ?? '');
+            const account = id ? names.native.get(id) : undefined;
+            return account?.label && authors.has(account.identifier)
+              ? account.label
+              : 'someone';
+          },
+        );
+        if (text) result.set(key, text);
+        yield;
+      }
+    }
+    return result;
+  };
+}
 
 interface StagedInput extends ReferenceInput {
   display?: DisplayBody;

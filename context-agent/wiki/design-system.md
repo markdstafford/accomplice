@@ -337,7 +337,8 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
 
 ## The preview
 
-- In list mode, the lead keeps the place name on the left and preview controls on the right.
+- The heading and actions share the title's first row. The full title wraps; place names
+  belong to the timeline and the Places property, not a separate heading.
   Below a measured 400 CSS px (the preview border box, including padding), only More stays
   inline. At 400 and above, Done, Mute, and Open in source also appear inline. The title wraps
   and does not force the pane wider.
@@ -348,8 +349,31 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
   tooltip. Do not move focus back or close the menu on widening. Access changes and existing
   selection reconciliation take precedence. Triage always keeps Open in source inline and
   has no More fallback. Reading mode is unchanged.
-- Below the lead: the title, a property list (label column at least 72px, wide enough for an unbroken Participants label), and the messages, separated
-  by space, not a line. The row's context menu is separate from preview More.
+- The first visible property in the saved above-divider order has a full-width lead.
+  A generated ask (or a leading State) has a 14 px accent-text spark, medium weight
+  and an accessible generated label. It never takes the original message's highlight.
+  Other properties keep their labels. Muted facts wrap between entries; a later ask
+  takes its own line. Pending wording is unmarked and appears only once; the stale
+  marker is unbroken and gives the ask less room in the dock.
+- Details is a separate disclosure. It precedes its expanded contents, the link
+  failure notice, then the timeline. It does not stick. The title/actions row and
+  any above-divider ask compact after the full title scrolls away, without a
+  second heading or action set. Only the compact wording uses ellipses.
+  The opening title's first line centers on its action buttons, and the Details arrow
+  starts on the text edge with its fill before it.
+  The list and reading opening inset belongs to the content, not the scrollport,
+  so the compact dock meets the pane's inner top edge. Triage has no opening inset.
+- The Shown when open settings panel uses keyboard moves and the same pointer order.
+  Details is a labeled divider. Search hides reordering, not the ability to add an entry.
+  Move buttons stay focusable during a save and at the ends of the order, but disabled
+  moves cannot run. Confirming a move must not send focus back to the page.
+  Title is always shown at the top; an existing Title entry still counts in the order.
+  Unlisted Why, Places, Participants and Topics appear below the divider when permitted.
+  Also asked follows them automatically. Shown on rows is separate.
+- The Grouped views, pins and triage specimen shows the same header in list, triage
+  and reading layouts, with ready, pending, stale, numeric and empty detail examples.
+  Specimen headings follow the lab outline; list and reading landmarks include the theme.
+  The row's context menu is separate from preview More.
 
 ## Components
 
@@ -600,7 +624,8 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
   The current circle carries the region’s focus cue. Individual controls retain keyboard outlines.
   Reserve space for muted +N labels, clip without a fade, and slide one step when navigation
   shifts the window. Animate shifts and newly visible circles on resize. Under Reduce Motion, update without animation.
-- Keep place and progress above the scrolling thread. Anchor Done (E) and Mute (M) below it. Put Open in source beside the title as an icon with its name and shortcut in a tooltip. A
+- Keep only the intrinsic-height, end-aligned progress above the scroller. Anchor Done (E)
+  and Mute (M) below it. Put Open in source beside the title as an icon with its name and shortcut in a tooltip. A
   decision saves at once and moves to the next item. J and K move without deciding, which is how an item
   is skipped; there is no Skip action. Undo works here too (see `decisions/attention-undo-session.md`).
 - The end has one Back to the source view action. Show a green check and “<view> is clear” when

@@ -1,5 +1,9 @@
 import { and, eq } from 'drizzle-orm';
-import type { ConversationAsks } from '@accomplice/contract';
+import {
+  outstandingAsk,
+  handledAsk,
+  type ConversationAsks,
+} from '@accomplice/contract';
 import {
   currentConversationMessage,
   rowMaterial,
@@ -9,6 +13,7 @@ import {
   normalizePropertyDefinition,
   PropertyAccessError,
   readMaterialEvidence,
+  readLastKnownMaterials,
   readStoredViewProperty,
 } from '@accomplice/properties';
 import type { ReadDatabase } from '@accomplice/store';
@@ -17,10 +22,12 @@ import { attentionAsks } from './schema.js';
 import {
   asWire,
   askKey,
+  evidenceOf,
   handlingFor,
   ref,
   rowState,
   supportFor,
+  type StoredAsk,
 } from './storage.js';
 
 const pending: ConversationAsks = {
@@ -60,13 +67,22 @@ export function* readPreviewAsks(
   db: () => ReadDatabase,
   binding: ConversationBinding,
   address: string,
-): Generator<void, ConversationAsks> {
+  project: (
+    descriptions: readonly Pick<
+      StoredAsk,
+      'askId' | 'text' | 'descriptionFormat'
+    >[],
+  ) => Generator<void, ReadonlyMap<string, string>>,
+): Generator<void, ConversationAsks | null> {
   const target = ref(address);
   const value = yield* readStoredViewProperty(db, target, model, material);
-  if (value.state === 'pending') return pending;
+  if (value.state === 'pending' && value.pendingReason === 'withdrawn')
+    return null;
   const owner = rowState(db(), binding.viewer, address);
   yield;
-  if (!owner?.acceptedRevision) return pending;
+  if (!owner || owner.address !== address) return null;
+  if (value.state === 'pending') return owner.acceptedRevision ? null : pending;
+  if (!owner.acceptedRevision) return null;
   const ask = (id: string) =>
     db()
       .select()
@@ -79,9 +95,41 @@ export function* readPreviewAsks(
         ),
       )
       .get();
+  // A newer snapshot can retain a previous description. Its own proof is
+  // independent of the snapshot and (for a handled ask) the handling witness.
+  const proved = new Map<string, boolean>();
+  function* descriptionAdmitted(entry: StoredAsk) {
+    const edges = supportFor(db(), entry);
+    yield;
+    if (!edges.length || !entry.text.trim() || entry.conversationId !== address)
+      return false;
+    for (let i = 0; i < edges.length; i += 32) {
+      const wanted = new Map<string, ReturnType<typeof evidenceOf>>();
+      for (const edge of edges.slice(i, i + 32)) {
+        const evidence = evidenceOf(edge);
+        const key = JSON.stringify(evidence);
+        const allowed = proved.get(key);
+        if (allowed === false) return false;
+        if (allowed === undefined) wanted.set(key, evidence);
+      }
+      if (!wanted.size) continue;
+      const material = readLastKnownMaterials(
+        db(),
+        [...wanted.values()].map(({ materialRef }) => materialRef),
+      );
+      for (const [key, evidence] of wanted) {
+        const allowed = material.accessible(evidence);
+        proved.set(key, allowed);
+        if (!allowed) return false;
+      }
+      yield;
+    }
+    return true;
+  }
 
   const handled: Extract<ReturnType<typeof asWire>, { status: 'handled' }>[] =
     [];
+  const descriptions: StoredAsk[] = [];
   for (const id of owner.handledIds) {
     const entry = ask(id);
     yield;
@@ -128,34 +176,65 @@ export function* readPreviewAsks(
       yield;
       if (!valid) break;
     }
-    if (valid && witness) {
-      const item = asWire(entry, handling.handledReason);
-      if (item.status === 'handled') handled.push(item);
+    if (valid && witness && (yield* descriptionAdmitted(entry))) {
+      const checked = handledAsk.safeParse(
+        asWire(entry, handling.handledReason),
+      );
+      if (checked.success) {
+        handled.push(checked.data);
+        descriptions.push(entry);
+      }
     }
   }
-  if (value.state === 'empty')
-    return { state: 'empty', stale: value.stale, checking: false, handled };
-  const snapshot = askSnapshot.safeParse(value.value);
-  if (!snapshot.success) return pending;
+  const snapshot =
+    value.state === 'set' ? askSnapshot.safeParse(value.value) : undefined;
+  if (
+    snapshot &&
+    (!snapshot.success ||
+      new Set(snapshot.data.ids).size !== snapshot.data.ids.length ||
+      snapshot.data.ids[0] !== snapshot.data.headlineAskId)
+  )
+    return null;
   const outstanding: Extract<
     ReturnType<typeof asWire>,
     { status: 'outstanding' }
   >[] = [];
-  for (const id of snapshot.data.ids) {
+  for (const id of snapshot?.data.ids ?? []) {
     const entry = ask(id);
     yield;
-    if (entry?.status !== 'outstanding') return pending;
-    const item = asWire(entry);
-    if (item.status !== 'outstanding') return pending;
-    outstanding.push(item);
+    if (entry?.status !== 'outstanding' || !(yield* descriptionAdmitted(entry)))
+      return null;
+    const checked = outstandingAsk.safeParse(asWire(entry));
+    if (!checked.success) return null;
+    outstanding.push(checked.data);
+    descriptions.push(entry);
+  }
+  const wording = yield* project(descriptions);
+  const handledWording = handled.flatMap((item) => {
+    const text = wording.get(item.id);
+    return text ? [{ ...item, text }] : [];
+  });
+  if (!snapshot)
+    return {
+      state: 'empty',
+      stale: value.stale,
+      checking: false,
+      handled: handledWording,
+    };
+  const projected = [];
+  for (const item of outstanding) {
+    const text = wording.get(item.id);
+    if (!text) return null;
+    projected.push({ ...item, text });
+    yield;
   }
   const marker = yield* readStoredViewProperty(db, target, checking, material);
   return {
     state: 'set',
     stale: value.stale,
-    value: outstanding,
+    value: projected,
     headlineAskId: snapshot.data.headlineAskId,
-    handled,
+    handled: handledWording,
     checking:
       owner.pendingGeneration !== null &&
       marker.state === 'set' &&

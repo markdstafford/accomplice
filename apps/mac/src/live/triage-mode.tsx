@@ -55,6 +55,8 @@ export type TriageEntry = {
   name: string;
   generation: number;
   baseline: ReadonlyMap<string, number>;
+  /** Content notices the captured titles already reflect. */
+  purges: { global: number; items: ReadonlyMap<string, number> };
   sessionId: number;
 };
 export function TriageMode({
@@ -158,13 +160,23 @@ export function TriageMode({
           });
           if (!current()) return;
           const view = latest.current.live!;
+          const access = readPreviewAccess?.(k);
+          const barrier = Math.max(
+            view.previewContentAt ?? -1,
+            view.previewPurges?.get(k) ?? -1,
+            view.projection.invalidations?.get(k) ?? -1,
+            view.withdrawnAt.get(k) ?? -1,
+            access?.invalidatedAt ?? -1,
+          );
           if (
             itemKey(preview.itemRef) !== k ||
             !view.marker ||
+            view.previewHeld ||
+            (readPreviewAccess && !access) ||
             !itemReadIsCurrent(
               preview.marker,
               view.marker,
-              view.projection.invalidations?.get(k) ?? view.withdrawnAt.get(k),
+              barrier < 0 ? undefined : barrier,
             )
           )
             throw new Error('Preview was not verified');
@@ -184,7 +196,7 @@ export function TriageMode({
       if (current()) setFailure(true);
     });
     return () => controller.abort();
-  }, [entry.viewId, generation, retry, session, verified]);
+  }, [entry.viewId, generation, readPreviewAccess, retry, session, verified]);
 
   const row = ref && { itemRef: ref, fields: {} };
   const actions = useItemActions({
@@ -221,18 +233,43 @@ export function TriageMode({
   });
   const displayedRows = ready ? live.projection.items : undefined;
   const lastProjected = useRef(entry.initial.titles);
+  const purges = useRef({
+    global: entry.purges.global,
+    items: new Map(entry.purges.items),
+  });
+  const globalPurge = live?.previewResetAt ?? -1;
+  const titlePurged = (key: string) =>
+    globalPurge > purges.current.global ||
+    (live?.previewPurges?.get(key) ?? -1) >
+      (purges.current.items.get(key) ?? -1);
   useLayoutEffect(() => {
-    if (!displayedRows) return;
-    const next = projectedTitles(displayedRows);
+    const removed = queue.refs.map(itemKey).filter(titlePurged);
+    if (globalPurge > purges.current.global)
+      purges.current.global = globalPurge;
+    for (const [key, position] of live?.previewPurges ?? [])
+      if (position > (purges.current.items.get(key) ?? -1))
+        purges.current.items.set(key, position);
+    const next = displayedRows && projectedTitles(displayedRows);
     const changed = new Map<string, string>();
-    for (const [key, title] of next)
-      if (title !== lastProjected.current.get(key)) changed.set(key, title);
-    lastProjected.current = next;
+    if (next) {
+      const denied = new Set(removed);
+      for (const [key, title] of next)
+        if (!denied.has(key) && title !== lastProjected.current.get(key))
+          changed.set(key, title);
+      lastProjected.current = next;
+    }
     // Only changed row titles supersede a preview title. Leaving the view
     // does not erase a title, and new matches do not join the captured queue.
-    if (changed.size) setQueue((prev) => rememberTitles(prev, changed));
-  }, [displayedRows]);
-  const preview = actions.preview;
+    if (changed.size || removed.length) {
+      setQueue((prev) => {
+        if (!removed.length) return rememberTitles(prev, changed);
+        const titles = new Map(prev.titles);
+        for (const key of removed) titles.delete(key);
+        return rememberTitles({ ...prev, titles }, changed);
+      });
+    }
+  }, [displayedRows, globalPurge, live?.previewPurges, queue.refs]);
+  const preview = actions.admittedPreview;
   useLayoutEffect(() => {
     if (preview)
       setQueue((prev) =>
@@ -358,14 +395,15 @@ export function TriageMode({
     );
   return (
     <TriagePanel
-      place={actions.preview?.place ?? 'Conversation'}
       ref={panel}
       entries={queue.refs.map((candidate) => {
         const candidateKey = itemKey(candidate);
         return {
           key: candidateKey,
           outcome: queue.outcomes.get(candidateKey),
-          title: queue.titles.get(candidateKey),
+          title: titlePurged(candidateKey)
+            ? undefined
+            : queue.titles.get(candidateKey),
         };
       })}
       cursor={queue.cursor}

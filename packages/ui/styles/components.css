@@ -541,7 +541,8 @@
   gap: var(--spacing-ui-1);
 }
 /* A leading ghost button starts its label, not its fill, on the text edge. */
-.ac-ui-popover-footer > div:first-child:not(:last-child) {
+.ac-ui-popover-footer > div:first-child:not(:last-child),
+.ac-ui-conversation-details > .ac-ui-button {
   margin-inline-start: calc(-1 * (var(--spacing-ui-2) + 1px));
 }
 .ac-ui-popover-footer > div:last-child {

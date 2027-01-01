@@ -50,7 +50,6 @@ export type RailItem = {
 
 export function TriagePanel({
   entries,
-  place,
   cursor,
   playback,
   children,
@@ -59,7 +58,6 @@ export function TriagePanel({
   label = 'Triage item',
   messagesLabel = 'Conversation messages',
 }: {
-  place: ReactNode;
   entries: readonly RailItem[];
   cursor: number;
   playback: RowMotionPlayback;
@@ -233,11 +231,8 @@ export function TriagePanel({
         </div>
       </div>
       <div className="ac-ui-triage-item">
-        <div className="ac-ui-preview-heading">
-          <span>{place}</span>
-          <div className="ac-ui-triage-progress" role="status">
-            {cursor + 1} of {entries.length}
-          </div>
+        <div className="ac-ui-triage-progress" role="status">
+          {cursor + 1} of {entries.length}
         </div>
         <div
           ref={item}

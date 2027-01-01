@@ -11497,6 +11497,11 @@
                         "pattern": "^[a-z][A-Za-z0-9_-]{0,63}$"
                       }
                     },
+                    "previewFold": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 32
+                    },
                     "pinned": {
                       "type": "boolean"
                     },
@@ -11928,6 +11933,11 @@
               "pattern": "^[a-z][A-Za-z0-9_-]{0,63}$"
             }
           },
+          "previewFold": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 32
+          },
           "pinned": {
             "type": "boolean"
           },
@@ -12206,6 +12216,11 @@
               "type": "string",
               "pattern": "^[a-z][A-Za-z0-9_-]{0,63}$"
             }
+          },
+          "previewFold": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 32
           },
           "previewWidth": {
             "type": "number",
@@ -14970,6 +14985,11 @@
                             "pattern": "^[a-z][A-Za-z0-9_-]{0,63}$"
                           }
                         },
+                        "previewFold": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 32
+                        },
                         "pinned": {
                           "type": "boolean"
                         },
@@ -17017,6 +17037,11 @@
                                 "type": "string",
                                 "pattern": "^[a-z][A-Za-z0-9_-]{0,63}$"
                               }
+                            },
+                            "previewFold": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 32
                             },
                             "pinned": {
                               "type": "boolean"

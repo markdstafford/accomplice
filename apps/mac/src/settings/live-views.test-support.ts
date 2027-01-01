@@ -121,7 +121,11 @@ const baseRows: ViewRow[] = samples.map((sample, index) => {
 });
 
 /** Invented, in-memory service data for the normal Mac shell, including its SSE mutations. */
-export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
+export function createLiveViewsFixture(
+  extraTodoRows = 0,
+  emptyTodo = false,
+  orderedHeader = false,
+) {
   const rows = [
     ...baseRows.map((row) => ({ ...row })),
     ...Array.from({ length: extraTodoRows }, (_, i): ViewRow => {
@@ -140,6 +144,12 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
   const denied = new Set<string>();
   let allSnapshots = 0;
   let viewWrites = 0;
+  let viewReceipt: { promise: Promise<void>; release: () => void } | undefined;
+  let reads = 0;
+  let whyWording = 'Check the release order.';
+  const removedMessages = new Set<string>();
+  let nextPreview: { resolve: () => void; promise: Promise<void> } | undefined;
+  let delayed = false;
   let replacement:
     | { view: BuiltinViewKey; promise: Promise<void>; release: () => void }
     | undefined;
@@ -184,7 +194,25 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
       const { group, ...patch } = settings.get(key) ?? {};
       return {
         key,
-        catalog,
+        catalog: orderedHeader
+          ? [
+              ...catalog,
+              {
+                property: 'whyHeadline',
+                label: 'Why',
+                kind: 'text',
+                sortable: false,
+                groupable: false,
+              },
+              {
+                property: 'topAsk',
+                label: 'Top ask',
+                kind: 'text',
+                sortable: false,
+                groupable: false,
+              },
+            ]
+          : catalog,
         counts: {
           total: items.length,
           unread: items.filter(
@@ -201,10 +229,12 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
           ],
           rowProperties:
             patch.rowProperties ?? catalog.map(({ property }) => property),
-          pinnedPreviewProperties: patch.pinnedPreviewProperties ?? [
-            'state',
-            'priority',
-          ],
+          pinnedPreviewProperties:
+            patch.pinnedPreviewProperties ??
+            (orderedHeader
+              ? ['title', 'topAsk', 'state']
+              : ['state', 'priority']),
+          previewFold: patch.previewFold,
           shipped: true,
           pinned: patch.pinned ?? false,
           group: group ?? undefined,
@@ -376,7 +406,9 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
   ): Response | Promise<Response> | undefined {
     const path = url.pathname;
     if (path === '/v1/settings')
-      return Response.json({ openDwellThresholdMs: 1500 });
+      return Response.json({
+        openDwellThresholdMs: orderedHeader ? 60_000 : 1500,
+      });
     if (path === '/v1/views') return Response.json(directory());
     const patchKey = keyFor(path.slice('/v1/views/'.length));
     if (patchKey && init?.method === 'PATCH') {
@@ -390,9 +422,10 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
           { type: 'view-directory', directory: directory(), position },
           caught(),
         ]);
-      return Response.json(
+      const reply = Response.json(
         directory().views.find(({ key }) => key === patchKey)!.definition,
       );
+      return viewReceipt ? viewReceipt.promise.then(() => reply) : reply;
     }
     const snapshot = /^\/v1\/views\/(local-[a-z-]+)\/snapshot$/.exec(path);
     if (snapshot) {
@@ -464,7 +497,9 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
       if (item[2] === 'attention') return Response.json(detail(row));
       if (item[2] === 'preview') {
         if (!keyFor(url.searchParams.get('view'))) return missing();
-        return Response.json({
+        reads++;
+        const ordered = orderedHeader && row.itemRef.id === rows[0]?.itemRef.id;
+        const reply = Response.json({
           itemRef: row.itemRef,
           marker: checkpoint(position),
           title: String(row.fields.title),
@@ -472,22 +507,51 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
           pins: [
             prop('state', String(row.fields.state ?? 'Ready for review')),
             row.properties!.find(({ property }) => property === 'priority')!,
+            ...(ordered ? [prop('whyHeadline', whyWording)] : []),
           ],
           places: [],
-          messages: [
-            {
-              id: 'fixture-message',
-              text: row.itemRef.id.startsWith('r-extra-')
+          messages: Array.from({ length: ordered ? 30 : 1 }, (_, i) => ({
+            id: ordered ? 'ordered-' + i : 'fixture-message',
+            text: ordered
+              ? 'Delivery note ' + (i + 1)
+              : row.itemRef.id.startsWith('r-extra-')
                 ? 'Preview for ' + String(row.fields.title)
                 : 'The draft is ready for review.',
-              at,
-              author: 'Jamie',
-              authorKey: null,
-              placeKey: null,
-              originalUrl: null,
-            },
-          ],
-          asks: null,
+            at: at + i * 60000,
+            author: 'Jamie',
+            authorKey: null,
+            placeKey: null,
+            originalUrl: null,
+            ...(ordered &&
+              i === 8 && {
+                resolvedMarkdown:
+                  '[Sample release notes](https://example.test/release-notes)',
+              }),
+          })).filter(({ id }) => !removedMessages.has(id)),
+          asks: ordered
+            ? {
+                state: 'set',
+                stale: true,
+                checking: false,
+                headlineAskId: 'example-ask',
+                handled: [],
+                value: [
+                  {
+                    id: 'example-ask',
+                    since: at,
+                    kind: 'decision',
+                    status: 'outstanding',
+                    asker: {
+                      itemKind: 'participant',
+                      itemId: '00000000-0000-4000-8000-000000000001',
+                    },
+                    restored: false,
+                    mergeOrigin: false,
+                    text: 'Confirm which package goes out first and whether to publish the notes with it.',
+                  },
+                ],
+              }
+            : null,
           attention: detail(row),
           links: [
             {
@@ -496,6 +560,11 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
             },
           ],
         } satisfies ItemPreview);
+        if (nextPreview && !delayed) {
+          delayed = true;
+          return nextPreview.promise.then(() => reply);
+        }
+        return reply;
       }
       if (init?.method !== 'POST') return missing();
       if (item[2] === 'open') {
@@ -590,6 +659,45 @@ export function createLiveViewsFixture(extraTodoRows = 0, emptyTodo = false) {
     changeScope: (index: number) =>
       scopes.set(rows[index]!.itemRef.id, 'W'.repeat(43)),
     viewWrites: () => viewWrites,
+    holdViewReceipt: () => {
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      viewReceipt = { promise, release };
+    },
+    releaseViewReceipt: () => {
+      viewReceipt?.release();
+      viewReceipt = undefined;
+    },
+    previewReads: () => reads,
+    changeWhy: (value: string) => {
+      whyWording = value;
+      publish(before(), rows[0]!);
+    },
+    removeMessage: (id: string) => {
+      removedMessages.add(id);
+      publish(before(), rows[0]!);
+    },
+    holdPreview: () => {
+      delayed = false;
+      let resolve!: () => void;
+      const promise = new Promise<void>((finish) => {
+        resolve = finish;
+      });
+      nextPreview = { promise, resolve };
+    },
+    previewWaiting: () => delayed,
+    purgePreview: () => {
+      position++;
+      for (const { send } of subscribers)
+        send([{ type: 'preview-content-invalidated', position }, caught()]);
+    },
+    releasePreview: () => {
+      nextPreview?.resolve();
+      nextPreview = undefined;
+      delayed = false;
+    },
     invalidateView: () => {
       position++;
       for (const { key, send } of subscribers)

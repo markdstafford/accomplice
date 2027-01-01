@@ -104,7 +104,11 @@ export function displayNames(
       formerHandles.set(handle, ids);
     }
 
-  function* accounts(ids: Iterable<string>, key: 'native' | 'opaque') {
+  function* accounts(
+    ids: Iterable<string>,
+    key: 'native' | 'opaque',
+    query = queried,
+  ) {
     const map = key === 'native' ? native : opaque;
     for (const chunk of chunks(
       [...new Set(ids)].filter((id) => !map.has(id)),
@@ -116,7 +120,7 @@ export function displayNames(
         binding.viewer,
         chunk,
         key,
-        queried,
+        query,
       )) {
         const account = { ...row, label: safeDisplayName(row.label) };
         native.set(row.identifier, account);
@@ -124,6 +128,33 @@ export function displayNames(
       }
       yield;
     }
+  }
+
+  /** Count ambiguity before checking display permission, but only among
+   * native identities witnessed by this readable conversation. */
+  function* cohortHandles(authors: ReadonlySet<string>, query = queried) {
+    const result = new Map<string, string | undefined>();
+    for (const chunk of chunks(authors)) {
+      query?.();
+      const rows = db()
+        .select({
+          handle: sourceAccounts.handle,
+          identifier: sourceAccounts.identifier,
+        })
+        .from(sourceAccounts)
+        .where(
+          and(
+            eq(sourceAccounts.sourceId, binding.sourceId),
+            inArray(sourceAccounts.identifier, chunk),
+          ),
+        )
+        .all();
+      for (const { handle, identifier } of rows)
+        if (handle)
+          result.set(handle, result.has(handle) ? undefined : identifier);
+      yield;
+    }
+    return result;
   }
 
   type HandleRow = { handle: string | null; id: string };
@@ -147,6 +178,26 @@ export function displayNames(
     }
   }
 
+  function* loadHandles(wanted: Iterable<string>) {
+    for (const chunk of chunks(
+      new Set([...wanted].filter((key) => !handles.has(key))),
+    )) {
+      queried?.();
+      const current = db()
+        .select({ handle: sourceAccounts.handle, id: sourceAccounts.id })
+        .from(sourceAccounts)
+        .where(
+          and(
+            eq(sourceAccounts.sourceId, binding.sourceId),
+            inArray(sourceAccounts.handle, chunk),
+          ),
+        )
+        .all();
+      seedHandles(chunk, current);
+      yield;
+    }
+  }
+
   function* remember(rows: readonly PlaceRow[]) {
     const groups = new Map<string, readonly string[]>();
     const peers = new Set<string>();
@@ -166,21 +217,7 @@ export function displayNames(
     }
     // Count matches before the account admission read, so a denied duplicate
     // cannot make another account appear uniquely identified.
-    for (const chunk of chunks(wanted)) {
-      queried?.();
-      const current = db()
-        .select({ handle: sourceAccounts.handle, id: sourceAccounts.id })
-        .from(sourceAccounts)
-        .where(
-          and(
-            eq(sourceAccounts.sourceId, binding.sourceId),
-            inArray(sourceAccounts.handle, chunk),
-          ),
-        )
-        .all();
-      seedHandles(chunk, current);
-      yield;
-    }
+    yield* loadHandles(wanted);
     const groupIds = new Set<string>();
     for (const keys of groups.values())
       for (const key of keys) {
@@ -255,6 +292,7 @@ export function displayNames(
     loadPlaces,
     remember,
     seedHandles,
+    cohortHandles,
   };
 }
 

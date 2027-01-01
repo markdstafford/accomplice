@@ -9,6 +9,7 @@ import {
   conversationLeads,
   conversationPresentation,
   generatedWording,
+  namedPropertyKinds,
   propertyRefs,
   summaryFallback,
   type Lead,
@@ -37,7 +38,7 @@ import { lifecycleRuleProperties } from '@accomplice/lifecycle';
 import {
   conversationTopicProperty,
   topicMaterial,
-  viewTopicAssignments,
+  topicAssignmentSteps,
   viewTopicNames,
 } from '@accomplice/topics';
 import {
@@ -578,6 +579,8 @@ export function viewPresentation(
     value(property: string): ViewValue;
     lead?: Lead;
     reconstructed?: boolean;
+    // An exact preview owns its title projection. Null requests the excerpt.
+    previewTitle?: string | null;
   };
   type Staged = {
     lead: Lead;
@@ -597,22 +600,24 @@ export function viewPresentation(
     );
     const topics =
       binding && names.includes('topics')
-        ? viewTopicAssignments(
-            db(),
+        ? yield* topicAssignmentSteps(
+            db,
             { ...binding, workspaceId: binding.workspaceId ?? '' },
             candidates
               .filter(({ reconstructed }) => !reconstructed)
               .map(({ ref }) => ref.itemId.slice(2)),
           )
         : undefined;
-    if (topics) yield;
     const staged: Staged[] = [];
     const refs: ItemRef[] = [];
     const excerpts: Lead[] = [];
     for (const candidate of candidates) {
       const { ref, value } = candidate;
       const lead = candidate.lead ?? found.get(ref.itemId.slice(2)) ?? {};
-      const generated = yield* generatedWording(value('title'));
+      const generated =
+        candidate.previewTitle === undefined
+          ? yield* generatedWording(value('title'))
+          : (candidate.previewTitle ?? undefined);
       const values = new Map<string, ViewValue>();
       for (const name of names) {
         const assigned =
@@ -636,7 +641,7 @@ export function viewPresentation(
     yield* labels?.load(refs) ?? [];
     return staged;
   }
-  function* wording({ lead, values, generated }: Staged) {
+  function* wording({ lead, values, generated }: Staged, preview = false) {
     const excerpt = presenter?.excerpt(lead);
     const title = generated ?? excerpt?.title ?? 'Conversation';
     const dm = presenter?.dm(lead);
@@ -669,9 +674,19 @@ export function viewPresentation(
           ...(fallbackText && { display: { fallbackText } }),
         });
       } else {
-        const names = displayLabels(
-          propertyRefs(name, value).map((ref) => labels?.get(ref)),
-        );
+        const refs = propertyRefs(name, value);
+        const distinct = preview
+          ? [...new Map(refs.map((ref) => [ref.itemId, ref])).values()]
+          : refs;
+        const names = displayLabels(distinct.map((ref) => labels?.get(ref)));
+        if (preview && namedPropertyKinds.has(name)) {
+          if (value.state === 'set' && names)
+            properties.set(name, {
+              value: { state: 'set', value: null, stale: value.stale },
+              display: { displayLabels: names },
+            });
+          continue;
+        }
         properties.set(name, {
           value,
           ...(names && { display: { displayLabels: names } }),

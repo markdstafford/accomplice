@@ -353,7 +353,16 @@ async function run(path, expected, kind, mode) {
       assert.equal(data.title, members[0].text);
       const place = kind === 'preview-a' ? 'CA' : 'CB';
       assert.equal(data.place, '#Synthetic ' + place);
-      assert.deepEqual(data.pins, [{ property: 'state', state: 'pending' }]);
+      // The rebuilt cohort proves its own place, but has no proved State.
+      assert.deepEqual(data.pins, [
+        {
+          property: 'places',
+          state: 'set',
+          stale: false,
+          value: null,
+          displayLabels: { names: ['#Synthetic ' + place], more: 0 },
+        },
+      ]);
       assert.equal(data.asks, null);
       assert.equal(data.attention, null);
       const timestamp = (members[0].at / 1000).toFixed(6).replace('.', '');

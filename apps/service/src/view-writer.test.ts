@@ -10,7 +10,8 @@ import {
   Participants,
   participantViewMaterial,
 } from '@accomplice/participants';
-import { Topics } from '@accomplice/topics';
+import { currentConversationBinding } from '@accomplice/conversations';
+import { Topics, topicAssignmentSteps } from '@accomplice/topics';
 import Fastify from 'fastify';
 import {
   CommonRecords,
@@ -1449,6 +1450,30 @@ test('record writes patch only the rows consuming a changed channel, peer or han
     expect(committedFields(fullTopicEdit.position)).toEqual(
       filteredTopicFields,
     );
+    db.transaction((tx) => {
+      for (const name of ['Garden', 'Events', 'Repairs'])
+        topics.create(
+          tx,
+          { name, status: 'active' },
+          { at: Date.now(), action: 'create-' + name },
+        );
+    });
+    db.read((db) => {
+      const binding = currentConversationBinding(db)!;
+      const steps = topicAssignmentSteps(
+        () => db,
+        { ...binding, workspaceId: binding.workspaceId ?? '' },
+        [dmRow.slice(2)],
+      );
+      let pauses = 0;
+      let step = steps.next();
+      for (; !step.done; step = steps.next()) pauses++;
+      // One pause after the shared reads, then one after each of four topics.
+      expect(pauses).toBe(5);
+      expect(step.value.get(dmRow.slice(2))).toEqual([
+        { itemKind: 'topic', itemId: topic.topicId },
+      ]);
+    });
     const assignment = (title: string, place: string) => {
       expect(fields(dmRow)).toMatchObject({ title, placeLabel: place });
       db.read((db) => {
@@ -1485,7 +1510,20 @@ test('record writes patch only the rows consuming a changed channel, peer or han
             routes.getItemPreview.responses[200].schema.parse(
               JSON.parse(result.value.toString()),
             ),
-          ).toMatchObject({ title, place });
+          ).toMatchObject({
+            title,
+            place,
+            // Topics is a default detail, so no view setting asks for it here.
+            pins: expect.arrayContaining([
+              {
+                property: 'topics',
+                state: 'set',
+                stale: false,
+                value: null,
+                displayLabels: { names: ['Release renamed'], more: 0 },
+              },
+            ]),
+          });
           break;
         }
       });

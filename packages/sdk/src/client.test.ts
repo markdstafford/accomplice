@@ -35,6 +35,42 @@ function sse(source: {
   });
 }
 
+test('view settings accept a legacy reply and save an explicit zero fold', async () => {
+  const legacy = {
+    id: 'local-all',
+    ownerId: 'local',
+    itemKind: 'conversation',
+    name: 'All',
+    sort: [],
+    rowProperties: ['title'],
+    pinnedPreviewProperties: ['state'],
+    pinned: false,
+    shipped: true,
+  };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(
+      json({
+        views: [
+          {
+            key: 'all',
+            definition: legacy,
+            catalog: [],
+            counts: { unread: 0, total: 0 },
+          },
+        ],
+      }),
+    )
+    .mockResolvedValueOnce(json({ ...legacy, previewFold: 0 }));
+  const client = createClient({ baseUrl: base, secret: 'synthetic', fetch });
+  expect((await client.listViews()).views[0]?.definition).toEqual(legacy);
+  const body = { pinnedPreviewProperties: ['state'], previewFold: 0 };
+  expect(
+    await client.patchView({ params: { viewId: legacy.id }, body }),
+  ).toEqual({ ...legacy, previewFold: 0 });
+  expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual(body);
+});
+
 test('REST retries ambiguous failures with one identity and content, validates replies and reports known errors', async () => {
   vi.useFakeTimers();
   try {

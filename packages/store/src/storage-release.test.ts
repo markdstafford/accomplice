@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Sqlite from 'better-sqlite3';
@@ -135,6 +135,57 @@ test('the separate floor commit survives a later failed migration', () => {
   } finally {
     db.close();
   }
+});
+
+test('the existing writer floor protects new view JSON without changing the earlier folder copy', () => {
+  const current = fixture();
+  const prior = join(root!, 'prior.sqlite');
+  const read = (filename: string) => {
+    const reader = new Sqlite(filename, { readonly: true });
+    try {
+      return reader
+        .prepare(
+          "SELECT definition_json AS definition FROM views WHERE id = 'local-all'",
+        )
+        .pluck()
+        .get();
+    } finally {
+      reader.close();
+    }
+  };
+  const write = (fn: (db: Sqlite.Database) => void) => {
+    const writer = new Sqlite(current);
+    try {
+      fn(writer);
+      writer.pragma('wal_checkpoint(TRUNCATE)');
+    } finally {
+      writer.close();
+    }
+  };
+  const legacy = JSON.stringify({ pinnedPreviewProperties: ['state'] });
+  authorizeInstalledRelease(current, '1.1.0');
+  write((db) =>
+    db
+      .prepare("INSERT INTO views VALUES ('local-all', 'local', 'all', ?)")
+      .run(legacy),
+  );
+  copyFileSync(current, prior);
+  authorizeInstalledRelease(current, '1.2.0');
+  write((db) =>
+    db
+      .prepare(
+        "UPDATE views SET definition_json = json_set(definition_json, '$.previewFold', 0)",
+      )
+      .run(),
+  );
+  expect(() => inspectInstalledRelease(current, '1.1.0')).toThrow(
+    'downgrade_blocked',
+  );
+  expect(read(current)).toBe(
+    '{"pinnedPreviewProperties":["state"],"previewFold":0}',
+  );
+  expect(inspectInstalledRelease(prior, '1.1.0').minimum).toBe('1.1.0');
+  expect(read(prior)).toBe(legacy);
 });
 
 test('SemVer precedence is not lexical or affected by build metadata', () => {

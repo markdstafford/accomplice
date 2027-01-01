@@ -77,10 +77,11 @@ export function previewMessageSlot(
   return db.get<{
     at: number;
     bytes: number | null;
+    author: string | null;
     place: string;
     timestamp: string;
   }>(sql`
-    SELECT message.source_time_ms AS at, message.place_id AS place, message.timestamp, length(CAST(body.markdown AS BLOB)) AS bytes
+    SELECT message.source_time_ms AS at, message.place_id AS place, message.timestamp, message.author, length(CAST(body.markdown AS BLOB)) AS bytes
     ${pairedMessage(binding, sql`message.id = ${id}`)}
   `);
 }

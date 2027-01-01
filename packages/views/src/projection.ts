@@ -828,8 +828,7 @@ export class ViewProjectionWriter {
     const { id, ownerId, ...json } = result.data;
     if (ownerId !== viewOwner) throw new Error('Unexpected view owner');
     tx.db.update(views).set({ json }).where(eq(views.id, id)).run();
-    if (patch.sort || patch.rowProperties || patch.pinnedPreviewProperties)
-      this.#rebuild(tx, false, id);
+    if (patch.sort || patch.rowProperties) this.#rebuild(tx, false, id);
     if (
       before.group !== result.data.group ||
       (result.data.group &&

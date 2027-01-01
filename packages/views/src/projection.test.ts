@@ -16,6 +16,8 @@ import {
   groupedPlacements,
   readViewHandoff,
   readViewLag,
+  savedDefinition,
+  savedView,
   ViewProjectionWriter,
   viewMembers,
   viewChange,
@@ -266,6 +268,50 @@ test('the writer settles one item with multiple occurrences, including after a p
     expect(patches({ pinned: true }).kind).toBe('saved');
     expect(db.read((db) => viewSettled(db, viewOwner))).toBe(true);
     expect(db.read(readLogHead).head).toBe(beforePin + 1);
+    expect(groups()).toEqual(initial);
+    const readDefinition = (view = id) =>
+      db.read((db) => savedDefinition(savedView(db, view, viewOwner)!));
+    expect(readDefinition('local-todo').previewFold).toBe(2);
+    expect(readDefinition('local-catch-up').previewFold).toBe(1);
+    expect(readDefinition().previewFold).toBe(1);
+    db.transaction(({ db }) => {
+      db.run(
+        sql`UPDATE views SET definition_json = json_remove(definition_json, '$.previewFold') WHERE id = ${id}`,
+      );
+    });
+    expect(patches({ pinned: false }).kind).toBe('saved');
+    expect(readDefinition()).not.toHaveProperty('previewFold');
+    const beforeFold = db.changeLog.head();
+    expect(
+      patches({ pinnedPreviewProperties: ['title', 'state'], previewFold: 2 })
+        .kind,
+    ).toBe('saved');
+    expect(db.changeLog.readAfter(beforeFold, 100)).toEqual([
+      expect.objectContaining({
+        kind: viewChange,
+        data: expect.objectContaining({ event: 'settings', view: id }),
+      }),
+    ]);
+    expect(patches({ pinnedPreviewProperties: ['state', 'title'] }).kind).toBe(
+      'saved',
+    );
+    expect(readDefinition().previewFold).toBe(2);
+    const beforeInvalid = db.changeLog.head();
+    const confirmed = readDefinition();
+    for (const bad of [
+      { previewFold: -1 },
+      { previewFold: 1.5 },
+      { previewFold: 3 },
+      { pinnedPreviewProperties: ['state'] },
+    ])
+      expect(patches(bad).kind).toBe('invalid');
+    expect(readDefinition()).toEqual(confirmed);
+    expect(db.changeLog.head()).toBe(beforeInvalid);
+    expect(
+      patches({ pinnedPreviewProperties: ['state'], previewFold: 0 }).kind,
+    ).toBe('saved');
+    expect(readDefinition().previewFold).toBe(0);
+    expect(db.read((db) => viewSettled(db, viewOwner))).toBe(true);
     expect(groups()).toEqual(initial);
     const beforeMove = db.changeLog.head();
     db.transaction((tx) => {

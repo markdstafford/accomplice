@@ -2044,24 +2044,67 @@ test('live view preview pins and settings use the shared layout and overlay', as
         const specimen = previewFor(page, theme).locator(
           '[data-specimen="live-view"]',
         );
-        const labels = specimen.locator('.ac-ui-preview-properties dt');
-        const widths = await labels.evaluateAll((nodes) =>
-          nodes.map((label) => label.getBoundingClientRect().width),
-        );
-        expect(widths[0]).toBeGreaterThanOrEqual(72);
-        expect(new Set(widths).size).toBe(1);
-        const { width, lines } = await labels
-          .filter({ hasText: /^Participants$/ })
+        const details = specimen.getByRole('button', {
+          name: 'Details',
+          exact: true,
+        });
+        const facts = specimen.locator('[data-header-row]');
+        const factOrder = () =>
+          facts.evaluateAll((nodes) =>
+            nodes.map((node) => node.getAttribute('data-header-row')),
+          );
+        expect(await factOrder()).toEqual([
+          'title',
+          'topAsk',
+          'state',
+          'details',
+        ]);
+        await details.click();
+        expect(await factOrder()).toEqual([
+          'title',
+          'topAsk',
+          'state',
+          'details',
+          'participants',
+          'summary',
+        ]);
+        const edges = await details.evaluate((button) => {
+          const opening = button.closest('.ac-ui-conversation-opening')!;
+          const title = opening.querySelector('[data-header-row="title"]')!;
+          const action = opening.querySelector(
+            '.ac-ui-preview-heading button',
+          )!;
+          const range = document.createRange();
+          range.selectNodeContents(title);
+          const line = range.getClientRects()[0]!;
+          const control = action.getBoundingClientRect();
+          return {
+            inline:
+              button.querySelector('svg')!.getBoundingClientRect().left -
+              line.left,
+            block:
+              line.top + line.height / 2 - control.top - control.height / 2,
+          };
+        });
+        expect(Math.abs(edges.inline)).toBeLessThanOrEqual(1);
+        expect(Math.abs(edges.block)).toBeLessThanOrEqual(1);
+        const { width, lines, text } = await specimen
+          .locator(
+            '[data-header-row="participants"] .ac-ui-conversation-fact-label',
+          )
+          .filter({ hasText: /^Participants:\s*$/ })
           .evaluate((label) => {
-            const text = document.createRange();
-            text.selectNodeContents(label);
+            // The label and its colon are separate text nodes, each with its
+            // own rectangle. Boxes on one line share a top edge.
+            const rects = Array.from(label.getClientRects());
             return {
               width: label.getBoundingClientRect().width,
-              lines: Array.from(text.getClientRects(), (rect) => rect.width),
+              lines: new Set(rects.map((rect) => rect.top)).size,
+              text: rects.reduce((sum, rect) => sum + rect.width, 0),
             };
           });
-        expect(lines).toHaveLength(1);
-        expect(lines[0]).toBeLessThanOrEqual(width);
+        expect(lines).toBe(1);
+        expect(text).toBeLessThanOrEqual(width + 1);
         const done = specimen.getByRole('button', { name: 'Done' });
         await done.hover();
         const portal = portalFor(page, theme);
@@ -2120,6 +2163,8 @@ test('live view preview pins and settings use the shared layout and overlay', as
         expect(await toast.isVisible()).toBe(true);
         await toast.getByRole('button', { name: /Undo/ }).click();
         await toast.waitFor({ state: 'detached' });
+        await details.click();
+        expect(await details.getAttribute('aria-expanded')).toBe('false');
       }
     }
   } finally {
@@ -2251,7 +2296,9 @@ test('the full-size compact shell matches the pane-relative alignment reference'
         titleInset: title.left - content.left,
         navIconInset: rect('nav button svg').left - nav.left,
         sectionLabelInset: rect('nav h3').left - nav.left,
-        previewTitleInset: rect('.ac-ui-preview-pane h4').left - preview.left,
+        previewTitleInset:
+          rect('.ac-ui-preview-pane [data-header-row="title"]').left -
+          preview.left,
         navFillInset: firstNav.left - nav.left,
         rowFillInset: firstRow.left - content.left,
         rowTitleInset: rect('[role="option"] strong').left - content.left,
@@ -2392,7 +2439,12 @@ async function exerciseReferencePanes(page: Page, specimen: Locator) {
     0,
   );
   expect(
-    await preview.getByText('#garden-planning', { exact: true }).isVisible(),
+    await preview
+      .getByRole('heading', {
+        name: 'Review the rollout checklist before the next deployment window',
+        exact: true,
+      })
+      .isVisible(),
   ).toBe(true);
   await more.press('Enter');
   const menu = page.getByRole('menu', { name: 'More actions' });

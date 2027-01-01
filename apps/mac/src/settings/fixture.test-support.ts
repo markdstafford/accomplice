@@ -98,6 +98,7 @@ export function createSettingsFixture(
   const viewFixture = createLiveViewsFixture(
     query.has('longAll') ? 32 : query.has('longTriage') ? 9 : 0,
     query.has('emptyTodo'),
+    query.has('orderedHeader'),
   );
   const config = new Map<string, ConfigRecordResponse>();
   function set(key: string, value: ConfigRecordResponse['value']) {
@@ -248,6 +249,11 @@ export function createSettingsFixture(
     },
     openSlackSetup: async () => {},
     openSource: async () => {},
+    ...(query.has('orderedHeader') && {
+      openMarkdownLink: async () => {
+        throw new Error('Synthetic link failure');
+      },
+    }),
     listen: async (name, callback) => {
       if (name !== 'service-power')
         menus.set(name, () => (callback as (data: null) => void)(null));

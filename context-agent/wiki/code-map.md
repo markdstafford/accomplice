@@ -12,6 +12,14 @@
 - `apps/mac/src/settings/browser.int.test.ts` mounts the real App with synthetic transports.
   Check Browse with the active chip, overflow, pane controls, pointer and keyboard selection,
   first-run actions and coverage spacing here. The UI gallery's full-size reference uses a plain title.
+  Ordered preview cases cover pointer editing, disclosure geometry, keyboard reveal,
+  passive notice changes, missing anchors and withdrawal. The companion mocked-rectangle
+  tests are in `apps/mac/src/live/scroll-anchor.test.tsx`.
+  The divider test holds the PATCH receipt while admitting the fixture's directory
+  frame, so it checks focus both during the save and after acknowledgment.
+  `view-settings.tsx` keeps the order panel's fieldset enabled during that interval:
+  shared `Button` blocks ARIA-disabled moves without blurring the focused control,
+  and the order panel blocks its other edits separately.
   The All continuity case locates its selected option by exact title text inside the row:
   its accessible name can start with `Unread:` and change after it is opened.
   It centers the option before clicking to establish a nonzero list offset even if the row
@@ -725,8 +733,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   provider settings. `emoji-job.test.ts` uses the fake clock and streamed
   downloader to exercise demand discovery, storage, pacing and restart.
 - `apps/mac/src/live/preview-emoji.ts` requests deduplicated native byte batches and owns
-  preview-lifetime object URLs. The read-only Markdown adapter decorates only canonical
-  emoji slots from the admitted preview. The shared `MarkdownEmojiPicture` and lab
+  preview-lifetime object URLs. `OpenConversation` calls the hook above its `ScrollAnchor`
+  so async shortcode fallback triggers the same pre-commit snapshot as header changes.
+  The timeline receives a slot resolver; the read-only Markdown adapter decorates only
+  canonical emoji slots from the admitted preview. The shared `MarkdownEmojiPicture` and lab
   demonstrate fixed geometry, exact shortcode fallbacks and reduced-motion stills.
   Replay uses recorded sharing and falls back to the owning message's native place ID for
   pre-0041 evidence. It cannot recover a tone the old parser discarded.
@@ -1132,6 +1142,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `shortcut-rows` specimens are listed in the independent browser inventory. The two side-by-side
   lab previews share the specimen titles, so `ShortcutGroup` labels a group instead of creating
   duplicate landmarks; give nested specimens a level-3 heading.
+  In the ordered-header specimen, conversation titles nest under the level-3
+  specimen heading (`headingAs="h4"`); dock styling follows the title slot, not
+  its heading level. List and reading landmarks are named by mode and theme.
 
 ## Local embeddings
 
@@ -1234,6 +1247,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   independent inventory, live keyboard states, open overlays, axe, and clipped toast placement
   across both theme columns. Its page and poll helpers share the same 12 s
   [hang guard](../decisions/hang-guards-not-speed-limits.md).
+  Density changes do not remount the scheme-keyed previews; the live-view
+  browser case closes each specimen's Details before the next density pass.
   `required-specimens.test-support.ts` lists expected specimen IDs (including
   `scrolling-popover`) independently of the rendered gallery.
   The browser test scopes the Settings and first-run disclosures by their independent
@@ -1572,6 +1587,13 @@ job and foreground replay reconcile generated work from that suffix. The separat
   each shortcode is a separate atomic token even when adjacent to prose or another shortcode.
   Compact wording shares the reference/destination walk without Markdown serialization.
   The same read-attempt name cache serves preview headings, pins and the timeline.
+  For #159, `view-rest.ts` also stages ordered pins and the fixed Details defaults.
+  `asks/view-read.ts` keeps unproved/withdrawn asks null and hands only checked ledger
+  descriptions and their private formats to the projector. `headerProjection` projects
+  normalized wording or resolves literal mentions against paced cohort account witnesses.
+  Named facts pass only permitted names and remainder counts, not reference payloads.
+  Stored generated text pins use `generatedWording` for plain display text; preview
+  message bodies keep their separate Markdown projection.
 - Migration 0042 extends the existing fence; Store's `preview-content-changes.ts`
   uses TEMP triggers with transaction-local keys and compares former and current
   rows for changed pairs against recorded item invalidations. Unplaced bodies
@@ -1649,9 +1671,15 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `triage-mode.tsx` refreshes session-local titles from authorized rows and previews and owns
   revalidation, item entry focus and dispatch. It counts visits, so the dwell records one open per
   visit however often the view reloads. The UI package’s `triage.tsx` measures rail capacity
-  from the available height and circle pitch. Only the thread scrolls between header and actions.
-  The synthetic live-view stream mirrors service heartbeats so idle previews stay connected. `view-settings.tsx`
-  saves Group, Hide empty groups and Pin. `shell/mac-shell.tsx` owns focus return, navigation
+  from the available height and circle pitch. The shared conversation opening and thread
+  scroll between progress and decisions. The synthetic live-view stream mirrors service
+  heartbeats so idle previews stay connected. `view-settings.tsx` saves Group, Hide empty
+  groups, Pin and the ordered Shown when open split. `conversation-header.tsx` assembles
+  admitted fields in confirmed order, while `scroll-anchor.tsx` handles the disclosure,
+  compact viewport, focus and the opaque position across an ordinary hold.
+  The shared `conversationViewport` measures the compact dock's actual bottom for
+  anchoring, disclosure reveal and focus; the same edge sets the port's scroll padding.
+  `shell/mac-shell.tsx` owns focus return, navigation
   origin and splitters; `shell/views-column.tsx` uses the live directory for pin shortcuts.
   `settings/time-zone.ts` reports an absent or changed OS zone and exposes the effective zone
   from accepted config reads and confirmed reports. It falls back to the OS zone until configured
@@ -1710,8 +1738,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   fresh authenticated HTTP probes. The two integration files keep the cold
   join-heavy/recovery and large-closure cases separate. The large template
   writes normalized pairs; both preview probes require the exact title, text
-  and display Markdown with zero placeholders. They share the bounded retry
-  for temporary refusals and separately allow one retry for partial content
+  and display Markdown with zero placeholders. The exact pin array contains
+  just the proved Places fact with a display label, without a raw ref or an
+  unproved State placeholder. The probes share the bounded retry for temporary
+  refusals and separately allow one retry for partial content
   after a witnessed optional-work cutoff. `tools/verify/parity.test.mjs`
   checks their shard ownership. `browse-preparation.test.ts` models the shipped
   supervisor exit/load policy. Its rotation fixtures pin the older build's

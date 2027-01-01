@@ -1,5 +1,9 @@
-import { useState, type ReactElement } from 'react';
-import type { ViewPatch, ViewPreset } from '@accomplice/contract';
+import { useLayoutEffect, useRef, useState, type ReactElement } from 'react';
+import {
+  defaultPreviewDetails,
+  type ViewPatch,
+  type ViewPreset,
+} from '@accomplice/contract';
 import {
   ActionFailure,
   Button,
@@ -10,13 +14,14 @@ import {
   ViewSettingLink,
   ViewSettingRow,
   ViewSettingsPanel,
+  restoreFocusWithoutTooltip,
 } from '@accomplice/ui';
 
 type Panel = 'main' | 'properties' | 'pins' | 'sort' | 'filter' | 'group';
 const labels: Record<Panel, string> = {
   main: 'View settings',
   properties: 'Properties',
-  pins: 'Pinned preview properties',
+  pins: 'Shown when open',
   sort: 'Sort',
   filter: 'Filter',
   group: 'Group',
@@ -52,18 +57,50 @@ export function ViewSettings({
 }) {
   const [panel, setPanel] = useState<Panel>('main');
   const [search, setSearch] = useState('');
-  const [drag, setDrag] = useState<number>();
+  const [drag, setDrag] = useState<number | 'divider'>();
+  const moved = useRef<{ button: HTMLButtonElement; expected?: string } | null>(
+    null,
+  );
   const def = preset.definition;
+  const order = def.pinnedPreviewProperties;
+  const fold = def.previewFold ?? order.length;
+  useLayoutEffect(() => {
+    if (!moved.current) return;
+    const { button, expected } = moved.current;
+    const doc = button.ownerDocument;
+    if (
+      !open ||
+      !button.isConnected ||
+      (doc.activeElement !== doc.body && doc.activeElement !== button)
+    ) {
+      moved.current = null;
+      return;
+    }
+    if (doc.activeElement === doc.body) restoreFocusWithoutTooltip(button);
+    button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    // Either the receipt or the directory frame can arrive first. Reclaim
+    // focus if moving the keyed row disconnected it, even before the receipt.
+    if (!saving && (retry || expected === JSON.stringify([order, fold])))
+      moved.current = null;
+  }, [saving, open, order, fold, retry]);
   const label = (name: string) =>
     preset.catalog.find((p) => p.property === name)?.label ?? name;
-  const propertyList =
-    panel === 'pins' ? def.pinnedPreviewProperties : def.rowProperties;
-  const writeProperties = (value: string[]) =>
-    save(
-      panel === 'pins'
-        ? { pinnedPreviewProperties: value }
-        : { rowProperties: value },
-    );
+  const propertyList = def.rowProperties;
+  const writeProperties = (rowProperties: string[]) => save({ rowProperties });
+  const filtered = search.trim() !== '';
+  const writeOrder = (
+    pinnedPreviewProperties: string[],
+    previewFold = fold,
+  ) => {
+    if (saving) return;
+    if (moved.current)
+      moved.current.expected = JSON.stringify([
+        pinnedPreviewProperties,
+        previewFold,
+      ]);
+    save({ pinnedPreviewProperties, previewFold });
+  };
+  const defaults: readonly string[] = defaultPreviewDetails;
   const visible = (name: string) =>
     label(name).toLowerCase().includes(search.trim().toLowerCase());
   const reorderButtons = (
@@ -71,21 +108,32 @@ export function ViewSettings({
     i: number,
     length: number,
     move: (i: number, j: number) => void,
+    preserveFocus = false,
   ) => (
     <>
       <Button
         variant="ghost"
         aria-label={`Move ${name} up`}
-        disabled={i === 0}
-        onClick={() => move(i, i - 1)}
+        disabled={!preserveFocus && i === 0}
+        aria-disabled={preserveFocus && (saving || i === 0) ? true : undefined}
+        onClick={({ currentTarget }) => {
+          if (preserveFocus) moved.current = { button: currentTarget };
+          move(i, i - 1);
+        }}
       >
         ↑
       </Button>
       <Button
         variant="ghost"
         aria-label={`Move ${name} down`}
-        disabled={i === length - 1}
-        onClick={() => move(i, i + 1)}
+        disabled={!preserveFocus && i === length - 1}
+        aria-disabled={
+          preserveFocus && (saving || i === length - 1) ? true : undefined
+        }
+        onClick={({ currentTarget }) => {
+          if (preserveFocus) moved.current = { button: currentTarget };
+          move(i, i + 1);
+        }}
       >
         ↓
       </Button>
@@ -118,10 +166,15 @@ export function ViewSettings({
         }
       }}
     >
-      <ViewSettingsPanel busy={saving} page={panel}>
+      <ViewSettingsPanel
+        busy={saving}
+        lockWhileBusy={panel !== 'pins'}
+        page={panel}
+      >
         {panel !== 'main' && (
           <Button
             variant="ghost"
+            disabled={panel === 'pins' && saving}
             aria-label="Back to view settings"
             onClick={() => {
               setPanel(panel === 'pins' ? 'properties' : 'main');
@@ -178,13 +231,19 @@ export function ViewSettings({
           </>
         )}
         {(panel === 'properties' || panel === 'pins') && (
+          <TextField
+            label="Search properties"
+            disabled={panel === 'pins' && saving}
+            value={search}
+            onChange={(event) => {
+              setSearch(event.currentTarget.value);
+              setDrag(undefined);
+            }}
+          />
+        )}
+        {panel === 'properties' && (
           <>
-            <TextField
-              label="Search properties"
-              value={search}
-              onChange={(event) => setSearch(event.currentTarget.value)}
-            />
-            <h3>{panel === 'pins' ? 'Pinned' : 'Shown on rows'}</h3>
+            <h3>Shown on rows</h3>
             {propertyList.map(
               (name, i) =>
                 visible(name) && (
@@ -194,7 +253,7 @@ export function ViewSettings({
                     onReorder={{
                       start: () => setDrag(i),
                       drop: () => {
-                        if (drag !== undefined)
+                        if (typeof drag === 'number')
                           writeProperties(reorder(propertyList, drag, i));
                         setDrag(undefined);
                       },
@@ -209,7 +268,7 @@ export function ViewSettings({
                     <Button
                       variant="ghost"
                       aria-label={`Hide ${label(name)}`}
-                      disabled={panel === 'properties' && name === 'title'}
+                      disabled={name === 'title'}
                       onClick={() =>
                         writeProperties(propertyList.filter((p) => p !== name))
                       }
@@ -238,17 +297,147 @@ export function ViewSettings({
                   </Button>
                 </ViewSettingRow>
               ))}
-            {panel === 'properties' && (
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  setPanel('pins');
-                  setSearch('');
-                }}
-              >
-                Pinned preview properties ›
-              </Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setPanel('pins');
+                setSearch('');
+                setDrag(undefined);
+              }}
+            >
+              Shown when open ›
+            </Button>
+          </>
+        )}
+        {panel === 'pins' && (
+          <>
+            {!order.includes('title') && <p>Title (always shown at the top)</p>}
+            {filtered && (
+              <p>Clear search to move properties or the Details divider.</p>
             )}
+            {[...order.slice(0, fold), null, ...order.slice(fold)].map(
+              (name, position) => {
+                if (name === null)
+                  return filtered ? null : (
+                    <ViewSettingRow
+                      key="details-divider"
+                      label="Details"
+                      divider
+                      onReorder={{
+                        start: () => setDrag('divider'),
+                        drop: () => {
+                          if (typeof drag === 'number') {
+                            const destination = drag < fold ? fold : fold - 1;
+                            writeOrder(reorder(order, drag, destination));
+                          }
+                          setDrag(undefined);
+                        },
+                      }}
+                    >
+                      {reorderButtons(
+                        'Details',
+                        fold,
+                        order.length + 1,
+                        (_from, to) => writeOrder(order, to),
+                        true,
+                      )}
+                    </ViewSettingRow>
+                  );
+                if (!visible(name)) return null;
+                const i = position > fold ? position - 1 : position;
+                return (
+                  <ViewSettingRow
+                    key={name}
+                    label={
+                      name === 'title'
+                        ? 'Title (always shown at the top)'
+                        : label(name)
+                    }
+                    onReorder={
+                      filtered
+                        ? undefined
+                        : {
+                            start: () => setDrag(i),
+                            drop: () => {
+                              if (drag === 'divider')
+                                writeOrder(order, i < fold ? i : i + 1);
+                              else if (typeof drag === 'number')
+                                writeOrder(reorder(order, drag, i));
+                              setDrag(undefined);
+                            },
+                          }
+                    }
+                  >
+                    {!filtered &&
+                      reorderButtons(
+                        label(name),
+                        i,
+                        order.length,
+                        (from, to) => writeOrder(reorder(order, from, to)),
+                        true,
+                      )}
+                    {name !== 'title' && (
+                      <Button
+                        variant="ghost"
+                        disabled={saving}
+                        aria-label={
+                          defaults.includes(name)
+                            ? `Return ${label(name)} to default`
+                            : `Remove ${label(name)}`
+                        }
+                        onClick={() =>
+                          writeOrder(
+                            order.filter((p) => p !== name),
+                            i < fold ? fold - 1 : fold,
+                          )
+                        }
+                      >
+                        {defaults.includes(name)
+                          ? 'Return to default'
+                          : 'Remove'}
+                      </Button>
+                    )}
+                  </ViewSettingRow>
+                );
+              },
+            )}
+            <h3>Included in Details by default</h3>
+            {defaults
+              .filter((name) => !order.includes(name) && visible(name))
+              .map((name) => (
+                <ViewSettingRow key={name} label={label(name)}>
+                  <Button
+                    variant="ghost"
+                    disabled={saving || order.length >= 32}
+                    aria-label={`Add ${label(name)} to order`}
+                    onClick={() => writeOrder([...order, name])}
+                  >
+                    Add to order
+                  </Button>
+                </ViewSettingRow>
+              ))}
+            <ViewSettingRow label="Also asked">Automatic</ViewSettingRow>
+            <h3>Available properties</h3>
+            {preset.catalog
+              .filter(
+                ({ property }) =>
+                  property !== 'title' &&
+                  !order.includes(property) &&
+                  !defaults.includes(property) &&
+                  visible(property),
+              )
+              .map(({ property, label }) => (
+                <ViewSettingRow key={property} label={label}>
+                  <Button
+                    variant="ghost"
+                    disabled={saving || order.length >= 32}
+                    aria-label={`Add ${label} to order`}
+                    onClick={() => writeOrder([...order, property])}
+                  >
+                    Add to order
+                  </Button>
+                </ViewSettingRow>
+              ))}
           </>
         )}
         {panel === 'sort' && (
@@ -260,7 +449,7 @@ export function ViewSettings({
                 onReorder={{
                   start: () => setDrag(i),
                   drop: () => {
-                    if (drag !== undefined)
+                    if (typeof drag === 'number')
                       save({ sort: reorder(def.sort, drag, i) });
                     setDrag(undefined);
                   },
@@ -348,7 +537,12 @@ export function ViewSettings({
           </>
         )}
         {panel === 'filter' && <p>{filter}</p>}
-        {retry && <ActionFailure action="save view settings" retry={retry} />}
+        {retry && (
+          <ActionFailure
+            action="save view settings"
+            retry={panel === 'pins' && saving ? undefined : retry}
+          />
+        )}
       </ViewSettingsPanel>
     </Popover>
   );

@@ -519,9 +519,11 @@ test('continuous saves alternate with FIFO reads through cancel and release race
       ),
     );
     const startTurns = async () => {
+      // Cancel the middle waiter before it can become head and publish intent.
+      middle.abort();
       first.abort();
-      // Let the pump retire the canceled head and publish the successor's
-      // intent while the writer is still held.
+      // The head's abort clears reader intent. Wait for the first surviving
+      // read to republish it while the initial writer still holds the permit.
       let state = Atomics.load(words, 0);
       while (!(state & 2n)) {
         const wake = await Atomics.waitAsync(words, 0, state, remaining())
@@ -532,7 +534,6 @@ test('continuous saves alternate with FIFO reads through cancel and release race
       }
       Atomics.store(sync, 0, 1);
       Atomics.notify(sync, 0);
-      middle.abort();
     };
     await Promise.all([a, drop, ...reads, startTurns()]);
   };

@@ -4151,12 +4151,15 @@ test.each(['related', 'neither'] as const)(
       );
       await vi.waitFor(
         () => {
-          expect(currentPair()).toMatchObject([
+          const pair = currentPair();
+          expect(pair).toMatchObject([
             {
-              work: { state: 'judged', generation: work.generation + 1 },
+              work: { key: work.key, state: 'judged' },
               saved,
             },
           ]);
+          // Discovery can enqueue another repeat before this poll runs.
+          expect(pair[0]!.work.generation).toBeGreaterThan(work.generation);
           expect(calls).toBe(1);
         },
         { timeout: 3500 },

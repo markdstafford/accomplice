@@ -21,13 +21,16 @@ superseded_by: null
   a later operation or across several slow steps; the overlay case stays at 90 s.
   A single delayed operation does not establish whole-case headroom.
 - The continuous-save permit test waits for the real queue's shared-memory intent signals.
+  Cancel the middle waiter before the head, then wait for a surviving reader's intent
+  before releasing the writer. The intent bit alone does not identify the waiter.
   Both isolates freeze permit time at the same value; a separate real 20 s fixture guard
   bounds the handshake inside the 30 s test budget. Deadline tests still exercise the
   production limits.
 - The merge-replacement tests deliberately reuse a saved answer before editing. A work
-  generation can advance without a new judgment; wait for the current saved judgment
-  to cite the edited material version before asserting the split. This is separate from
-  #97's coalesced-job behavior.
+  generation can advance more than once between polls without a new judgment.
+  Require advancement, not an exact generation, to witness reuse. Wait for the
+  current saved judgment to cite the edited material version before asserting the
+  split. This is separate from #97's coalesced-job behavior.
 - The Browse toolbar polls the same strict More position check after each resize. A
   missing box never passes. Tolerating a stale sample does not establish the cause of
   the reported toolbar failure.

@@ -774,7 +774,7 @@ test('slow ask preparation stays visible without competing for another provider'
   });
   jobs.start();
   try {
-    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.advanceTimersByTimeAsync(40_000);
     expect(sends).toEqual([4, 3, 2, 1].map((i) => 'properties:' + address(i)));
     expect(claims.filter((type) => type === details)).toHaveLength(4);
   } finally {

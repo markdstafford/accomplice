@@ -2973,15 +2973,27 @@ test.each([
       await title.waitFor({ state: 'detached' });
       expect(await preview.getByText(late, { exact: true }).count()).toBe(0);
       await page.evaluate(() => window.viewFixture.releasePreview());
+      // Withdrawal clears the selection. It does not open the next item.
+      const empty = preview.getByText('Select an item to preview', {
+        exact: true,
+      });
+      const lateReply = preview.getByText(
+        'This late reply must not restore the old header.',
+      );
+      await empty.waitFor();
+      await afterOverlayFrames(page);
+      expect(await empty.count()).toBe(1);
+      expect(await title.count()).toBe(0);
+      expect(await lateReply.count()).toBe(0);
+      expect(await preview.locator('[data-header-row]').count()).toBe(0);
+
+      await list.focus();
+      await page.keyboard.press('j');
       await preview
         .getByRole('heading', { name: 'Review deployment notes' })
         .waitFor();
       expect(await title.count()).toBe(0);
-      expect(
-        await preview
-          .getByText('This late reply must not restore the old header.')
-          .count(),
-      ).toBe(0);
+      expect(await lateReply.count()).toBe(0);
     } finally {
       await page.close();
     }

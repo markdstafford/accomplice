@@ -2074,11 +2074,11 @@ test('live view preview pins and settings use the shared layout and overlay', as
           )
           .filter({ hasText: /^Participants:\s*$/ })
           .evaluate((label) => {
-            const text = document.createRange();
-            text.selectNodeContents(label);
+            // An inline box has one rectangle per line, however many text
+            // nodes the label and its colon render as.
             return {
               width: label.getBoundingClientRect().width,
-              lines: Array.from(text.getClientRects(), (rect) => rect.width),
+              lines: Array.from(label.getClientRects(), (rect) => rect.width),
             };
           });
         expect(lines).toHaveLength(1);

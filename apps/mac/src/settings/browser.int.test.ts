@@ -3010,9 +3010,10 @@ test.each(['compact', 'regular'])(
             }, triage),
           )
           .toBeGreaterThanOrEqual(0);
-        expect((await button(page, 'More').boundingBox())!.x).toBeLessThan(
-          width,
-        );
+        const more = button(page, 'More');
+        await expect
+          .poll(async () => (await more.boundingBox())?.x ?? Infinity)
+          .toBeLessThan(width);
       }
     } finally {
       await page.close();

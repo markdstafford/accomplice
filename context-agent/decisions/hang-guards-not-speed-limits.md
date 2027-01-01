@@ -16,10 +16,16 @@ superseded_by: null
 - Unit and integration tests default to 30 s. Set a longer guard where a normal run needs it, several times the slowest hosted run.
 - CI job caps are hang guards too. Keep PRs inside the 10-minute target by splitting or cutting work, not with a tight cap.
 - Log elapsed, hold, and work times. Do not assert them.
-- The lab's first-run and overlay groups share a 12 s Playwright page guard. It applies
-  per operation, not per case. The 15 s first-run case can still run out of time during
-  a later operation or across several slow steps; the overlay case stays at 90 s.
-  A single delayed operation does not establish whole-case headroom.
+- The lab uses one 12 s guard per Playwright page operation and per Vitest poll, including
+  focus polls. These are not speed checks or whole-case allowances. First-run cases keep
+  15 s, required specimens and open overlays keep 90 s, and other cases and setup keep
+  30 s. One full 12 s wait leaves at most 3, 78, or 18 s respectively in those cases;
+  the enclosing limit may fire first. These are budget calculations, not measured headroom.
+- Before lengthening a disappearance wait, make sure the object cannot disappear by itself
+  and satisfy the check. The lab's Escape, narrow resize, and Undo tests opt out of toast
+  expiry, check that the toast is visible before input, and require detachment afterward:
+  resize can hide the viewport without removing the toast. Other lab navigations keep
+  normal expiry, and other overlays keep their existing event-driven waits.
 - The continuous-save permit test waits for the real queue's shared-memory intent signals.
   Cancel the middle waiter before the head, then wait for a surviving reader's intent
   before releasing the writer. The intent bit alone does not identify the waiter.

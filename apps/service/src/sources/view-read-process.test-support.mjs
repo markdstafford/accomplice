@@ -271,7 +271,6 @@ try {
     async run(fn, signal) {
       const start = performance.now();
       const during = barrier;
-      barrier = undefined;
       let entered = false;
       let waitMs;
       try {
@@ -296,7 +295,10 @@ try {
             }
           }
         }, signal);
-        if (during) {
+        // Keep the rebuild armed through refused turns, and consume only
+        // the callback this successful turn observed.
+        if (during && barrier === during) {
+          barrier = undefined;
           try {
             await during();
           } catch (error) {

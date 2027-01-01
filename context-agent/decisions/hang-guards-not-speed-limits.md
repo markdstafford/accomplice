@@ -16,7 +16,34 @@ superseded_by: null
 - Unit and integration tests default to 30 s. Set a longer guard where a normal run needs it, several times the slowest hosted run.
 - CI job caps are hang guards too. Keep PRs inside the 10-minute target by splitting or cutting work, not with a tight cap.
 - Log elapsed, hold, and work times. Do not assert them.
-- The 25 ms reader-turn CPU limit stays in `apps/service/src/live/transport.ts`. `live/transport.test.ts` checks its logic with a controlled clock. The large Browse fixtures retry a `*_work_budget_exceeded` or `view_request_timeout` 503 up to four times, as the app does, and log each retry. Any other 503, or a fifth refusal, fails.
+- The lab's first-run and overlay groups share a 12 s Playwright page guard. It applies
+  per operation, not per case. The 15 s first-run case can still run out of time during
+  a later operation or across several slow steps; the overlay case stays at 90 s.
+  A single delayed operation does not establish whole-case headroom.
+- The continuous-save permit test waits for the real queue's shared-memory intent signals.
+  Cancel the middle waiter before the head, then wait for a surviving reader's intent
+  before releasing the writer. The intent bit alone does not identify the waiter.
+  Both isolates freeze permit time at the same value; a separate real 20 s fixture guard
+  bounds the handshake inside the 30 s test budget. Deadline tests still exercise the
+  production limits.
+- The merge-replacement tests deliberately reuse a saved answer before editing. A work
+  generation can advance more than once between polls without a new judgment.
+  Require advancement, not an exact generation, to witness reuse. Wait for the
+  current saved judgment to cite the edited material version before asserting the
+  split. This is separate from #97's coalesced-job behavior.
+- The Browse toolbar polls the same strict More position check after each resize. A
+  missing box never passes. Tolerating a stale sample does not establish the cause of
+  the reported toolbar failure.
+- The 25 ms reader-turn CPU limit stays in `apps/service/src/live/transport.ts`.
+  `live/transport.test.ts` checks it with a controlled clock. The populated Browse
+  fixture keeps its pending rebuild through a refused turn and consumes it once after
+  a successful turn, outside the permit. A rebuild callback failure is fatal.
+- The scale probes log each attempt and share four retries after the first attempt.
+  Both modes retry a `*_work_budget_exceeded` or `view_request_timeout` 503. Join-heavy
+  also retries a `local-all` snapshot's `view_catching_up` 409 with a
+  `view_request_timeout` diagnostic from that attempt. The runner still fails if every
+  cold `local-all` first attempt missed its deadline. Large retains its first-attempt-only
+  deadline retry. An unrelated refusal or a fifth temporary refusal fails.
 - A handoff timeout is not retried: that would hide a lost wake.
 
 **Constraints:** The separate comparison covers import only. Other timing logs still need inspection.

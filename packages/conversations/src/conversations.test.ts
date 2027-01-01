@@ -4107,19 +4107,84 @@ test.each(['related', 'neither'] as const)(
     const b = f.write(draft);
     const ba = f.address(b);
     const aa = f.address(a);
+    const currentPair = () =>
+      f.db.read((db) =>
+        db
+          .select({ work: groupingWork, saved: groupingJudgments })
+          .from(groupingWork)
+          .leftJoin(
+            groupingJudgments,
+            eq(groupingWork.judgment, groupingJudgments.id),
+          )
+          .where(eq(groupingWork.kind, 'pair'))
+          .all(),
+      );
     f.jobs.start();
     try {
-      await vi.waitFor(() =>
-        expect(f.read(ba)).toMatchObject({
-          row: { visibleMessageIds: [a, b] },
+      const [initial] = await vi.waitFor(
+        () => {
+          expect(f.read(ba)).toMatchObject({
+            row: { visibleMessageIds: [a, b] },
+          });
+          const pair = currentPair();
+          expect(pair).toMatchObject([
+            {
+              work: { state: 'judged' },
+              saved: { decision: { relation: 'same' } },
+            },
+          ]);
+          return pair;
+        },
+        { timeout: 3500 },
+      );
+      expect(f.conversation(a)).toBe(f.conversation(b));
+      const { work, saved } = initial!;
+      // Run the same obligation again without changing its input. A reused
+      // answer advances the work generation without saving a new judgment.
+      f.db.transaction((tx) =>
+        f.jobs.enqueue(tx, {
+          type: groupingType('judge'),
+          key: work.key,
+          payload: work.operands,
+          priority: f.jobs.tuning.maxBasePriority,
         }),
       );
-      f.write(edits(draft, 'Still cites A, but reconsider the outcome'));
       await vi.waitFor(
-        () =>
-          expect(pairWorks(f)).toMatchObject([
-            { state: 'judged', generation: 2 },
-          ]),
+        () => {
+          const pair = currentPair();
+          expect(pair).toMatchObject([
+            {
+              work: { key: work.key, state: 'judged' },
+              saved,
+            },
+          ]);
+          // Discovery can enqueue another repeat before this poll runs.
+          expect(pair[0]!.work.generation).toBeGreaterThan(work.generation);
+          expect(calls).toBe(1);
+        },
+        { timeout: 3500 },
+      );
+
+      f.write(edits(draft, 'Still cites A, but reconsider the outcome'));
+      const { materialRef, observedVersion } = f.db.read((db) =>
+        readMaterialEvidence(db, 'source-message:' + b),
+      );
+      await vi.waitFor(
+        () => {
+          const pair = currentPair();
+          expect(pair).toMatchObject([
+            {
+              work: { key: work.key, state: 'judged' },
+              saved: {
+                decision: { relation },
+                manifest: expect.arrayContaining([
+                  expect.objectContaining({ materialRef, observedVersion }),
+                ]),
+              },
+            },
+          ]);
+          expect(pair[0]!.saved!.id).not.toBe(saved!.id);
+        },
         { timeout: 3500 },
       );
       expect(f.conversation(a)).not.toBe(f.conversation(b));

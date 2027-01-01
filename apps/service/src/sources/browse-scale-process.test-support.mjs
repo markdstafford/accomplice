@@ -27,7 +27,7 @@ async function probe(template, metadata, kind, suffix = '') {
   try {
     const { stdout, stderr } = await run(
       process.execPath,
-      [helper, path, metadata, kind],
+      [helper, path, metadata, kind, mode],
       {
         timeout: Math.max(1, Math.floor(childDeadline - performance.now())),
       },

@@ -774,7 +774,7 @@ test('slow ask preparation stays visible without competing for another provider'
   });
   jobs.start();
   try {
-    await vi.advanceTimersByTimeAsync(40_000);
+    await vi.advanceTimersByTimeAsync(20_000);
     expect(sends).toEqual([4, 3, 2, 1].map((i) => 'properties:' + address(i)));
     expect(claims.filter((type) => type === details)).toHaveLength(4);
   } finally {
@@ -1036,38 +1036,71 @@ test.each(['judge', 'vector', 'local'] as const)(
   },
 );
 
-test.each(['judge', 'check'] as const)(
-  "newer checks pause a judge only on the judge's connection (shared with the %s)",
-  (shared) => {
+// The newer check uses the main connection. `open` is work on an idle one.
+test.each([
+  { open: 'check', handedOff: false, judge: 0, front: groupingGrace },
+  {
+    open: 'check',
+    handedOff: true,
+    judge: groupingGrace,
+    front: groupingGrace,
+  },
+  { open: 'judge', handedOff: false, judge: groupingGrace, front: 0 },
+  { open: 'neither', handedOff: true, judge: groupingGrace, front: 0 },
+])(
+  'each clock pauses only behind its own connections: open $open, judge handed off $handedOff',
+  ({ open, handedOff, ...expected }) => {
     const { db, setup } = fixture();
-    setup.connect('other', 'other-model', {
+    setup.connect('idle', 'other-model', {
       baseAddress: 'http://127.0.0.1:9998/v1',
     });
-    setup.configure({
-      checks: {
-        'grouping-pair': 'other',
-        ...(shared === 'judge' && { 'outcome-evidence': 'other' }),
-      },
-    });
+    if (open !== 'neither')
+      setup.configure({
+        checks: { [open === 'check' ? 'properties' : 'grouping-pair']: 'idle' },
+      });
     db.transaction((tx) => {
       conversation(tx, 1);
       conversation(tx, 2, 'CSECOND');
       pending(tx, details, { address: address(1) });
       pending(tx, outcome, { address: address(2) });
       pending(tx, judge, { kind: 'pair', parts: [part(1), part(1)] });
+      if (handedOff)
+        tx.db
+          .run(sql`UPDATE jobs SET state = 'running', current_attempt_id = 'attempt',
+            lease_expires_at = ${now + 2 * groupingGrace} WHERE type = ${judge}`);
     });
     const rows = candidates(db);
+    const held = rows.find(({ type }) => type === details)!;
     const pass = orderPasses(db);
-    pass(rows, 0);
-    pass(rows, 60_000);
-    const ms = shared === 'judge' ? 0 : 60_000;
-    expect(counted(db, address(1))).toEqual({
-      judge: ms,
-      vector: 0,
-      front: ms,
-    });
+    for (let ms = 0; ms < groupingGrace; ms += 60_000)
+      expect(pass(rows, ms).ranks.get(held.id)).toBeNull();
+    expect(pass(rows, groupingGrace).ranks.get(held.id)).not.toBeNull();
+    expect(counted(db, address(1))).toEqual({ ...expected, vector: 0 });
   },
 );
+
+test('a claimed judge that has not been sent still waits its turn', () => {
+  const { db } = fixture();
+  db.transaction((tx) => {
+    conversation(tx, 1);
+    conversation(tx, 2, 'CSECOND');
+    pending(tx, details, { address: address(1) });
+    pending(tx, details, { address: address(2) });
+    pending(tx, judge, { kind: 'pair', parts: [part(1), part(1)] });
+    tx.db
+      .run(sql`UPDATE jobs SET state = 'running', current_attempt_id = 'attempt',
+            lease_expires_at = ${now + 2 * groupingGrace} WHERE type = ${judge}`);
+  });
+  const rows = db.read((r) =>
+    r.all<ModelCandidate>(sql`SELECT id, type, key, payload, state,
+      run_after AS runAfter, not_before AS notBefore,
+      last_trigger_seq AS lastTriggerSeq FROM jobs`),
+  );
+  const pass = orderPasses(db);
+  pass(rows, 0);
+  pass(rows, 60_000);
+  expect(counted(db, address(1))).toEqual({ judge: 0, vector: 0, front: 0 });
+});
 
 test.each(['debounced', 'parked'])(
   'a newer %s check does not pause grouping time',
@@ -1096,3 +1129,48 @@ test.each(['debounced', 'parked'])(
     });
   },
 );
+
+test('a judge near its limit goes right after the newer retries the drain releases', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(now);
+  const { db, setup } = fixture();
+  const jobs = worker(db);
+  const sends: string[] = [];
+  const { register, dispatch } = fakeChecks(db, jobs, ({ owner }) =>
+    sends.push(owner?.address ?? 'judge'),
+  );
+  register(details, 'properties');
+  register(judge, 'grouping-pair');
+  const destination = setup.connection('scripted').id;
+  jobs.defineDestination('ai:' + destination, {
+    burst: 1,
+    ratePerSecond: 1,
+    maxInFlight: 1,
+  });
+  const newer = [10, 9, 8, 7, 6, 5, 4, 3];
+  db.transaction((tx) => {
+    tx.db.run(sql`DELETE FROM jobs`);
+    for (const i of [1, 2, ...newer]) {
+      conversation(tx, i, i === 1 ? 'CTHIRD' : i === 2 ? 'CROOM' : 'CSECOND');
+      pending(tx, details, { address: address(i) });
+      if (i > 2) savedRetry(tx, details, destination, now, address(i));
+    }
+    pending(tx, judge, { kind: 'pair', parts: [part(2), part(2)] });
+  });
+  // The first sample records the judge's model. A later change would reset the clock.
+  orderPasses(db)(candidates(db), 0);
+  db.transaction((tx) => {
+    tx.db.run(
+      sql`UPDATE ai_order_clock SET judge_ms = ${groupingGrace - 3_000}`,
+    );
+    dispatch.runtime.retries.wake(tx, destination);
+  });
+  jobs.start();
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(sends).toEqual([
+    ...newer.map(address),
+    'judge',
+    address(2),
+    address(1),
+  ]);
+});

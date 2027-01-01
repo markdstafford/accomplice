@@ -193,6 +193,8 @@ type Fact = {
   place: string;
   kind: 'local' | 'judge' | 'vector';
   recipe: Recipe | null;
+  /** Known only for judges, and only when facts name their carrier. */
+  running: 0 | 1;
 };
 function readGrouping(
   db: ReadDatabase,
@@ -202,6 +204,7 @@ function readGrouping(
   byPlace = false,
 ) {
   const carrierId = byPlace ? sql`NULL` : sql`j.id`;
+  const running = byPlace ? sql`0` : sql`1`;
   // Pending/running/blocked carriers, not historical jobs or dirty proofs, are
   // the obligations. A pair contributes the channels of both of its operands.
   return db.all<Fact>(sql`
@@ -210,13 +213,13 @@ function readGrouping(
         WHERE check_kind = 'grouping' AND (state = 'released'
           OR (state = 'waiting' AND due_at < ${now + groupingGrace}))
     ), carriers AS MATERIALIZED (
-      SELECT ${carrierId} AS id, j.type, j.payload FROM jobs j
+      SELECT ${carrierId} AS id, j.type, j.payload, 0 AS running FROM jobs j
         WHERE j.state = 'pending' AND j.key GLOB 'conversations.grouping.*' AND j.type LIKE 'conversations.grouping.%'
       UNION ALL
-      SELECT ${carrierId} AS id, j.type, j.payload FROM jobs j
+      SELECT ${carrierId} AS id, j.type, j.payload, ${running} AS running FROM jobs j
         WHERE j.state = 'running' AND j.key GLOB 'conversations.grouping.*' AND j.type LIKE 'conversations.grouping.%'
       UNION ALL
-      SELECT ${carrierId} AS id, j.type, j.payload FROM jobs j
+      SELECT ${carrierId} AS id, j.type, j.payload, 0 AS running FROM jobs j
         LEFT JOIN retry_carriers r ON r.id = j.id
         WHERE j.state = 'blocked' AND j.type LIKE 'conversations.grouping.%'
           AND (j.blocked_reason LIKE 'needs-setup:check:%' OR j.blocked_reason LIKE 'grouping-source-held:%'
@@ -231,20 +234,20 @@ function readGrouping(
         AND (w.kind = 'pair' AND (NOT coalesce(json_extract(j.payload, '$.dirtyOnly'), 0) OR w.state = 'dirty')
           OR w.kind = 'split' AND w.state = 'dirty')
     ), parts AS (
-      SELECT id, 'local' AS kind, NULL AS recipe, json_extract(payload, '$.id') AS part
+      SELECT id, 'local' AS kind, NULL AS recipe, json_extract(payload, '$.id') AS part, 0 AS running
         FROM carriers WHERE type = 'conversations.grouping.discover'
       UNION ALL
-      SELECT j.id, 'judge', 'grouping-pair', p.value FROM carriers j,
+      SELECT j.id, 'judge', 'grouping-pair', p.value, j.running FROM carriers j,
         json_each(j.payload, '$.parts') p WHERE j.type = 'conversations.grouping.judge'
           AND json_extract(j.payload, '$.kind') = 'pair'
       UNION ALL
-      SELECT j.id, 'local', NULL, p.value
+      SELECT j.id, 'local', NULL, p.value, 0
         FROM scoped j, json_each(j.operands, '$.parts') p WHERE j.kind = 'pair'
       ${
         includeVectors
           ? sql`
       UNION ALL
-      SELECT NULL, 'vector', NULL, part FROM (
+      SELECT NULL, 'vector', NULL, part, 0 FROM (
         SELECT json_extract(w.operands, '$.part') AS part FROM conversation_grouping_work w
           WHERE w.state = 'pending_vectors' AND w.kind = 'similarity'
         UNION
@@ -255,24 +258,24 @@ function readGrouping(
           : sql``
       }
     ), facts AS (
-    SELECT q.id AS id, u.place_id AS place, q.kind, q.recipe FROM parts q
+    SELECT q.id AS id, u.place_id AS place, q.kind, q.recipe, q.running FROM parts q
       CROSS JOIN conversation_grouping_parts p ON p.id = q.part
       CROSS JOIN conversation_units u ON u.id = p.unit_id AND u.source_id = ${sourceId}
     UNION ALL
     SELECT j.id, u.place_id, 'judge',
       CASE WHEN json_extract(j.payload, '$.cut') IS NULL THEN 'grouping-split'
-        ELSE 'grouping-cut-recheck' END
+        ELSE 'grouping-cut-recheck' END, j.running
       FROM carriers j
       CROSS JOIN conversation_membership m ON m.conversation_id = json_extract(j.payload, '$.conversation')
       CROSS JOIN conversation_units u ON u.id = m.unit_id AND u.source_id = ${sourceId}
       WHERE j.type = 'conversations.grouping.judge' AND json_extract(j.payload, '$.kind') = 'split'
     UNION ALL
-    SELECT j.id, u.place_id, 'local', NULL FROM scoped j
+    SELECT j.id, u.place_id, 'local', NULL, 0 FROM scoped j
       CROSS JOIN conversation_membership m ON m.conversation_id = json_extract(j.operands, '$.conversation')
       CROSS JOIN conversation_units u ON u.id = m.unit_id AND u.source_id = ${sourceId}
       WHERE j.kind = 'split'
     UNION ALL
-    SELECT j.id, u.place_id, 'local', NULL
+    SELECT j.id, u.place_id, 'local', NULL, 0
       FROM carriers j CROSS JOIN conversation_units u
       WHERE j.type = 'conversations.grouping.seed' AND u.source_id = ${sourceId}
         AND (
@@ -281,7 +284,7 @@ function readGrouping(
           OR (u.end_ms = json_extract(j.payload, '$.before') AND u.id > json_extract(j.payload, '$.after'))
         )
     UNION ALL
-    SELECT j.id, u.place_id, 'local', NULL
+    SELECT j.id, u.place_id, 'local', NULL, 0
       FROM carriers j CROSS JOIN conversation_units u
       WHERE j.type = 'conversations.grouping.scope' AND u.source_id = ${sourceId}
         AND u.source_id = json_extract(j.payload, '$.source')
@@ -297,11 +300,11 @@ function readGrouping(
           WHERE m.unit_id = u.id AND json_extract(s.author, '$.identifier') = json_extract(j.payload, '$.author')
         ))
     UNION ALL
-    SELECT j.id, c.place, 'local', NULL FROM carriers j CROSS JOIN ai_grouping_channels c
+    SELECT j.id, c.place, 'local', NULL, 0 FROM carriers j CROSS JOIN ai_grouping_channels c
       WHERE j.type = 'conversations.grouping.refresh' AND c.source = ${sourceId}
         AND c.covered_frontier < c.input_frontier
     UNION ALL
-    SELECT j.id, u.place_id, 'local', NULL FROM carriers j
+    SELECT j.id, u.place_id, 'local', NULL, 0 FROM carriers j
       JOIN source_references r ON r.namespace = json_extract(j.payload, '$.namespace')
         AND r.identifier = json_extract(j.payload, '$.identifier')
       CROSS JOIN conversation_membership m ON m.message_id = r.message_id
@@ -316,7 +319,8 @@ function readGrouping(
 
 const local = 1,
   judge = 2,
-  vector = 4;
+  vector = 4,
+  frontTime = 8;
 const effective = (
   mask: number,
   frontMs: number,
@@ -530,44 +534,61 @@ type Sample = {
   awakeAt: number;
   front: string | null;
   viewer: string | null;
-  /** What the clocks count until the next sample. Zero while newer work goes first. */
-  mask: number;
+  /** Clocks that count until the next sample: `frontTime`, `judge`, `vector`. */
+  counting: number;
   clock: ClockRow;
 };
 
-/** Newer ready work goes before the front on every connection the front could
- * use next: its judges' connections, or its own when no judge holds it. */
-function behindReadyWork(
+/** A clock pauses while newer ready checks go first on every connection its
+ * work could use. The front and vector clocks ask whether the front's own
+ * checks would be next; the judge clock asks the same of the front's judges. */
+function countingClocks(
   front: ModelRank,
-  mask: number,
+  waiting: number,
   checks: readonly Check[],
+  candidates: readonly ModelCandidate[],
   facts: readonly Fact[],
   routes: Routes,
   owners: ReadonlyMap<string, RankFacts>,
   ranks: ReadonlyMap<number, ModelRank | null>,
   now: number,
 ) {
-  const needs = new Set<string>();
-  if (mask & judge) {
-    const channels = new Set(owners.get(front.address)!.channels);
-    for (const { kind, place, recipe } of facts) {
-      const route = recipe && routes.get(recipe);
-      if (kind === 'judge' && route?.ready && channels.has(place))
-        needs.add('ai:' + route.connection);
-    }
-  } else
-    for (const { row, address, destination } of checks)
-      if (address === front.address && due(row) <= now) needs.add(destination);
+  const taken = new Set<string>();
   for (const { row, address, destination } of checks) {
-    if (!needs.has(destination) || due(row) > now) continue;
     // A parked retry can't take a slot until the retry writer releases it.
-    if (row.state === 'blocked') continue;
+    if (due(row) > now || row.state === 'blocked') continue;
     // The front clock already let this one go; the next front's time can run.
     if ((owners.get(address)?.frontMs ?? 0) >= groupingGrace) continue;
     const rank = ranks.get(row.id);
-    if (rank && compareModelRank(rank, front) < 0) needs.delete(destination);
+    if (rank && compareModelRank(rank, front) < 0) taken.add(destination);
   }
-  return !needs.size;
+  let counting = 0;
+  if (
+    checks.some(
+      ({ row, address, destination }) =>
+        address === front.address && due(row) <= now && !taken.has(destination),
+    )
+  )
+    counting |= frontTime | (waiting & vector);
+  if (waiting & judge) {
+    const channels = new Set(owners.get(front.address)!.channels);
+    const unsent = new Set(candidates.map(({ id }) => id));
+    if (
+      facts.some(({ id, kind, place, recipe, running }) => {
+        const route = recipe && routes.get(recipe);
+        return (
+          kind === 'judge' &&
+          route?.ready &&
+          channels.has(place) &&
+          // A judge already with its provider is not waiting for a turn.
+          ((running && !unsent.has(id!)) ||
+            !taken.has('ai:' + route.connection))
+        );
+      })
+    )
+      counting |= judge;
+  }
+  return counting;
 }
 
 export function aiOrderPolicy(
@@ -689,7 +710,9 @@ export function aiOrderPolicy(
       const places = masks(facts, routes, hasVectors);
       const owners = readRanks(db, binding, addresses, places.size > 0);
       const oldOwner =
-        previous?.viewer === viewer && previous.mask && clocks.front
+        previous?.viewer === viewer &&
+        previous.counting & frontTime &&
+        clocks.front
           ? owners.get(clocks.front)
           : undefined;
       if (oldOwner)
@@ -698,13 +721,13 @@ export function aiOrderPolicy(
         !routeChanged &&
         previous &&
         previous.clock.judgeProgress === clocks.judgeProgress &&
-        previous.mask & judge
+        previous.counting & judge
       )
         clocks.judgeMs = Math.min(groupingGrace, clocks.judgeMs + elapsed);
       if (
         previous &&
         previous.clock.vectorProgress === clocks.vectorProgress &&
-        previous.mask & vector
+        previous.counting & vector
       )
         clocks.vectorMs = Math.min(groupingGrace, clocks.vectorMs + elapsed);
       clocks.judgeRoute = route;
@@ -838,25 +861,24 @@ export function aiOrderPolicy(
       if (turn) return { ranks };
       const frontAddress = front?.address ?? null;
       const frontMs = front ? owners.get(front.address)!.frontMs : 0;
-      if (
-        front &&
-        behindReadyWork(
-          front,
-          frontMask,
-          checks,
-          facts,
-          routes,
-          owners,
-          ranks,
-          now,
-        )
-      )
-        frontMask = 0;
+      const counting = front
+        ? countingClocks(
+            front,
+            frontMask,
+            checks,
+            candidates,
+            facts,
+            routes,
+            owners,
+            ranks,
+            now,
+          )
+        : 0;
       const changed =
         frontAddress !== clocks.front ||
         frontAddress !== previous?.front ||
         viewer !== clocks.viewer ||
-        frontMask !== (previous?.mask ?? 0) ||
+        counting !== (previous?.counting ?? 0) ||
         route !== previous?.clock.judgeRoute ||
         clocks.judgeProgress !== previous?.clock.judgeProgress ||
         clocks.vectorProgress !== previous?.clock.vectorProgress;
@@ -870,12 +892,11 @@ export function aiOrderPolicy(
                 (checkpoint ? now : previous!.at) + minute,
                 now +
                   Math.min(
-                    // Nothing counts down while newer work goes first.
-                    frontMask ? groupingGrace - frontMs : Infinity,
-                    frontMask & judge
+                    counting & frontTime ? groupingGrace - frontMs : Infinity,
+                    counting & judge
                       ? groupingGrace - clocks.judgeMs
                       : Infinity,
-                    frontMask & vector
+                    counting & vector
                       ? groupingGrace - clocks.vectorMs
                       : Infinity,
                   ),
@@ -887,10 +908,10 @@ export function aiOrderPolicy(
             database.transaction((tx) => {
               const opens =
                 !!previous &&
-                ((previous.mask & judge &&
+                ((previous.counting & judge &&
                   previous.clock.judgeMs < groupingGrace &&
                   clocks.judgeMs >= groupingGrace) ||
-                  (previous.mask & vector &&
+                  (previous.counting & vector &&
                     previous.clock.vectorMs < groupingGrace &&
                     clocks.vectorMs >= groupingGrace) ||
                   (oldOwner && oldOwner.frontMs >= groupingGrace) ||
@@ -919,7 +940,7 @@ export function aiOrderPolicy(
               awakeAt,
               front: frontAddress,
               viewer,
-              mask: frontMask,
+              counting,
               clock: clocks,
             };
           },

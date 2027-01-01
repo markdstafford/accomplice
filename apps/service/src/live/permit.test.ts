@@ -442,28 +442,52 @@ test('continuous saves alternate with FIFO reads through cancel and release race
   const gate = new PublicationPermit();
   const sync = new Int32Array(new SharedArrayBuffer(12 * 4));
   const words = new BigInt64Array(gate.buffer);
-  const load = () => Atomics.load(words, 0);
+  // Both isolates use one frozen permit clock. Only the fixture's hang
+  // guard uses elapsed time (performance.now has a shared origin).
+  const realNow = performance.now.bind(performance);
+  const deadline = realNow() + 20_000;
+  const remaining = () => Math.max(0, deadline - realNow());
+  const permitTime = 1_000;
   const writer = makeWriter(
     gate.buffer,
     sync,
     `
-    let release = enter();
-    parentPort.postMessage('held');
-    Atomics.wait(sync, 0, 0, 1500);
-    for (let round = 0; round < 4; round++) {
-      record(1 + round);
+    const realNow = performance.now.bind(performance);
+    const original = Object.getOwnPropertyDescriptor(performance, 'now');
+    Object.defineProperty(performance, 'now', {
+      configurable: true, value: () => ${permitTime},
+    });
+    try {
+      let release = enter();
+      parentPort.postMessage('held');
+      if (Atomics.wait(sync, 0, 0, Math.max(0, ${deadline} - realNow())) === 'timed-out')
+        throw new Error('Timed out waiting for reader intent');
+      for (let round = 0; round < 4; round++) {
+        record(1 + round);
+        release();
+        release = enter();
+      }
+      record(5);
       release();
-      release = enter();
+    } finally {
+      if (original) Object.defineProperty(performance, 'now', original);
+      else delete performance.now;
     }
-    record(5);
-    release();
   `,
   );
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(permitTime);
+  const first = new AbortController();
+  const middle = new AbortController();
+  const active = new AbortController();
+  const rest = new AbortController();
   const exited = once(writer, 'exit');
-  try {
+  const expired = Promise.withResolvers<never>();
+  const guard = setTimeout(
+    () => expired.reject(new Error('Timed out coordinating permit turns')),
+    remaining(),
+  );
+  const exercise = async () => {
     expect(await once(writer, 'message')).toEqual(['held']);
-    const first = new AbortController();
-    const middle = new AbortController();
     const reject = () => {
       throw new Error('Canceled waiter acquired');
     };
@@ -473,40 +497,55 @@ test('continuous saves alternate with FIFO reads through cancel and release race
     const drop = expect(gate.run(reject, middle.signal)).rejects.toBeInstanceOf(
       PublicationUnavailable,
     );
-    const active = new AbortController();
     const reads = Array.from({ length: 4 }, (_, i) =>
       gate.run(
         () => {
           // A read cannot overlap a writer. Wait for the writer's next intent
           // before yielding this owner, so competition continues at every release.
-          expect(load() & 12n).toBe(4n);
+          let state = Atomics.load(words, 0);
+          expect(state & 12n).toBe(4n);
           Atomics.store(sync, Atomics.add(sync, 1, 1) + 2, 10 + i);
           if (i === 0) active.abort();
-          const until = performance.now() + 500;
-          while (!(load() & 1n) && performance.now() < until) {
-            /* barrier */
+          // The real writer notifies this word when it publishes its intent.
+          state = Atomics.load(words, 0);
+          while (!(state & 1n)) {
+            if (Atomics.wait(words, 0, state, remaining()) === 'timed-out')
+              throw new Error('Timed out waiting for writer requeue');
+            state = Atomics.load(words, 0);
           }
-          expect(load() & 1n).toBe(1n);
+          expect(state & 12n).toBe(4n);
         },
-        i === 0 ? active.signal : undefined,
+        i === 0 ? active.signal : rest.signal,
       ),
     );
-    first.abort();
-    // Let the pump retire the canceled head and publish the successor's
-    // intent while the writer is still held.
-    const until = performance.now() + 500;
-    while (!(load() & 2n) && performance.now() < until)
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(load() & 2n).toBe(2n);
-    Atomics.store(sync, 0, 1);
-    Atomics.notify(sync, 0);
-    middle.abort();
-    await Promise.all([a, drop, ...reads]);
+    const startTurns = async () => {
+      first.abort();
+      // Let the pump retire the canceled head and publish the successor's
+      // intent while the writer is still held.
+      let state = Atomics.load(words, 0);
+      while (!(state & 2n)) {
+        const wake = await Atomics.waitAsync(words, 0, state, remaining())
+          .value;
+        if (wake === 'timed-out')
+          throw new Error('Timed out waiting for successor reader intent');
+        state = Atomics.load(words, 0);
+      }
+      Atomics.store(sync, 0, 1);
+      Atomics.notify(sync, 0);
+      middle.abort();
+    };
+    await Promise.all([a, drop, ...reads, startTurns()]);
+  };
+  try {
+    await Promise.race([Promise.all([exercise(), exited]), expired.promise]);
     expect(await exited).toEqual([0]);
     expect(Array.from(sync.slice(2, 11))).toEqual([
       1, 10, 2, 11, 3, 12, 4, 13, 5,
     ]);
   } finally {
+    clearTimeout(guard);
+    for (const controller of [first, middle, active, rest]) controller.abort();
+    clock.mockRestore();
     await writer.terminate();
   }
 });

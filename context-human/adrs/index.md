@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 purpose: Index of the architecture decision records — read this to find the right ADR without opening each.
 ---
 
@@ -35,5 +35,7 @@ The architecture decision records, in order. See each ADR's frontmatter for its 
 | [ADR-024 — Use unified and remark for read-only Markdown](adr-024-markdown-renderer.md) | Use remark-gfm and react-markdown behind the shared content contract. |
 | [ADR-025 — Keep a summary of the conversation as it stood when an ask arrived](adr-025-brief-checkpoints.md) | Save a checkpoint when an ask is found, so background to an ask never includes later events. |
 | [ADR-026 — Models the user chose](adr-026-models-the-user-chose.md) | AI waits for the user to choose a model and turn it on, and never falls back to another provider. |
-| [ADR-027 — Sending once](adr-027-sending-once.md) | Every send is recorded, and one with an unknown outcome is never repeated blindly. |
+| [ADR-027 — Check before sending again](adr-027-check-before-sending-again.md) | When a send's outcome is unknown, look for the message in the source before sending it again. |
 | [ADR-028 — Live updates](adr-028-live-updates.md) | The client reads a snapshot, then follows server-sent events from its marker. |
+
+ADR-016 was removed. Its number isn't used again.

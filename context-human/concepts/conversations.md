@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 status: active
 roadmap: foundation
 ---
@@ -33,9 +33,9 @@ Conversations form as messages arrive, and are reconsidered when the evidence ch
 1. **Start from structure.** A thread, a run of channel messages without a long pause, or an issue's
    comments forms a starting **unit**. A reply joins its thread at once, so it appears within seconds.
    This placement can change later.
-2. **Find candidates.** Two units become candidates to join when they share a reference, one links to the
-   other, or they say similar things close in time with a person in common. Being a candidate only sends
-   the pair to be judged.
+2. **Find candidates.** Two units become candidates to join when they refer to the same piece of work,
+   such as an issue or a pull request, one links to the other, or they say similar things close in time
+   with a person in common. Being a candidate only sends the pair to be judged.
 3. **Judge by outcome.** A model decides whether the two pursue the same outcome, are only related, or
    neither. When it isn't sure, they are linked and not merged. A wrong link costs a glance, but a wrong
    merge hides one conversation inside another.

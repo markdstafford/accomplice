@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-26
+last_updated: 2027-01-01
 status: active
 ---
 
@@ -109,8 +109,8 @@ The pipeline must never lose an obligation, even across a crash:
   what it read is safely stored.
 
 Work that takes time runs as **jobs** in the service's database with an in-process worker (ADR-009),
-which provides debounce (with a maximum wait), priority (To do and high-importance items first, a
-user's reply before other work), freshness (a result computed from changed inputs never replaces a
+which provides debounce (with a maximum wait), priority (the user's replies and
+new messages before older material), freshness (a result computed from changed inputs never replaces a
 newer one), and retries for operations where retrying is safe.
 
 ## Sending
@@ -125,11 +125,12 @@ Quick replies and reviewed drafts go out through the connector, as `sources` def
    survives a restart. A send still pending after a restart, which the service can't show never reached
    the source, is treated as unknown.
 4. A confirmed send is matched to its echo from the source, so it counts as one message. A rejected
-   send keeps the draft and shows the reason. An unknown send stays unknown, and is retried only when the
-   service can establish the first attempt failed or that repeating it can't send twice. Anything that
+   send keeps the draft and shows the reason. For an unknown send, the
+   service looks for the message in the source. It confirms the send if the message is there, sends again
+   if it isn't, and gives the draft back if it can't tell or too much time has passed (ADR-027). Anything that
    depends on the send, such as a commitment, stays open until it is confirmed.
 
-General job retries never resend a message (ADR-027).
+General job retries never resend a message; only the rule in ADR-027 can.
 
 ## Data
 

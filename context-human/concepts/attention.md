@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 status: active
 roadmap: foundation
 ---
@@ -18,7 +18,7 @@ belongs to `views`.
 
 ## Attention, importance, and asks
 
-Every item has, for each user:
+Every item that can need something from the user, such as a conversation, has these for each user:
 
 - **Attention**: what the item needs from the user right now.
   - **Input**: someone needs the user to answer, decide, or act, and it hasn't been handled.
@@ -45,7 +45,8 @@ model interprets. The effect can set, raise, or limit attention, and set, raise,
 
 Rules refer to a **user profile** rather than to fixed people and places. The profile holds the user's
 manager, VIPs and team, the topics they own, contribute to or follow, and the channels that matter to
-them. It grows as Accomplice learns.
+them. It grows as Accomplice learns more from sources, such as a new manager in the directory, and from
+the user.
 
 ### How rules combine
 
@@ -72,8 +73,8 @@ matched is recorded in the why, including those another rule overrode.
 - Owning the topic or hearing from their manager makes an item matter more to the user.
 - When someone else has handled what was asked and nothing is left for the user, the item matters less but
   doesn't disappear.
-- A request from a bot or agent is at most watch. Other automated messages ask for nothing, unless they're
-  about one of the user's topics.
+- A request from a bot or agent is at most watch. Other automated messages need nothing from the
+  user, unless they're about one of the user's topics. Those are judged like anything else.
 - How old a conversation is belongs to `lifecycle`, not to attention.
 
 ## Recognizing that an ask is handled

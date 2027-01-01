@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 status: active
 roadmap: foundation
 ---
@@ -111,8 +111,8 @@ out again.
 
 - **Rule values** update at once.
 - **Model values** wait for a short pause in the changes, so a burst of messages causes one update. There
-  is a longest wait, so constant activity can't put an update off forever. Items that matter more to the
-  user go first.
+  is a longest wait, so constant activity can't put an update off forever. New activity is
+  worked on before older material.
 - **A newer result always wins.** A result whose inputs changed while it was being made never replaces one
   made from newer inputs.
 

@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -20,7 +20,7 @@ computing embeddings.
 - **No work may be lost.** If the service stops right after saving a change, the work that change needs
   still has to happen.
 - **Bursts should cost one call.** Ten quick messages shouldn't cause ten summaries.
-- **What the user is looking at comes first,** even during a large import.
+- **New activity comes first,** even during a large import.
 - **An old or unauthorized result must never replace a good one.**
 
 It runs on a Mac (ADR-003), with SQLite as the store (ADR-004).
@@ -36,8 +36,8 @@ runs them.
 - **Results are checked before they are saved.** The job must still own the work, the user must still have
   access to everything it read, and nothing newer may exist. Otherwise, the result is discarded. If only
   its inputs changed meanwhile, it can be saved as out of date, and the work runs again.
-- **Priority follows the user.** Their replies go first, then what matters most to them. Imports and
-  rebuilds run in small pieces and give way, but always make some progress.
+- **New work goes before old.** The user's replies and new messages are handled before older material.
+  Imports and rebuilds run in small pieces and give way, but always make some progress.
 - **Failed work is retried** when repeating it is safe. Messages to a source follow their own rule
   (ADR-027).
 

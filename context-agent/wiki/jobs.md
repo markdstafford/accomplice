@@ -114,7 +114,7 @@ or consume a job attempt for a failed claim. See [writer contention](../decision
 | Conditional commit | `packages/jobs/src/queue.ts` fences publication, checks guards, and completes the attempt atomically. |
 | Stale but useful | `packages/jobs/src/queue.ts` publishes permitted stale results and preserves or queues a refresh. |
 | Safe retry and reconciliation | `packages/jobs/src/queue.ts` enforces budgets, backoff, and reconcile-only recovery. |
-| Send ledger and dispatch (ADR-027) | Not implemented. Reconcile-only recovery and no-retry policies in `packages/jobs/src/queue.ts` are extension points, not an exactly-once guarantee. |
+| Send ledger and dispatch (ADR-027) | Not implemented. Slack facts for building it are under "Checking a Slack send". Reconcile-only recovery and no-retry policies in `packages/jobs/src/queue.ts` are extension points, not an exactly-once guarantee. |
 | Rate limits per destination | `packages/jobs/src/destinations.ts` owns token buckets, permits, and provider delays. |
 | Bounded units and yielding | `packages/jobs/src/queue.ts` records continuations with progress; `worker.ts` dispatches each unit separately. |
 | Release slots during I/O | `packages/jobs/src/worker.ts` releases slots for destination waits and schedules resumptions. |
@@ -259,3 +259,18 @@ destination can reserve now. The service applies that same rule to a due ask's t
 before details and outcome. It wakes at the end of ordinary ask debounce even when the
 ask's destination is full. Attention's ask dependency and grouping clocks do not use
 momentary limiter capacity.
+
+## Checking a Slack send
+
+Sending isn't built. These are facts from Slack's API documentation, read 2027-01-01, for whoever builds
+the check in ADR-027.
+
+- `chat.postMessage` documents no way to ignore a repeated request. `client_msg_id` appears only in two
+  error descriptions, so don't rely on it.
+- `fatal_error` and `internal_error` can be returned after part of the operation succeeded. Treat both as
+  unknown, not rejected.
+- The documentation doesn't say how soon a posted message appears in `conversations.history` or
+  `conversations.replies`. Measure it before choosing how long to look.
+- Message metadata could mark our own message, and both read methods return it with
+  `include_all_metadata`. But everyone in the workspace can read it, and the documentation doesn't confirm
+  that a user token can post it. Without it, match on author, destination, content and time.

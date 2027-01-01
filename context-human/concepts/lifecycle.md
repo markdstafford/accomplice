@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 status: active
 roadmap: foundation
 ---
@@ -40,6 +40,9 @@ Lifecycle depends on when a conversation last had **qualifying activity**:
   Reactions and edits count because they carry meaning. Someone corrects what they said, or reacts to show
   that something is finished.
 - **Doesn't count:** the user reading the conversation, or Accomplice fetching its originals.
+
+Here and in `views`, "activity" means qualifying activity. In `sources`, an activity is a narrower thing:
+a record of something that happened that isn't a message.
 
 Any of these can also change the outcome status. An edit can take back an answer, and a merged pull
 request can show that a change is live.
@@ -131,3 +134,4 @@ recovered are fetched, and it is partial only if some can't be.
   summarized.
 - **Other kinds of item,** such as a commitment that is due or kept, could follow the same pattern: a
   status Accomplice works out, beside the user's own choice.
+- **Decisions** have no concept that defines them yet. They need one before any messages can be dropped.

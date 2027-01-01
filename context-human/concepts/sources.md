@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 status: active
 roadmap: foundation
 ---
@@ -137,8 +137,9 @@ and the audience. Every send has one of three outcomes:
 
 - **Confirmed:** the source accepted it. When the message arrives back as live activity, it counts once.
 - **Rejected:** the source refused it. The user keeps the draft and sees the reason.
-- **Unknown:** no answer came back. The connector tries again only if that can't post the message twice.
-  Otherwise, the user keeps the draft and is shown where to check.
+- **Unknown:** no clear answer came back. Accomplice looks for the message in the source, and sends it
+  again only if the message isn't there or the source would ignore a repeat. If it can't tell, or too much
+  time has passed, the user gets the draft back and is shown where to check.
 
 Anything that depends on the send, such as a commitment to reply, stays open until the send is confirmed.
 
